@@ -100,7 +100,7 @@
 #include "arduino_secrets.h"
 #include "seite.h"
 
-static const char* VERSION  = "1.22.0";
+static const char* VERSION  = "1.23.0";
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
 
@@ -145,6 +145,18 @@ enum Phase { PH_START, PH_WLAN, PH_VORFUEHREN, PH_BETRIEB };
 // 4:55 an: in einem Schlafzimmer darf da nichts leuchten.
 static const uint8_t RUHE_VON_UHR = 3;
 static const uint8_t RUHE_BIS_UHR = 7;
+
+// Rueckfalladresse, wenn der Router keine hergibt (siehe adressePruefen).
+// Es ist die Adresse, die die Saeule ohnehin seit Wochen hat; Home Assistant
+// und die Werkzeuge kennen sie.
+#define FEST_IP       192,168,1,81
+#define FEST_GATEWAY  192,168,1,1
+#define FEST_MASKE    255,255,255,0
+#define FEST_DNS      192,168,1,1
+static const char* FEST_IP_TEXT = "192.168.1.81 fest";
+static const uint8_t DHCP_VERSUCHE_BIS_FEST = 3;
+static uint8_t dhcpFehl = 0;          // so oft kam keine Adresse
+static bool adresseFest = false;      // ... und seitdem gilt die feste
 
 // Die Betriebsphase liest auch die Zeitgeber-Unterbrechung, darum steht sie
 // hier oben bei den uebrigen Grundgroessen.
@@ -1549,6 +1561,8 @@ static String stateJson() {
   s += ",\"wlan_neustarts\":" + String(wlanNeustarts);
   s += ",\"stille_neustarts\":" + String(stilleNeustarts);
   s += ",\"ram_neustarts\":" + String(ramNeustarts);
+  s += ",\"dhcp_fehl\":" + String(dhcpFehl);
+  s += ",\"adresse_fest\":" + String(adresseFest ? "true" : "false");
   s += ",\"start_grund\":" + jsonText(startGrund);
   if (funkNetze >= 0) {
     s += ",\"funk\":{\"netze\":" + String(funkNetze);
@@ -2101,16 +2115,33 @@ static void ohneNetzPruefen() {
 // Verbunden, aber nach einer halben Minute noch keine Adresse? Dann ist die
 // Verbindung nichts wert und wird neu gemacht - vorher stand die Saeule so
 // bis in alle Ewigkeit.
+//
+// Und wenn das wiederholt nichts hilft, gibt der Router keine Adresse her.
+// Am 22.11.2026 stand die Saeule genau so da: im WLAN angemeldet, aber ohne
+// Adresse - die Matrix zeigte als letztes Glied eine 0, und im Netz war sie
+// nicht zu finden. Nach dem dritten Fehlversuch nimmt sie darum die Adresse,
+// die sie ohnehin immer hatte, und zwar fest. Lieber eine feste Adresse als
+// gar keine: ohne Adresse ist eine Signalsaeule im Netz nicht vorhanden.
 static const unsigned long ADRESSE_FRIST_MS = 30000;
 static unsigned long verbundenOhneAdresse = 0;
 
 static void adressePruefen() {
   if (WiFi.status() != WL_CONNECTED) { verbundenOhneAdresse = 0; return; }
-  if (adresseDa()) { verbundenOhneAdresse = 0; return; }
+  if (adresseDa()) { verbundenOhneAdresse = 0; dhcpFehl = 0; return; }
   if (!verbundenOhneAdresse) { verbundenOhneAdresse = millis(); return; }
   if (millis() - verbundenOhneAdresse < ADRESSE_FRIST_MS) return;
   verbundenOhneAdresse = 0;
-  Serial.println("Verbunden, aber keine Adresse - Verbindung wird neu gemacht");
+  if (++dhcpFehl >= DHCP_VERSUCHE_BIS_FEST && !adresseFest) {
+    adresseFest = true;
+    Serial.print("Zum ");
+    Serial.print(dhcpFehl);
+    Serial.print(". Mal keine Adresse vom Router - nehme ");
+    Serial.println(FEST_IP_TEXT);
+    WiFi.config(IPAddress(FEST_IP), IPAddress(FEST_DNS),
+                IPAddress(FEST_GATEWAY), IPAddress(FEST_MASKE));
+  } else {
+    Serial.println("Verbunden, aber keine Adresse - Verbindung wird neu gemacht");
+  }
   WiFi.end();
   serverLaeuft = false;
   delay(1500);
@@ -2219,8 +2250,11 @@ void loop() {
     if (millis() - startSeit >= ST_ENDE) {
       for (uint8_t i = 0; i < ANZAHL; i++) setzen(i, false);
       // Startbild: das letzte Glied der Adresse, damit man sie am Geraet sieht
-      if (WiFi.status() == WL_CONNECTED) matrixAdresse(WiFi.localIP()[3]);
-      else                               matrixZahl("--");
+      // Eine 0 als letztes Glied heisst "keine Adresse" - das ist etwas
+      // anderes als eine Adresse und soll auch anders aussehen (Max am
+      // 22.11.2026: "er zeigt nun auf der LED-Matrix 0 danach 0 an").
+      if (adresseDa()) matrixAdresse(WiFi.localIP()[3]);
+      else             matrixZahl("--");
       matrixBild = 0xFF;        // danach wieder das Abbild der Saeule
       // Ausserhalb der Nachtruhe steht die Saeule danach auf Auto - der
       // Weckablauf und die Betriebsart finden sie so vor, wie man sie
