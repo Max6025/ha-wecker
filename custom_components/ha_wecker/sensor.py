@@ -239,6 +239,15 @@ class SaeuleStatusSensor(SaeuleEntity, SensorEntity):
 
     @property
     def native_value(self) -> str | None:
+        # Steht die Saeule auf Ampel oder Drucker, meldet das Geraet selbst
+        # "manuell" - die Stufen werden ja einzeln gestellt. Gezeigt werden
+        # soll aber, wer das Bild schreibt (Max, 30.11.2026: nicht "Manuell").
+        from .select import BETRIEBSART, NUR_HIER
+
+        for kennung, feld in NUR_HIER.items():
+            modus = getattr(self.coordinator, feld, None)
+            if modus is not None and modus.aktiv:
+                return BETRIEBSART[kennung]
         if not self.coordinator.auto:
             return "Manuell"
         if (self.coordinator.data or {}).get("test"):

@@ -462,13 +462,18 @@ def _lichtrufe(calls):
     return [(c.service, c.data.get("brightness_pct"), c.data.get("transition")) for c in calls]
 
 
-async def test_probelauf_faehrt_vorlauf_und_nachlauf(hass: HomeAssistant) -> None:
-    """Der Probelauf spielt beide Haelften: ab dem Weckruf und ab dem Beenden."""
+async def test_probelauf_faehrt_vorlauf_und_nachlauf(hass: HomeAssistant, freezer) -> None:
+    """Der Probelauf spielt beide Haelften: ab dem Weckruf und ab dem Beenden.
+
+    Am Wochenende - werktags endet der Weckruf seit 2.18.0 in der
+    Morgenphase, siehe test_werktags_* weiter unten.
+    """
     from datetime import timedelta
 
     from homeassistant.util import dt as dt_util
     from pytest_homeassistant_custom_component.common import async_fire_time_changed, async_mock_service
 
+    await _berlin(hass, freezer, "2026-11-21 08:00:00")       # Samstag
     an = async_mock_service(hass, "light", "turn_on")
     aus = async_mock_service(hass, "light", "turn_off")
     await _setup(hass, options={"hauptlicht": "light.decke"})
@@ -489,7 +494,7 @@ async def test_probelauf_faehrt_vorlauf_und_nachlauf(hass: HomeAssistant) -> Non
     assert _lichtrufe(an) == [("turn_on", 5, 60)]
     zustand = hass.states.get("switch.ha_wecker_weckablauf").attributes
     assert zustand["laeuft"] is True and zustand["probelauf"] is True
-    assert zustand["block"] == "Immer"
+    assert zustand["block"] == "Wochenende"
 
     # Eine Minute spaeter klingelt es - am Licht aendert das nichts
     async_fire_time_changed(hass, start + timedelta(seconds=61))
@@ -609,11 +614,12 @@ async def test_ablauf_steuert_die_saeule(hass: HomeAssistant, aioclient_mock) ->
 
 
 async def test_beenden_des_weckrufs_startet_den_nachlauf(
-    hass: HomeAssistant, aioclient_mock, hass_client_no_auth: ClientSessionGenerator
+    hass: HomeAssistant, aioclient_mock, hass_client_no_auth: ClientSessionGenerator, freezer
 ) -> None:
     """Der echte Fall: die App meldet klingeln, dann beendet - und erst dann laeuft der Nachlauf."""
     from pytest_homeassistant_custom_component.common import async_mock_service
 
+    await _berlin(hass, freezer, "2026-11-21 08:00:00")       # Samstag: alter Nachlauf
     an = async_mock_service(hass, "light", "turn_on")
     await _setup_saeule(hass, aioclient_mock)
     for pfad in ("/api/status", "/api/relais/5"):
@@ -646,7 +652,7 @@ async def test_beenden_des_weckrufs_startet_den_nachlauf(
     assert "ab dem Beenden" in geplant[0]["text"]
 
 
-async def test_nach_dem_ablauf_wieder_frei(hass: HomeAssistant) -> None:
+async def test_nach_dem_ablauf_wieder_frei(hass: HomeAssistant, freezer) -> None:
     """Nach dem letzten Schritt ist der Ablauf wieder aufnahmebereit.
 
     Vorher blieb "laeuft" stehen und "probelauf" dazu - danach wurde kein
@@ -657,6 +663,7 @@ async def test_nach_dem_ablauf_wieder_frei(hass: HomeAssistant) -> None:
     from homeassistant.util import dt as dt_util
     from pytest_homeassistant_custom_component.common import async_fire_time_changed, async_mock_service
 
+    await _berlin(hass, freezer, "2026-11-21 08:00:00")       # Samstag
     async_mock_service(hass, "light", "turn_on")
     async_mock_service(hass, "light", "turn_off")
     await _setup(hass, options={"hauptlicht": "light.decke"})
@@ -2324,3 +2331,355 @@ async def test_drucker_jedes_bild_ist_eindeutig() -> None:
         assert schluessel not in gesehen, f"{lage} sieht aus wie {gesehen.get(schluessel)}"
         assert bild, f"{lage} waere dunkel"
         gesehen[schluessel] = lage
+
+
+# ---------------------------------------------------------------------------
+# Werktags: die Morgenphase nach dem Beenden (morgen.py)
+# ---------------------------------------------------------------------------
+#
+# Max, 30.11.2026: nach dem Beenden bleibt das Licht gedimmt an, die Saeule
+# steht auf der Garagenampel und der Taster haelt das Licht. Ein kurzer Druck
+# laesst es noch eine Minute brennen; faehrt das Auto aus der Garage, gehen
+# zehn Sekunden spaeter Licht und Saeule aus.
+
+TASTER_OPTIONEN = {
+    "hauptlicht": "light.decke",
+    "taster_modus": "input_select.taster",
+    "taster_event": "event.taster",
+}
+
+
+async def _werktag(hass: HomeAssistant, freezer) -> None:
+    await _berlin(hass, freezer, "2026-11-18 05:00:00")       # Mittwoch
+
+
+@pytest.fixture
+def ampel_sofort():
+    """Die Ampel ohne Eroeffnung und ohne Zwischenphasen.
+
+    Unter der eingefrorenen Uhr kaeme ein `asyncio.sleep` nie zurueck - die
+    Schleife misst ihre Zeit mit derselben Uhr. Fuer die Morgenphase zaehlt
+    nur, dass die Ampel steht, nicht wie sie hinfaehrt (siehe test_ampel_*).
+    """
+    from unittest.mock import patch
+
+    from custom_components.ha_wecker import ampel as ampel_modul
+
+    with patch.object(ampel_modul, "AMPEL_START", ()), \
+         patch.object(ampel_modul, "AMPEL_GELB_MS", 0), \
+         patch.object(ampel_modul, "AMPEL_ROT_GELB_MS", 0):
+        yield
+
+
+def _taster_druecken(hass: HomeAssistant, art: str = "single_push") -> None:
+    """Die Shelly-Integration meldet einen Druck als neuen Zustand der event-Entitaet."""
+    from homeassistant.util import dt as dt_util
+
+    hass.states.async_set(
+        "event.taster",
+        dt_util.utcnow().isoformat(),
+        {"event_type": art, "event_types": ["single_push", "long_push", "double_push"]},
+    )
+
+
+def _tasterrufe(calls) -> list[str]:
+    return [c.data.get("option") for c in calls]
+
+
+async def _morgen_bis_zum_beenden(hass: HomeAssistant, freezer, aioclient_mock, mit_garage=True, auto_drin=True):
+    """Werktag, Saeule (und Garage), Probelauf bis zum Beenden des Weckrufs."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    await _werktag(hass, freezer)
+    an = async_mock_service(hass, "light", "turn_on")
+    aus = async_mock_service(hass, "light", "turn_off")
+    taster = async_mock_service(hass, "input_select", "select_option")
+    garage = await _setup_garage(hass, aioclient_mock, garage_state(auto_drin=auto_drin)) if mit_garage else None
+    await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    aioclient_mock.post(f"{SAEULE_URL}/api/status", json=saeule_state(status="ruhe"))
+    entry = await _setup(hass, options=TASTER_OPTIONEN)
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.ha_wecker_probelauf"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["block"] == "Werktags"
+    # Es klingelt (Licht auf 100 %), 30 s spaeter gilt der Weckruf als beendet
+    await _vorspulen(hass, freezer, "2026-11-18 05:01:01")
+    assert _lichtrufe(an)[-1] == ("turn_on", 100, 20)
+    await _vorspulen(hass, freezer, "2026-11-18 05:01:31")
+    return entry, garage, an, aus, taster
+
+
+async def test_werktags_beenden_dimmt_und_stellt_die_ampel(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Nach dem Beenden: Licht auf 50 % und an, Saeule auf der Ampel, Taster haelt."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(hass, freezer, aioclient_mock)
+
+    assert _lichtrufe(an)[-1] == ("turn_on", 50, 10)
+    assert not aus, "das Licht bleibt an"
+    assert _tasterrufe(taster) == ["halten"]
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+    assert hass.states.get("sensor.signalsaeule_anzeige").state == "Ampel", "nicht 'Manuell'"
+    assert "/api/piep" not in _postpfade(aioclient_mock), "morgens kein Quittungston"
+    assert {"rot"} in _bilder(aioclient_mock), "das Auto steht drin: rot"
+
+    morgen = hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]
+    assert morgen["aktiv"] is True and morgen["auto_war_drin"] is True
+
+    # Der Lauf selbst ist durch, die Morgenphase bleibt
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+    zustand = hass.states.get("switch.ha_wecker_weckablauf").attributes
+    assert zustand["laeuft"] is False and zustand["morgen"]["aktiv"] is True
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+
+
+async def test_werktags_taster_laesst_das_licht_noch_eine_minute(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Kurzer Druck: Licht bleibt 60 s, dann aus und der Taster gehoert wieder dem Licht."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(hass, freezer, aioclient_mock)
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+
+    _taster_druecken(hass)
+    await hass.async_block_till_done()
+    assert not aus
+    morgen = hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]
+    assert morgen["taster_um"] and morgen["licht_aus_um"]
+
+    # Ein zweiter Druck aendert nichts am Timer
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:30")
+    _taster_druecken(hass)
+    await hass.async_block_till_done()
+    assert not aus
+
+    await _vorspulen(hass, freezer, "2026-11-18 05:03:01")
+    assert len(aus) == 1, "nach einer Minute geht das Licht aus"
+    assert _tasterrufe(taster) == ["halten", "normal"]
+    # Die Saeule bleibt auf der Ampel, bis das Auto draussen ist
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]["aktiv"] is True
+
+
+async def test_werktags_ausfahrt_macht_alles_aus(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Das Auto faehrt raus: zehn Sekunden spaeter Licht aus, Saeule auf Auto, Taster frei."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(hass, freezer, aioclient_mock)
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+
+    vorher = len(_postpfade(aioclient_mock))
+    _garage_melden(hass, garage, ampel="frei", auto_drin=False)
+    await hass.async_block_till_done()
+    assert not aus, "erst nach zehn Sekunden"
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]["ausfahrt_um"]
+
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:11")
+    assert len(aus) == 1
+    assert _tasterrufe(taster) == ["halten", "normal"]
+    # Die Saeule verlaesst die Ampel und steht auf Auto/Ruhe - nicht die Steckdose
+    status = [p for p in _postpfade(aioclient_mock)[vorher:] if p.startswith("/api/status")]
+    assert status == ["/api/status?status=ruhe"]
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+    morgen = hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]
+    assert morgen["aktiv"] is False and morgen["ende_grund"] == "Ausfahrt"
+
+
+async def test_werktags_taster_dann_ausfahrt(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Erst der Taster (Licht aus), dann die Ausfahrt (Saeule aus) - Max' Alltag."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(hass, freezer, aioclient_mock)
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+    _taster_druecken(hass)
+    await hass.async_block_till_done()
+    await _vorspulen(hass, freezer, "2026-11-18 05:03:01")
+    assert len(aus) == 1
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+
+    _garage_melden(hass, garage, ampel="frei", auto_drin=False)
+    await hass.async_block_till_done()
+    await _vorspulen(hass, freezer, "2026-11-18 05:10:00")
+    assert len(aus) == 2       # noch einmal aus - schadet nicht, sichert ab
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]["aktiv"] is False
+
+
+async def test_werktags_ohne_auto_beendet_der_taster_alles(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Steht kein Auto drin, kommt keine Ausfahrt - dann beendet der Taster alles."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(
+        hass, freezer, aioclient_mock, auto_drin=False
+    )
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]["auto_war_drin"] is False
+
+    _taster_druecken(hass)
+    await hass.async_block_till_done()
+    await _vorspulen(hass, freezer, "2026-11-18 05:03:01")
+    assert len(aus) == 1
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]["aktiv"] is False
+
+
+async def test_werktags_ohne_garage_laeuft_die_phase_trotzdem(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Ohne Garage gibt es keine Ampel - aber Licht, Taster und Phase laufen."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(
+        hass, freezer, aioclient_mock, mit_garage=False
+    )
+    assert _lichtrufe(an)[-1] == ("turn_on", 50, 10)
+    assert _tasterrufe(taster) == ["halten"]
+    protokoll = hass.states.get("switch.ha_wecker_weckablauf").attributes["protokoll"]
+    assert any(e["was"] == "Signalsaeule" and e["ergebnis"] == "fehler" for e in protokoll)
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]["aktiv"] is True
+
+
+async def test_werktags_spaetestens_nach_vier_stunden_ist_schluss(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Kommt weder Taster noch Ausfahrt, raeumt die Zeit auf."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(hass, freezer, aioclient_mock)
+    await _vorspulen(hass, freezer, "2026-11-18 09:01:35")
+    assert len(aus) == 1
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+    morgen = hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]
+    assert morgen["aktiv"] is False and morgen["ende_grund"] == "Zeit um"
+
+
+async def test_abbruch_beendet_die_morgenphase(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Der Knopf "Ablauf abbrechen" raeumt auch die Morgenphase ab - samt Ampel."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(hass, freezer, aioclient_mock)
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.ha_wecker_ablauf_abbrechen"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert len(aus) == 1
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+    assert _tasterrufe(taster)[-1] == "normal"
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["morgen"]["aktiv"] is False
+
+
+async def test_ablauf_prueft_taster_und_betriebsart() -> None:
+    """Unsinn bei "taster" und "betriebsart" wird beim Speichern abgelehnt."""
+    from custom_components.ha_wecker.ablauf import STANDARD_ABLAUF, ablauf_lesen
+
+    def lesen(schritt: str):
+        return ablauf_lesen('{"bloecke": [{"schritte": [' + schritt + ']}]}')
+
+    daten, fehler = lesen('{"zeit": 0, "taster": {"modus": "irgendwas"}}')
+    assert daten is STANDARD_ABLAUF and "taster" in fehler
+    daten, fehler = lesen('{"zeit": 0, "saeule": {"betriebsart": "disco"}}')
+    assert daten is STANDARD_ABLAUF and "betriebsart" in fehler
+    daten, fehler = lesen('{"zeit": 0, "morgen": {}}')
+    assert fehler is None
+    daten, fehler = lesen('{"zeit": 0, "taster": {"modus": "halten"}, "saeule": {"betriebsart": "ampel"}}')
+    assert fehler is None
+
+
+# ---------------------------------------------------------------------------
+# Drucker: die Saeule kommt von selbst, wenn ein Druck anfaengt
+# ---------------------------------------------------------------------------
+
+
+async def test_drucker_kommt_von_selbst_mit_blitz(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Ein Druck faengt an: kein Ton, alle Stufen einmal kurz an, dann das Bild."""
+    from unittest.mock import patch
+
+    from custom_components.ha_wecker import drucker as drucker_modul
+
+    await _mit_drucker(hass, aioclient_mock)          # idle, Saeule auf Auto/Ruhe
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+
+    with patch.object(drucker_modul, "DRUCKER_BLITZ_MS", 1):
+        await _drucker_melden(hass, print_status="running", stage="printing", remaining_time="1.5")
+        await hass.async_block_till_done()
+
+    pfade = _postpfade(aioclient_mock)
+    assert "/api/piep" not in pfade, "von selbst gibt es keinen Quittungston"
+    assert _bilder(aioclient_mock) == [
+        {"gruen", "orange", "rot", "hinweis"},     # der Blitz
+        {"gruen"},                                 # es druckt
+    ]
+    st = hass.states.get("select.signalsaeule_betriebsart")
+    assert st.state == "Drucker" and st.attributes["von_selbst"] is True
+    assert hass.states.get("sensor.signalsaeule_anzeige").state == "Drucker", "nicht 'Manuell'"
+
+
+async def test_drucker_geht_von_selbst_wieder(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Teil abgeholt: die Saeule steht wieder auf Auto - nur, wenn sie von selbst kam."""
+    from unittest.mock import patch
+
+    from custom_components.ha_wecker import drucker as drucker_modul
+
+    await _mit_drucker(hass, aioclient_mock)
+    aioclient_mock.post(f"{SAEULE_URL}/api/status", json=saeule_state(status="ruhe"))
+    with patch.object(drucker_modul, "DRUCKER_BLITZ_MS", 1):
+        await _drucker_melden(hass, print_status="running", stage="printing", remaining_time="1.5")
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Drucker"
+
+    await _drucker_melden(hass, print_status="finish", stage="idle")
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "fertig"
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Drucker"
+
+    vorher = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="finish", stage="idle", door_open="on")
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "ruht"
+    assert _postpfade(aioclient_mock)[vorher:] == ["/api/status?status=ruhe"]
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+
+
+async def test_drucker_von_hand_bleibt(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Von Hand gewaehlt, bleibt die Betriebsart auch nach dem Abholen."""
+    await _mit_drucker(hass, aioclient_mock, print_status="running", stage="printing",
+                       remaining_time="1")
+    await _betriebsart(hass, "Drucker")
+    assert hass.states.get("select.signalsaeule_betriebsart").attributes["von_selbst"] is False
+    await _drucker_melden(hass, print_status="finish", stage="idle")
+    await _drucker_melden(hass, print_status="finish", stage="idle", door_open="on")
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "ruht"
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Drucker"
+
+
+async def test_drucker_kommt_nicht_von_selbst_ueber_die_ampel(
+    hass: HomeAssistant, aioclient_mock, schnelle_phasen, schneller_selbsttest
+) -> None:
+    """Steht die Saeule auf der Ampel, stoert ein Druck sie nicht."""
+    await _setup_garage(hass, aioclient_mock)
+    await _mit_drucker(hass, aioclient_mock)
+    await _betriebsart(hass, "Ampel")
+    vorher = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="running", stage="printing", remaining_time="1.5")
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+    assert _postpfade(aioclient_mock)[vorher:] == []
+    # Der Sensor weiss es trotzdem
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "druckt"
+
+
+async def test_drucker_kommt_nicht_von_selbst_im_alarm(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Klingelt gerade der Wecker (Status alarm), bleibt der Druck still."""
+    await _mit_drucker(hass, aioclient_mock, )
+    # Die Saeule steht im Alarm
+    hass.data[DOMAIN][
+        next(e.entry_id for e in hass.config_entries.async_entries(DOMAIN))
+    ].async_set_updated_data(saeule_state(status="alarm", warn=True))
+    await hass.async_block_till_done()
+    vorher = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="running", stage="printing", remaining_time="1.5")
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+    assert _postpfade(aioclient_mock)[vorher:] == []

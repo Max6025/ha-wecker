@@ -776,14 +776,67 @@ anderen Eintraegen derselben Integration - die Signalsaeule etwa. Bis November
 }
 ```
 
-Das ist zugleich der **Standardablauf**, wenn das Feld leer bleibt: In der
-letzten Minute vor dem Weckruf steigt das Licht auf 5 %, die Saeule zeigt
-Hinweis. Beim Klingeln geht sie in den Alarm, nimmt ihre Blitz-Warnleuchte mit
-und der **Tongeber faengt an zu piepen**. Sobald du den Weckruf **beendest**,
-hoert der Ton sofort auf, die Warnleuchte faellt mit dem Alarm weg, die Saeule
-geht in den Kreuzwechsel und das Licht auf 70 %. Sieben
+Das ist der **Wochenend-Block des Standardablaufs**, wenn das Feld leer
+bleibt: In der letzten Minute vor dem Weckruf steigt das Licht auf 5 %, die
+Saeule zeigt Hinweis. Beim Klingeln geht sie in den Alarm und nimmt ihre
+Blitz-Warnleuchte mit (der Tongeber bleibt aussen vor, er hat seinen eigenen
+Schalter). Sobald du den Weckruf **beendest**, faellt die Warnleuchte mit dem
+Alarm weg, die Saeule geht in den Kreuzwechsel und das Licht auf 70 %. Sieben
 Minuten spaeter dimmt das Licht aus und die Saeule schlaegt noch einmal Alarm,
 eine Minute danach steht sie auf Gruen und nimmt wieder Befehle an.
+
+**Werktags (Mo-Fr) endet der Weckruf seit 2.18.0 anders - in der
+Morgenphase** (`morgen.py`, Max am 30.11.2026). Beim Klingeln geht das Licht
+auf 100 %. Sobald du beendest:
+
+- das Licht geht auf **50 % und bleibt an**,
+- die Saeule stellt sich auf die **Betriebsart Ampel** (leise, ohne
+  Quittungston) und bleibt dort,
+- der Taster am Hauptlicht geht auf **halten**: ein kurzer Druck schaltet
+  nicht aus (siehe unten, Taster).
+
+Danach wartet die Phase auf dich:
+
+| Was du tust | Was passiert |
+|---|---|
+| kurzer Druck auf den Taster | das Licht bleibt noch **eine Minute**, dann aus; der Taster gehoert wieder dem Licht. Die Saeule bleibt auf der Ampel |
+| du faehrst mit dem Auto aus der Garage | **zehn Sekunden** spaeter Licht aus, die Saeule verlaesst die Ampel und steht wieder auf Auto/Ruhe (nicht die Steckdose - die haengt am Stromplan), der Taster ist wieder verbunden |
+| nichts | nach vier Stunden dasselbe wie bei der Ausfahrt |
+
+Stand beim Beenden kein Auto in der Garage (oder es gibt keine Garage in
+Home Assistant), beendet der Taster alles auf einmal. Ein neuer Weckruf und
+der Knopf „Ablauf abbrechen" raeumen die Phase ebenfalls ab. Alles davon
+steht im Protokoll am Schalter (Zeilen „Morgenphase"), und das Attribut
+`morgen` zeigt, worauf sie gerade wartet.
+
+In der Ablaufdatei stehen dafuer drei neue Dinge:
+
+```json
+{ "zeit": 0, "ab": "ende", "licht":  { "prozent": 50, "dauer": 10 } },
+{ "zeit": 0, "ab": "ende", "saeule": { "betriebsart": "ampel" } },
+{ "zeit": 0, "ab": "ende", "taster": { "modus": "halten" } },
+{ "zeit": 0, "ab": "ende", "morgen": { "licht_nach_taster": 60, "nach_ausfahrt": 10 } }
+```
+
+- `saeule.betriebsart`: `ampel`, `drucker` oder `auto` - stellt die Saeule auf
+  eine Betriebsart aus Home Assistant, leise. `auto` verlaesst beide und
+  stellt Ruhe.
+- `taster.modus`: `normal`, `halten` oder `weiterleiten` - schreibt in den
+  input_select, den das Skript auf dem Dimmer liest.
+- `morgen`: startet die Phase; `licht_nach_taster`, `nach_ausfahrt` und
+  `hoechstens` in Sekunden, alle drei optional.
+
+**Taster am Hauptlicht.** Max' Hauptlicht haengt an einem Shelly Dimmer Gen3,
+dessen Taster im Alltag fest mit dem Licht verbunden ist. Ein Skript auf dem
+Dimmer liest alle fuenf Sekunden einen `input_select` in Home Assistant
+(`normal` / `halten` / `weiterleiten`) und trennt bei `halten` oder
+`weiterleiten` den Eingang vom Licht: bei `halten` schaltet ein kurzer Druck
+nur noch ein, lang dimmt weiter; bei `weiterleiten` gehen die Druecke als
+Webhook an Home Assistant. Antwortet HA 30 s nicht, verbindet das Skript
+wieder. Die Druecke selbst meldet die Shelly-Integration als `event`-Entitaet,
+darauf hoert die Morgenphase. In den Optionen des Weckers: **Taster-Modus**
+(der input_select) und **Taster-Ereignis** (die event-Entitaet); beides darf
+leer bleiben, dann laeuft die Phase ohne Taster.
 
 - `zeit` zaehlt in **Sekunden**, `ab` sagt wovon: `weckruf` (Vorgabe) rechnet
   ab dem Klingeln, negativ heisst vorher; `ende` rechnet ab dem Moment, in dem
@@ -1124,6 +1177,20 @@ eine Stufe von Hand, der Knopf „Alles aus", und die Saeule selbst, wenn sie
 abends vom Netz geht. Der Weckruf hat Vorrang.
 
 Code: `custom_components/ha_wecker/drucker.py`.
+
+---
+
+### Die Saeule kommt von selbst (2.18.0)
+
+Faengt ein Druck an, stellt sich die Saeule **von selbst auf Drucker** - aber
+nur, wenn sie gerade nichts anderes tut: keine Ampel, kein Weckruf (Status
+Ruhe oder Betriebsart manuell). Dann gibt es keinen Quittungston und keinen
+Selbsttest Lampe fuer Lampe, sondern alle vier Stufen gehen einmal kurz
+zusammen an (400 ms) und wieder aus, und danach steht das Bild. Die Anzeige
+sagt dabei „Drucker", nicht „Manuell". Ist das Teil abgeholt (Lage `ruht`),
+geht die Saeule ebenso von selbst zurueck auf Auto/Ruhe. Wer die Betriebsart
+von Hand waehlt, behaelt sie - mit Ton und Selbsttest wie bisher, und sie
+bleibt auch nach dem Abholen stehen (Attribut `von_selbst`).
 
 ---
 

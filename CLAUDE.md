@@ -518,6 +518,37 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   die Entitaeten dann `unavailable` - nicht "aus". Ein verriegeltes Auto, das
   gerade ausser Reichweite ist, wuerde sonst als entriegelt angezeigt.
 
+- **Werktags endet der Weckruf in der Morgenphase** (`morgen.py`, 2.18.0, Max
+  am 30.11.2026): Licht 50 % und an, Saeule auf der Ampel (leise, `async_an(leise=True)`),
+  Taster auf `halten`; Ende durch Taster (Licht nach 60 s aus, Saeule bleibt)
+  oder Ausfahrt (`auto_drin` wahr -> falsch, nach 10 s Licht aus und Saeule auf
+  Auto/Ruhe - nie die Steckdose). Der Standardablauf hat darum **zwei
+  Bloecke** („Werktags", „Wochenende"); Tests, die den alten Nachlauf
+  erwarten, frieren auf einen Samstag (`_berlin(..., "2026-11-21 ...")`),
+  die Morgen-Tests auf einen Mittwoch.
+- **Ein Nachlauf nur aus Sofort-Schritten brauchte ein Ende.** `_starten`
+  setzte `ende` nur, wenn ein Schritt in der Zukunft lag; werktags liegen
+  alle bei Sekunde 0, und `laeuft` blieb fuer immer stehen - kein Vorlauf
+  mehr. Jetzt `(letzter or jetzt) + 1 s`.
+- **Unter der eingefrorenen Uhr kommt `asyncio.sleep` nie zurueck.** Die
+  Schleife misst mit derselben Uhr. Tests, die `freezer` und die Ampel
+  zusammen brauchen, nehmen die Fixture `ampel_sofort` (keine Eroeffnung,
+  keine Zwischenphasen) statt `schnelle_phasen` - sonst haengt
+  `async_block_till_done` ewig.
+- **Der Taster am Hauptlicht ist ein `input_select` plus eine
+  `event`-Entitaet**, beides Optionen des Weckers (`CONF_TASTER_MODUS`,
+  `CONF_TASTER_EVENT`). Das Skript auf dem Shelly liest den input_select
+  (Repo ha-dashboard-max, `shelly-taster/`); die Integration schreibt ihn nur.
+  Gehoert wird auf `event_type == single_push`; ein zweiter Druck waehrend
+  der Minute aendert nichts.
+- **Die Saeule kommt beim Druck von selbst** (`Druckermodus._drucker_gemeldet`):
+  Lage wechselt von ausserhalb nach innerhalb `LAGE_IM_LAUF`, und
+  `_darf_von_selbst()` (keine HA-Betriebsart, Status ruhe oder manuell).
+  Dann `async_an(leise=True, von_selbst=True)`: kein Piep, ein Blitz aller
+  Stufen (`DRUCKER_BLITZ_MS`) statt Selbsttest. Zurueck auf Auto nur, wenn
+  `von_selbst` - von Hand gewaehlt bleibt. Die Anzeige nennt die
+  HA-Betriebsart (`SaeuleStatusSensor`), nicht mehr „Manuell".
+
 ## Pruefen
 
 ```bash

@@ -105,6 +105,15 @@ Beendet wird die Betriebsart von denselben vier Dingen wie die Ampel: ein
 anderer Platz im Schalter, ein Status oder eine Stufe von Hand, der Knopf
 "Alles aus", und die Saeule selbst, wenn sie abends vom Netz geht. Der
 Weckruf hat Vorrang; waehrend er laeuft, ruht die Anzeige.
+
+**Faengt ein Druck an, stellt sich die Saeule von selbst auf Drucker** (Max,
+30.11.2026) - aber nur, wenn sie gerade nichts anderes tut: keine Ampel, kein
+Weckruf (Status ruhe oder Betriebsart manuell). Dann gibt es keinen
+Quittungston und keinen Selbsttest Lampe fuer Lampe, sondern alle vier Stufen
+gehen einmal kurz zusammen an und wieder aus, und danach steht das Bild. Ist
+das Teil abgeholt (die Lage faellt auf `ruht`), geht sie ebenso von selbst
+zurueck auf Auto - nur wenn sie von selbst gekommen ist; wer die Betriebsart
+von Hand gewaehlt hat, behaelt sie.
 """
 from __future__ import annotations
 
@@ -119,6 +128,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    DRUCKER_BLITZ_MS,
     DRUCKER_EILIG_MS,
     DRUCKER_ENDSPURT_MIN,
     DRUCKER_ENDSPURT_PROZENT,
@@ -136,6 +146,7 @@ from .const import (
     FARBE_HINWEIS,
     FARBE_ORANGE,
     FARBE_ROT,
+    STATUS_STANDARD,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -489,6 +500,10 @@ class Druckermodus:
         self._abgeholt = False           # Tuer war auf, oder die Zeit ist um
         self._tuer_war_zu = True
         self._lauf_seit: Any = None      # wann der Drucker zuletzt im Lauf war
+        # Kam die Betriebsart von selbst (ein Druck fing an)? Dann geht sie
+        # auch von selbst wieder, sobald das Teil abgeholt ist.
+        self.von_selbst = False
+        self._lage_vorher: str | None = None
 
     # --- Die Entitaeten des Druckers ----------------------------------
 
@@ -710,8 +725,13 @@ class Druckermodus:
 
     # --- Ein und aus --------------------------------------------------
 
-    async def async_an(self) -> None:
-        """Betriebsart einschalten: Quittungston, Selbsttest, dann das Bild."""
+    async def async_an(self, leise: bool = False, von_selbst: bool = False) -> None:
+        """Betriebsart einschalten: Quittungston, Selbsttest, dann das Bild.
+
+        `leise` laesst den Ton weg, `von_selbst` dazu den Selbsttest: statt
+        Lampe fuer Lampe gehen alle vier Stufen einmal kurz zusammen an -
+        ein Blitz, kein Theater. So kommt die Saeule, wenn ein Druck anfaengt.
+        """
         if not self.vorhanden:
             raise UpdateFailed(
                 "Die Betriebsart \"Drucker\" braucht die Bambu-Lab-Integration - "
@@ -719,21 +739,29 @@ class Druckermodus:
             )
         self.aktiv = True
         self.pausiert = False
+        self.von_selbst = von_selbst
         self._bild = None
         self._lage = None
         self._horchen()
         self._saeule_beobachten()
         self._gedaechtnis_pflegen()
-        try:
-            await self.saeule.async_piep()
-        except Exception as err:  # noqa: BLE001 - ein stummer Piep ist kein Grund
-            _LOGGER.debug("Quittungston ging nicht: %s", err)
+        if not leise and not von_selbst:
+            try:
+                await self.saeule.async_piep()
+            except Exception as err:  # noqa: BLE001 - ein stummer Piep ist kein Grund
+                _LOGGER.debug("Quittungston ging nicht: %s", err)
         try:
             self._bild_fuer(self.lage)
         except UpdateFailed as err:
             self.fehler = str(err)
             _LOGGER.warning("Betriebsart Drucker: %s", err)
             self.melden()
+            return
+        if von_selbst:
+            # Alle Stufen einmal kurz an - der Ton bleibt aussen vor
+            self._folge_starten(
+                ((dauer(FARBE_GRUEN, FARBE_ORANGE, FARBE_ROT, FARBE_HINWEIS), DRUCKER_BLITZ_MS),)
+            )
             return
         # Selbsttest wie an einer Werkzeugmaschine: von unten nach oben durch
         self._folge_starten(
@@ -742,6 +770,38 @@ class Druckermodus:
                 for farbe in (FARBE_GRUEN, FARBE_ORANGE, FARBE_ROT, FARBE_HINWEIS)
             )
         )
+
+    # --- Von selbst kommen und gehen ----------------------------------
+
+    def _darf_von_selbst(self) -> bool:
+        """Tut die Saeule gerade nichts, das ein Druck nicht stoeren darf?
+
+        Keine Ampel, kein Weckruf. Auf Auto heisst das: Status ruhe. Steht
+        sie manuell (etwa nach "Alles aus"), darf der Druck sie wecken.
+        """
+        if not self.saeule.last_update_success:
+            return False
+        if self.saeule.betriebsart_aktiv is not None:
+            return False
+        return (not self.saeule.auto) or self.saeule.status == STATUS_STANDARD
+
+    async def _von_selbst_an(self) -> None:
+        try:
+            await self.async_an(leise=True, von_selbst=True)
+            _LOGGER.debug("Betriebsart Drucker: ein Druck faengt an, Saeule von selbst auf Drucker")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Betriebsart Drucker von selbst: %s", err)
+        self.melden()
+
+    async def _von_selbst_aus(self) -> None:
+        """Abgeholt: Betriebsart verlassen und die Saeule auf Auto/Ruhe."""
+        self.verlassen()
+        try:
+            await self.saeule.async_status(STATUS_STANDARD)
+            _LOGGER.debug("Betriebsart Drucker: Teil abgeholt, Saeule zurueck auf Auto")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Betriebsart Drucker zurueck auf Auto: %s", err)
+        self.melden()
 
     @callback
     def verlassen(self) -> None:
@@ -755,6 +815,7 @@ class Druckermodus:
         """
         self.aktiv = False
         self.pausiert = False
+        self.von_selbst = False
         self.fehler = None
         self._bild = None
         self._lage = None
@@ -770,6 +831,7 @@ class Druckermodus:
         """
         self._horchen()
         self._gedaechtnis_pflegen()
+        self._lage_vorher = self.lage if self.vorhanden else None
 
     @callback
     def melden(self) -> None:
@@ -934,6 +996,18 @@ class Druckermodus:
         Gestellt wird die Saeule nur, wenn sie wirklich auf Drucker steht.
         """
         self._gedaechtnis_pflegen()
+        lage = self.lage
+        vorher, self._lage_vorher = self._lage_vorher, lage
+        # Faengt ein Druck an, kommt die Saeule von selbst; ist das Teil
+        # abgeholt, geht sie von selbst wieder - aber nur, wenn sie von
+        # selbst gekommen ist.
+        if not self.aktiv and lage in LAGE_IM_LAUF and vorher not in LAGE_IM_LAUF:
+            if self._darf_von_selbst():
+                self.hass.async_create_task(self._von_selbst_an())
+                return
+        if self.aktiv and self.von_selbst and lage == LAGE_RUHT and vorher != LAGE_RUHT:
+            self.hass.async_create_task(self._von_selbst_aus())
+            return
         if self.aktiv and not self.pausiert and not self.schaltet:
             self.hass.async_create_task(self.async_nachziehen())
         else:
@@ -985,6 +1059,7 @@ class Druckermodus:
             "tuer_offen": self._ja(TK_TUER),
             "hms": self._ja(TK_HMS),                # Meldung ohne Bild, siehe oben
             "abgeholt": self._abgeholt,
+            "von_selbst": self.von_selbst,
             "drucker_pausiert": self.pausiert,
             "drucker_schaltet": self.schaltet,
             "drucker_fehler": self.fehler,

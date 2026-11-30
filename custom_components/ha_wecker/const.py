@@ -52,6 +52,7 @@ DRUCKER_ENDSPURT_PROZENT = 98    # ... oder ab diesem Fortschritt
 DRUCKER_FERTIG_MAX_S = 900       # so lange ruft die Saeule zum Abholen
 DRUCKER_WEG_MAX_S = 1800         # so lange gilt ein verschwundener Druck als Stoerung
 DRUCKER_FEUCHT_AB = 4           # Feuchtigkeitsindex des AMS, ab dem es im Attribut steht
+DRUCKER_BLITZ_MS = 400           # faengt ein Druck von selbst an: alle Stufen einmal kurz an
 # Die Takte der Bildsprache (Periode in ms, halb an, halb aus). Getaktet wird
 # in der Saeule (Firmware 1.15.0), hier stehen nur die Zahlen.
 DRUCKER_WELLE_MS = 1800          # eine Welle hinauf (heizt) oder hinunter (kuehlt)
@@ -89,3 +90,20 @@ PROBELAUF_VORLAUF_S = 60                # Probelauf: so lange bis zum "Klingeln"
 PROBELAUF_KLINGELT_S = 30               # ... und so lange, bis er "beendet" wird
 ABLAUF_MAX_S = 7200                     # Sicherheitsnetz: so lange wartet ein
                                         # Lauf hoechstens auf das Beenden
+
+# Der Taster am Hauptlicht (siehe morgen.py). Der Shelly Dimmer meldet seine
+# Druecke als event-Entitaet; ob er das Licht selbst schaltet oder nicht,
+# steht in einem input_select ("normal", "halten", "weiterleiten"), das ein
+# Skript auf dem Dimmer liest.
+CONF_TASTER_MODUS = "taster_modus"      # input_select-Entitaet; leer = kein Taster
+CONF_TASTER_EVENT = "taster_event"      # event-Entitaet des Tasters; leer = keiner
+TASTER_NORMAL = "normal"                # Taster und Licht verbunden
+TASTER_HALTEN = "halten"                # kurz schaltet nur ein, nie aus
+TASTER_WEITERLEITEN = "weiterleiten"    # Taster vom Licht getrennt, Druecke gehen an HA
+TASTER_KURZ = "single_push"             # das Ereignis, auf das die Morgenphase hoert
+
+# Morgenphase nach dem Beenden des Weckrufs (siehe morgen.py)
+MORGEN_LICHT_PROZENT = 50               # so hell bleibt das Licht nach dem Beenden
+MORGEN_LICHT_NACH_TASTER_S = 60         # Taster gedrueckt: so lange bleibt das Licht noch an
+MORGEN_NACH_AUSFAHRT_S = 10             # Auto ausgefahren: so lange noch, dann Licht und Saeule aus
+MORGEN_MAX_S = 4 * 3600                 # spaetestens dann ist die Morgenphase vorbei

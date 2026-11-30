@@ -36,6 +36,8 @@ from .const import (
     CONF_HOST,
     CONF_STROM,
     CONF_STROMPLAN,
+    CONF_TASTER_EVENT,
+    CONF_TASTER_MODUS,
     CONF_TYP,
     DOMAIN,
     TYP_GARAGE,
@@ -199,7 +201,12 @@ class WeckerOptionsFlow(OptionsFlow):
                 daten[CONF_ABLAUF] = roh
                 daten[CONF_STROMPLAN] = roh_strom
                 # Leere Auswahl heisst: nicht mehr gesetzt, also wirklich loeschen
-                for feld, domaene in ((CONF_HAUPTLICHT, "light"), (CONF_STROM, "switch")):
+                for feld, domaene in (
+                    (CONF_HAUPTLICHT, "light"),
+                    (CONF_STROM, "switch"),
+                    (CONF_TASTER_MODUS, "input_select"),
+                    (CONF_TASTER_EVENT, "event"),
+                ):
                     wert = user_input.get(feld)
                     if wert:
                         daten[feld] = str(wert)
@@ -236,6 +243,15 @@ class WeckerOptionsFlow(OptionsFlow):
                 description={"suggested_value": opt.get(CONF_STROMPLAN) or ""},
             )
         ] = selector.TextSelector(selector.TextSelectorConfig(multiline=True))
+        # Der Taster am Hauptlicht: der input_select sagt dem Skript auf dem
+        # Dimmer, ob er das Licht schalten darf; die event-Entitaet meldet
+        # seine Druecke (siehe morgen.py). Beides darf leer bleiben.
+        felder[
+            vol.Optional(CONF_TASTER_MODUS, description={"suggested_value": opt.get(CONF_TASTER_MODUS)})
+        ] = selector.EntitySelector(selector.EntitySelectorConfig(domain="input_select"))
+        felder[
+            vol.Optional(CONF_TASTER_EVENT, description={"suggested_value": opt.get(CONF_TASTER_EVENT)})
+        ] = selector.EntitySelector(selector.EntitySelectorConfig(domain="event"))
         _, fehler = ablauf_lesen(opt.get(CONF_ABLAUF))
         _, fehler_strom = stromplan_lesen(opt.get(CONF_STROMPLAN))
         return self.async_show_form(

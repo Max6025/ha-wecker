@@ -231,8 +231,12 @@ class Ampelmodus:
 
     # --- Ein und aus --------------------------------------------------
 
-    async def async_an(self) -> None:
-        """Betriebsart einschalten: Quittungston, dann vorfahren."""
+    async def async_an(self, leise: bool = False) -> None:
+        """Betriebsart einschalten: Quittungston, dann vorfahren.
+
+        `leise` laesst den Ton weg - der Weckablauf stellt die Ampel morgens
+        von selbst, und das ist keine Bedienung, die man hoeren muss.
+        """
         if self.garage() is None:
             raise UpdateFailed(
                 "Die Betriebsart \"Ampel\" braucht den Garagen-ESP - "
@@ -245,10 +249,11 @@ class Ampelmodus:
         self._saeule_beobachten()
         # Der Ton kommt vor dem Bild: das Umschalten soll man hoeren, auch
         # wenn gerade nichts Neues zu sehen ist.
-        try:
-            await self.saeule.async_piep()
-        except Exception as err:  # noqa: BLE001 - ein stummer Piep ist kein Grund
-            _LOGGER.debug("Quittungston ging nicht: %s", err)
+        if not leise:
+            try:
+                await self.saeule.async_piep()
+            except Exception as err:  # noqa: BLE001 - ein stummer Piep ist kein Grund
+                _LOGGER.debug("Quittungston ging nicht: %s", err)
         try:
             # Kann die Saeule ueberhaupt, was gebraucht wird? Sonst gar nicht
             # erst vorfahren - sie wuerde die Folge stumm abarbeiten und am

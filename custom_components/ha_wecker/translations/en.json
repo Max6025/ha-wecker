@@ -56,7 +56,9 @@
           "hauptlicht": "Main light (dimmable, empty = none)",
           "ablauf": "Sequence file (JSON)",
           "strom": "Steckdose der Säule (leer = nicht schalten)",
-          "stromplan": "Stromplan (JSON, leer = Standard)"
+          "stromplan": "Stromplan (JSON, leer = Standard)",
+          "taster_modus": "Button mode (input_select, empty = no button)",
+          "taster_event": "Button event (event entity of the dimmer, empty = none)"
         }
       },
       "saeule": {

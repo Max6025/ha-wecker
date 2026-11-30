@@ -28,6 +28,14 @@ Nachlauf und Schlummern haengen also an dir, nicht an der Uhr.
 
 Es gewinnt der erste Block, dessen Wochentag und Zeitfenster zur Weckzeit
 passen. Jeder Schritt landet mit Zeit und Ergebnis im Protokoll am Schalter.
+
+Neben "licht" und "saeule" kennt ein Schritt seit 2.18.0 drei weitere Dinge:
+"saeule": {"betriebsart": "ampel"} stellt die Saeule auf eine Betriebsart aus
+Home Assistant (ampel, drucker, auto), "taster": {"modus": "halten"} sagt dem
+Taster am Hauptlicht, ob er es schalten darf (normal, halten, weiterleiten),
+und "morgen": {} startet die Morgenphase (morgen.py): das Licht bleibt
+gedimmt an und die Saeule auf der Ampel, bis der Taster gedrueckt wird oder
+das Auto aus der Garage faehrt.
 """
 from __future__ import annotations
 
@@ -46,36 +54,81 @@ from .const import (
     ABLAUF_MAX_S,
     CONF_ABLAUF,
     CONF_HAUPTLICHT,
+    CONF_TASTER_MODUS,
     DOMAIN,
+    MODUS_AMPEL,
+    MODUS_AUTO,
+    MODUS_DRUCKER,
+    MORGEN_LICHT_PROZENT,
     PROTOKOLL_MAX,
     ROLLE_TON,
     ROLLE_WARN,
     SIGNAL_ABLAUF,
     SIGNAL_WECKER_ALLE,
     STATUS_STANDARD,
+    TASTER_HALTEN,
+    TASTER_NORMAL,
+    TASTER_WEITERLEITEN,
 )
+from .morgen import Morgenphase
 
 _LOGGER = logging.getLogger(__name__)
 
 TAGE = ["mo", "di", "mi", "do", "fr", "sa", "so"]
 
 # Ohne eigene Datei gilt das hier - genau der Ablauf, den Max beschrieben hat.
+# Zwei Bloecke: werktags endet der Weckruf in der Morgenphase (Licht bleibt
+# gedimmt an, Saeule auf der Garagenampel, der Taster haelt das Licht - bis
+# Max den Taster drueckt oder mit dem Auto aus der Garage faehrt, siehe
+# morgen.py); am Wochenende bleibt der alte Nachlauf mit Kreuzwechsel und
+# Licht aus nach sieben Minuten.
+SCHRITTE_WECKRUF: list[dict[str, Any]] = [
+    # Vorlauf: in der letzten Minute vor dem Weckruf hoch auf 5 %
+    {"zeit": -60, "saeule": {"status": "hinweis"}},
+    {"zeit": -60, "licht": {"prozent": 5, "dauer": 60}},
+    # Es klingelt: Saeule in den Alarm, sie nimmt die Warnleuchte mit. Der
+    # Tongeber bleibt bewusst draussen - er hat seinen eigenen Schalter und
+    # haengt nicht am Weckruf.
+    {"zeit": 0, "saeule": {"status": "alarm"}},
+]
+SCHRITTE_SCHLUMMERN: list[dict[str, Any]] = [
+    # Geschlummert: Saeule zurueck in den Ruhestand, Licht auf 5 %. Es soll
+    # nicht stockdunkel werden, aber auch nicht hell bleiben. Kommt danach
+    # 19 Minuten lang nichts mehr - kein neues Klingeln, kein Beenden -,
+    # geht es aus.
+    {"zeit": 0, "ab": "schlummern", "saeule": {"status": "ruhe"}},
+    {"zeit": 0, "ab": "schlummern", "licht": {"prozent": 5, "dauer": 10}},
+    {"zeit": 1140, "ab": "schlummern", "licht": {"aus": True, "dauer": 30}},
+]
 STANDARD_ABLAUF: dict[str, Any] = {
     "version": 1,
     "bloecke": [
         {
-            "name": "Immer",
-            "wochentage": TAGE,
+            "name": "Werktags",
+            "wochentage": ["mo", "di", "mi", "do", "fr"],
             "von": "00:00",
             "bis": "00:00",
             "schritte": [
-                # Vorlauf: in der letzten Minute vor dem Weckruf hoch auf 5 %
-                {"zeit": -60, "saeule": {"status": "hinweis"}},
-                {"zeit": -60, "licht": {"prozent": 5, "dauer": 60}},
-                # Es klingelt: Saeule in den Alarm, sie nimmt die Warnleuchte
-                # mit. Der Tongeber bleibt bewusst draussen - er hat seinen
-                # eigenen Schalter und haengt nicht am Weckruf.
-                {"zeit": 0, "saeule": {"status": "alarm"}},
+                *SCHRITTE_WECKRUF,
+                # Es klingelt: das Licht geht voll an
+                {"zeit": 0, "licht": {"prozent": 100, "dauer": 20}},
+                # Weckruf beendet: Licht runter auf 50 % und so bleiben,
+                # die Saeule auf die Garagenampel, der Taster haelt das
+                # Licht - und die Morgenphase wartet auf Taster oder Ausfahrt
+                {"zeit": 0, "ab": "ende", "licht": {"prozent": MORGEN_LICHT_PROZENT, "dauer": 10}},
+                {"zeit": 0, "ab": "ende", "saeule": {"betriebsart": MODUS_AMPEL}},
+                {"zeit": 0, "ab": "ende", "taster": {"modus": TASTER_HALTEN}},
+                {"zeit": 0, "ab": "ende", "morgen": {}},
+                *SCHRITTE_SCHLUMMERN,
+            ],
+        },
+        {
+            "name": "Wochenende",
+            "wochentage": ["sa", "so"],
+            "von": "00:00",
+            "bis": "00:00",
+            "schritte": [
+                *SCHRITTE_WECKRUF,
                 # Weckruf beendet: Warnleuchte faellt mit dem Alarm weg, die
                 # Saeule geht in den Kreuzwechsel, das Licht auf 70 %
                 {"zeit": 0, "ab": "ende", "saeule": {"status": "kreuz"}},
@@ -85,17 +138,14 @@ STANDARD_ABLAUF: dict[str, Any] = {
                 {"zeit": 420, "ab": "ende", "saeule": {"status": "alarm"}},
                 # Eine Minute spaeter zurueck auf Gruen und stehen bleiben
                 {"zeit": 480, "ab": "ende", "saeule": {"status": "ruhe"}},
-                # Geschlummert: Saeule zurueck in den Ruhestand, Licht auf
-                # 5 %. Es soll nicht stockdunkel werden, aber auch nicht hell
-                # bleiben. Kommt danach 19 Minuten lang nichts mehr - kein
-                # neues Klingeln, kein Beenden -, geht es aus.
-                {"zeit": 0, "ab": "schlummern", "saeule": {"status": "ruhe"}},
-                {"zeit": 0, "ab": "schlummern", "licht": {"prozent": 5, "dauer": 10}},
-                {"zeit": 1140, "ab": "schlummern", "licht": {"aus": True, "dauer": 30}},
+                *SCHRITTE_SCHLUMMERN,
             ],
-        }
+        },
     ],
 }
+
+TASTER_MODI = (TASTER_NORMAL, TASTER_HALTEN, TASTER_WEITERLEITEN)
+BETRIEBSARTEN_ABLAUF = (MODUS_AMPEL, MODUS_DRUCKER, MODUS_AUTO)
 
 AB_WECKRUF = "weckruf"
 AB_ENDE = "ende"
@@ -155,8 +205,26 @@ def ablauf_lesen(roh: Any) -> tuple[dict[str, Any], str | None]:
                 int(schritt["zeit"])
             except (TypeError, ValueError):
                 return STANDARD_ABLAUF, f"Block {i}, Schritt {j}: \"zeit\" ist keine Zahl"
-            if not any(k in schritt for k in ("licht", "saeule")):
+            if not any(k in schritt for k in ("licht", "saeule", "taster", "morgen")):
                 return STANDARD_ABLAUF, f"Block {i}, Schritt {j} tut nichts"
+            taster = schritt.get("taster")
+            if taster is not None and (
+                not isinstance(taster, dict) or taster.get("modus") not in TASTER_MODI
+            ):
+                return STANDARD_ABLAUF, (
+                    f"Block {i}, Schritt {j}: \"taster\" braucht \"modus\" "
+                    + ", ".join(f'"{m}"' for m in TASTER_MODI)
+                )
+            saeule = schritt.get("saeule")
+            if (
+                isinstance(saeule, dict)
+                and "betriebsart" in saeule
+                and str(saeule["betriebsart"]).lower() not in BETRIEBSARTEN_ABLAUF
+            ):
+                return STANDARD_ABLAUF, (
+                    f"Block {i}, Schritt {j}: \"betriebsart\" kennt nur "
+                    + ", ".join(f'"{m}"' for m in BETRIEBSARTEN_ABLAUF)
+                )
             if "ab" in schritt and str(schritt["ab"]).lower() not in BEZUEGE:
                 return STANDARD_ABLAUF, (
                     f"Block {i}, Schritt {j}: \"ab\" kennt nur "
@@ -276,6 +344,9 @@ class Weckablauf:
         self._timer: list[CALLBACK_TYPE] = []
         self._probe_timer: CALLBACK_TYPE | None = None
         self._unsub_signal: CALLBACK_TYPE | None = None
+        # Was nach dem Beenden stehen bleibt, bis Taster oder Ausfahrt es
+        # beenden - eigene Timer, eigene Wachen, dasselbe Protokoll
+        self.morgen = Morgenphase(self)
 
     # --- Einstellungen ------------------------------------------------
 
@@ -287,6 +358,12 @@ class Weckablauf:
     @property
     def ablauf(self) -> tuple[dict[str, Any], str | None]:
         return ablauf_lesen(self.entry.options.get(CONF_ABLAUF))
+
+    @property
+    def taster_modus(self) -> str | None:
+        """Der input_select, der dem Taster sagt, ob er das Licht schaltet."""
+        wert = self.entry.options.get(CONF_TASTER_MODUS)
+        return str(wert) if wert else None
 
     def saeule(self) -> Any | None:
         """Die Signalsaeule aus einem anderen Eintrag derselben Integration."""
@@ -310,6 +387,8 @@ class Weckablauf:
             "nullpunkt": self.nullpunkt.isoformat() if self.nullpunkt else None,
             "beendet_um": self.beendet_um.isoformat() if self.beendet_um else None,
             "ablauf_fehler": fehler,
+            "taster_modus": self.taster_modus or "nicht eingestellt",
+            "morgen": self.morgen.attribute(),
             "strom": self.strom.attribute() if self.strom else None,
             "protokoll": list(reversed(self.protokoll)),
         }
@@ -329,6 +408,7 @@ class Weckablauf:
             self._unsub_signal()
             self._unsub_signal = None
         self._timer_weg()
+        self.morgen.async_stop()
 
     async def async_setzen(self, an: bool) -> None:
         self.aktiv = an
@@ -354,7 +434,9 @@ class Weckablauf:
             return
 
         if flanke_an:
-            # Es klingelt wirklich: ab hier zaehlt die Zeit, alles ab 0 kommt neu
+            # Es klingelt wirklich: ab hier zaehlt die Zeit, alles ab 0 kommt neu.
+            # Eine Morgenphase vom vorigen Weckruf ist damit vorbei.
+            self.morgen.abbrechen("neuer Weckruf")
             self._starten(dt_util.utcnow(), AB_WECKRUF, nur_ab_null=True)
         elif flanke_aus and schlummert:
             # Geschlummert: die Schritte des Weckrufs sind durch, der Nachlauf
@@ -436,7 +518,11 @@ class Weckablauf:
         # letzten Schritt. Beim Weckruf-Teil wartet er auf das Beenden - kommt
         # das nie (App stumm, Handy aus), greift das Sicherheitsnetz, sonst
         # bliebe "laeuft" fuer immer stehen und kein Vorlauf mehr geplant.
-        ende = (letzter + timedelta(seconds=1)) if art in AB_SPAETER and letzter else None
+        # Hat der Teil nur Sofort-Schritte (werktags: alles "ab": "ende" bei
+        # Sekunde 0, der Rest ist Morgenphase), gibt es keinen spaeteren
+        # Zeitpunkt - dann ist er eine Sekunde nach jetzt vorbei. Sonst
+        # bliebe "laeuft" stehen und der naechste Vorlauf wuerde nie geplant.
+        ende = (letzter or jetzt) + timedelta(seconds=1) if art in AB_SPAETER else None
         if art == AB_WECKRUF:
             ende = nullpunkt + timedelta(seconds=ABLAUF_MAX_S)
         if ende is not None:
@@ -561,9 +647,16 @@ class Weckablauf:
     async def async_abbrechen(self) -> None:
         """Laufenden Ablauf stoppen und aufraeumen: Licht aus, Saeule auf Ruhe."""
         self._timer_weg()
-        war = self.laeuft or self.probelauf
+        war = self.laeuft or self.probelauf or self.morgen.aktiv
         self.laeuft = self.probelauf = False
         self.beendet_um = None
+        if self.morgen.aktiv:
+            # Die Morgenphase hat die Saeule auf die Ampel gestellt - die
+            # soll mit dem Abbruch weg, nicht nur ruhen und danach weiterlaufen
+            self.morgen.abbrechen("Abbruch")
+            coordinator = self.saeule()
+            if coordinator is not None:
+                coordinator.betriebsart_verlassen()
         self.notiz("Abbruch", "Ablauf gestoppt" if war else "nichts lief", "ok")
         if war:
             await self._aufraeumen()
@@ -577,7 +670,35 @@ class Weckablauf:
             await self._licht(schritt["licht"])
         if "saeule" in schritt:
             await self._saeule(schritt["saeule"])
+        if "taster" in schritt:
+            await self._taster(schritt["taster"])
+        if "morgen" in schritt:
+            await self.morgen.async_start(schritt["morgen"])
         self.melden()
+
+    async def _taster(self, wunsch: dict[str, Any]) -> None:
+        """Dem Taster am Hauptlicht sagen, ob er es schalten darf.
+
+        Der Weg ist ein input_select in Home Assistant, den das Skript auf dem
+        Dimmer liest. Ohne eingestellte Entitaet passiert nichts - und das
+        steht im Protokoll, nicht nur im Log.
+        """
+        ziel = self.taster_modus
+        modus = str((wunsch or {}).get("modus") or TASTER_NORMAL)
+        if not ziel:
+            self.notiz("Taster", f"{modus}: keine Entitaet eingestellt", "uebersprungen")
+            return
+        try:
+            await self.hass.services.async_call(
+                "input_select",
+                "select_option",
+                {"entity_id": ziel, "option": modus},
+                blocking=True,
+            )
+            self.notiz(f"Taster {ziel}", modus, "ok")
+        except Exception as err:  # noqa: BLE001
+            self.notiz(f"Taster {ziel}", f"{modus}: {err}", "fehler")
+            _LOGGER.warning("Weckablauf: Taster %s %s: %s", ziel, modus, err)
 
     async def _licht(self, wunsch: dict[str, Any]) -> None:
         ziel = self.hauptlicht
@@ -627,6 +748,8 @@ class Weckablauf:
                 modus.pausieren()
                 self.notiz(f"Betriebsart {name}", "ruht bis zum Ende des Laufs", "ok")
         try:
+            if "betriebsart" in wunsch:
+                await self._betriebsart(coordinator, str(wunsch["betriebsart"]).lower())
             if "status" in wunsch:
                 await coordinator.async_status(str(wunsch["status"]))
                 self.notiz("Signalsaeule", f"Status {wunsch['status']}", "ok")
@@ -641,6 +764,29 @@ class Weckablauf:
         except Exception as err:  # noqa: BLE001
             self.notiz("Signalsaeule", str(err), "fehler")
             _LOGGER.warning("Weckablauf: Saeule %s: %s", wunsch, err)
+
+    async def _betriebsart(self, coordinator: Any, kennung: str) -> None:
+        """Die Saeule auf eine Betriebsart aus Home Assistant stellen.
+
+        "ampel" und "drucker" kommen leise - ohne den Quittungston, der beim
+        Umschalten von Hand gehoert: um fuenf Uhr frueh ist er keine
+        Bedienung, sondern ein Weckruf zu viel. "auto" verlaesst beide und
+        stellt die Saeule auf Ruhe.
+        """
+        coordinator.betriebsart_verlassen()
+        if kennung == MODUS_AUTO:
+            await coordinator.async_status(STATUS_STANDARD)
+            self.notiz("Signalsaeule", "Betriebsart Auto, Status ruhe", "ok")
+            return
+        modus = getattr(coordinator, kennung, None)
+        if modus is None:
+            self.notiz("Signalsaeule", f"Betriebsart {kennung} gibt es hier nicht", "fehler")
+            return
+        await modus.async_an(leise=True)
+        if modus.fehler:
+            self.notiz("Signalsaeule", f"Betriebsart {kennung}: {modus.fehler}", "fehler")
+        else:
+            self.notiz("Signalsaeule", f"Betriebsart {kennung}", "ok")
 
     # --- Kleinkram ----------------------------------------------------
 
