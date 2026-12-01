@@ -12,6 +12,11 @@ TYP_GARAGE = "garage"      # Garagen-ESP "VAN206 LS" an der Lichtschranke, siehe
 # Ereignisstrom, die Abfrage ist nur die Rueckfallebene.
 CONF_HOST = "host"
 SAEULE_ABFRAGE_S = 15
+# So lange darf die Saeule stumm sein, ohne dass eine Betriebsart aus Home
+# Assistant endet. Ihr Funk ist schwach (-85 dBm), Aussetzer von 15 s sind
+# Alltag; abends nimmt ihr der Stromplan fuer Stunden den Strom. Dazwischen
+# liegt diese Grenze.
+SAEULE_WEG_MAX_S = 180
 MODUS_AUTO = "auto"
 MODUS_MANUELL = "manuell"
 # Dritte Betriebsart, die es nur in Home Assistant gibt: die Saeule zeichnet
@@ -107,3 +112,4 @@ MORGEN_LICHT_PROZENT = 50               # so hell bleibt das Licht nach dem Been
 MORGEN_LICHT_NACH_TASTER_S = 60         # Taster gedrueckt: so lange bleibt das Licht noch an
 MORGEN_NACH_AUSFAHRT_S = 10             # Auto ausgefahren: so lange noch, dann Licht und Saeule aus
 MORGEN_MAX_S = 4 * 3600                 # spaetestens dann ist die Morgenphase vorbei
+MORGEN_SAEULE_TAKT_S = 20               # so oft sieht die Morgenphase nach, ob die Ampel steht

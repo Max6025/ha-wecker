@@ -85,9 +85,11 @@ import logging
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .const import (
+    SAEULE_WEG_MAX_S,
     AMPEL_GELB_MS,
     AMPEL_ROT_GELB_MS,
     AMPEL_STEHT_MS,
@@ -179,6 +181,7 @@ class Ampelmodus:
         self._ab_garage: Any = None           # Abmelder des Garagen-Listeners
         self._gehoert: Any = None             # an welchem Coordinator er haengt
         self._ab_saeule: Any = None           # Abmelder des Saeulen-Listeners
+        self._weg_timer: Any = None           # laeuft, solange die Saeule stumm ist
 
     @callback
     def melden(self) -> None:
@@ -299,16 +302,45 @@ class Ampelmodus:
         ab, self._ab_saeule = self._ab_saeule, None
         if ab is not None:
             ab()
+        if self._weg_timer is not None:
+            self._weg_timer()
+            self._weg_timer = None
 
     @callback
     def _saeule_gemeldet(self) -> None:
-        """Antwortet die Saeule nicht mehr, endet die Betriebsart.
+        """Bleibt die Saeule laenger stumm, endet die Betriebsart.
 
-        Sonst stuende sie morgens um 4:55 auf Rot, sobald die Steckdose
-        angeht - der Ampelmodus wuerde einfach weiterschreiben. Lieber einmal
-        zu oft aus: ein Griff an den Schalter stellt ihn wieder an, ein
-        rotes Zimmer um Viertel vor fuenf laesst sich nicht zurueckholen.
+        Sonst stuende sie morgens um 4:55 mit dem alten Bild da, sobald die
+        Steckdose angeht - die Betriebsart wuerde einfach weiterschreiben.
+        **Aber nicht beim ersten Aussetzer:** der Funk der Saeule ist schwach,
+        15 s ohne Antwort kommen mehrmals am Tag vor (1.12.2026: 07:27 und
+        11:09), und jedes Mal stand sie danach auf "Manuell" mit eingefrorenem
+        Bild. Jetzt endet die Betriebsart erst nach `SAEULE_WEG_MAX_S`; kommt
+        die Saeule vorher zurueck, wird das Bild neu gestellt (sie kann in der
+        Zwischenzeit neu gestartet sein).
+
+        Der Coordinator ruft seine Zuhoerer nur beim Wechsel, nicht bei jedem
+        weiteren Fehlversuch - darum laeuft die Frist ueber einen eigenen
+        Zeitgeber.
         """
+        if not self.aktiv:
+            return
+        if self.saeule.last_update_success:
+            if self._weg_timer is not None:
+                self._weg_timer()
+                self._weg_timer = None
+                self._bild = None           # was dort steht, wissen wir nicht mehr
+                if not self.pausiert and not self.schaltet:
+                    self.hass.async_create_task(self.async_nachziehen())
+            return
+        if self._weg_timer is None:
+            self._weg_timer = async_call_later(
+                self.hass, SAEULE_WEG_MAX_S, self._saeule_bleibt_weg
+            )
+
+    @callback
+    def _saeule_bleibt_weg(self, _jetzt: Any) -> None:
+        self._weg_timer = None
         if self.aktiv and not self.saeule.last_update_success:
             _LOGGER.debug("Betriebsart Ampel endet: die Saeule antwortet nicht mehr")
             self.verlassen()

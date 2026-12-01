@@ -123,11 +123,12 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    SAEULE_WEG_MAX_S,
     DRUCKER_BLITZ_MS,
     DRUCKER_EILIG_MS,
     DRUCKER_ENDSPURT_MIN,
@@ -494,6 +495,7 @@ class Druckermodus:
         self._folge: asyncio.Task | None = None    # laufender Selbsttest
         self._ab_zustand: Any = None               # Abmelder der Zustandswache
         self._ab_saeule: Any = None                # Abmelder des Saeulen-Listeners
+        self._weg_timer: Any = None                # laeuft, solange die Saeule stumm ist
         self._beobachtet: tuple[str, ...] = ()
         # Was die Saeule sich merken muss, weil der Drucker es nicht sagt
         self._fertig_seit: Any = None    # wann `finish` angefangen hat
@@ -855,14 +857,46 @@ class Druckermodus:
         ab, self._ab_saeule = self._ab_saeule, None
         if ab is not None:
             ab()
+        if self._weg_timer is not None:
+            self._weg_timer()
+            self._weg_timer = None
 
     @callback
     def _saeule_gemeldet(self) -> None:
-        """Antwortet die Saeule nicht mehr, endet die Betriebsart.
+        """Bleibt die Saeule laenger stumm, endet die Betriebsart.
 
-        Genau wie bei der Ampel: morgens um 4:55 kommt die Steckdose, und bis
-        der Vorlauf kommt, darf im Schlafzimmer nichts leuchten.
+        Sonst stuende sie morgens um 4:55 mit dem alten Bild da, sobald die
+        Steckdose angeht - die Betriebsart wuerde einfach weiterschreiben.
+        **Aber nicht beim ersten Aussetzer:** der Funk der Saeule ist schwach,
+        15 s ohne Antwort kommen mehrmals am Tag vor (1.12.2026: 07:27 und
+        11:09), und jedes Mal stand sie danach auf "Manuell" mit eingefrorenem
+        Bild. Jetzt endet die Betriebsart erst nach `SAEULE_WEG_MAX_S`; kommt
+        die Saeule vorher zurueck, wird das Bild neu gestellt (sie kann in der
+        Zwischenzeit neu gestartet sein).
+
+        Der Coordinator ruft seine Zuhoerer nur beim Wechsel, nicht bei jedem
+        weiteren Fehlversuch - darum laeuft die Frist ueber einen eigenen
+        Zeitgeber.
         """
+        if not self.aktiv:
+            return
+        if self.saeule.last_update_success:
+            if self._weg_timer is not None:
+                self._weg_timer()
+                self._weg_timer = None
+                self._bild = None           # was dort steht, wissen wir nicht mehr
+                self._lage = None
+                if not self.pausiert and not self.schaltet:
+                    self.hass.async_create_task(self.async_nachziehen())
+            return
+        if self._weg_timer is None:
+            self._weg_timer = async_call_later(
+                self.hass, SAEULE_WEG_MAX_S, self._saeule_bleibt_weg
+            )
+
+    @callback
+    def _saeule_bleibt_weg(self, _jetzt: Any) -> None:
+        self._weg_timer = None
         if self.aktiv and not self.saeule.last_update_success:
             _LOGGER.debug("Betriebsart Drucker endet: die Saeule antwortet nicht mehr")
             self.verlassen()

@@ -1712,14 +1712,89 @@ async def test_ampel_endet_wenn_die_saeule_vom_netz_geht(
     await _betriebsart(hass, "Ampel")
     assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
 
-    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from datetime import timedelta
 
-    hass.data[DOMAIN][saeule.entry_id].async_set_update_error(UpdateFailed("stromlos"))
-    await hass.async_block_till_done()
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from custom_components.ha_wecker.const import SAEULE_WEG_MAX_S
 
     coordinator = hass.data[DOMAIN][saeule.entry_id]
+    # Die Saeule ist wirklich weg: auch die naechste Abfrage laeuft ins Leere
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", exc=TimeoutError())
+    coordinator.async_set_update_error(UpdateFailed("stromlos"))
+    await hass.async_block_till_done()
+    # Nicht beim ersten Aussetzer - erst wenn sie laenger stumm bleibt
+    assert coordinator.ampel.aktiv is True
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=SAEULE_WEG_MAX_S + 5))
+    await hass.async_block_till_done()
     assert coordinator.ampel.aktiv is False
     assert hass.states.get("select.signalsaeule_betriebsart").state != "Ampel"
+
+
+async def test_ampel_uebersteht_einen_kurzen_aussetzer(
+    hass: HomeAssistant, aioclient_mock, schnelle_phasen
+) -> None:
+    """15 s ohne Antwort beenden die Ampel nicht - danach wird das Bild neu gestellt.
+
+    Der Funk der Saeule ist schwach; am 1.12.2026 fiel sie zweimal kurz aus und
+    stand danach jedes Mal auf "Manuell" mit eingefrorenem Bild.
+    """
+    from datetime import timedelta
+
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from custom_components.ha_wecker.const import SAEULE_WEG_MAX_S
+
+    await _setup_garage(hass, aioclient_mock)
+    saeule = await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    await _betriebsart(hass, "Ampel")
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+
+    coordinator.async_set_update_error(UpdateFailed("kurz weg"))
+    await hass.async_block_till_done()
+    assert coordinator.ampel.aktiv is True
+
+    vorher = len(_postpfade(aioclient_mock))
+    coordinator.async_set_updated_data(saeule_state(modus="manuell"))
+    await hass.async_block_till_done()
+    assert coordinator.ampel.aktiv is True
+    assert {"rot"} in _bilder(aioclient_mock, vorher), "nach der Rueckkehr steht das Bild wieder"
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+
+    # Und die Frist von vorhin ist abgeraeumt
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=SAEULE_WEG_MAX_S + 5))
+    await hass.async_block_till_done()
+    assert coordinator.ampel.aktiv is True
+
+
+async def test_drucker_uebersteht_einen_kurzen_aussetzer(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Dasselbe fuer den Drucker: kurzer Aussetzer, Betriebsart bleibt, Bild kommt wieder."""
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    saeule = await _mit_drucker(hass, aioclient_mock, print_status="running", stage="printing",
+                                remaining_time="1")
+    await _betriebsart(hass, "Drucker")
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+
+    coordinator.async_set_update_error(UpdateFailed("kurz weg"))
+    await hass.async_block_till_done()
+    assert coordinator.drucker.aktiv is True
+
+    vorher = len(_postpfade(aioclient_mock))
+    coordinator.async_set_updated_data(saeule_state(modus="manuell"))
+    await hass.async_block_till_done()
+    assert coordinator.drucker.aktiv is True
+    assert _bilder(aioclient_mock, vorher)[-1] == {"gruen"}
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Drucker"
 
 
 async def test_ampel_endet_bei_alles_aus(hass: HomeAssistant, aioclient_mock, schnelle_phasen) -> None:
@@ -2683,3 +2758,90 @@ async def test_drucker_kommt_nicht_von_selbst_im_alarm(
     await _drucker_melden(hass, print_status="running", stage="printing", remaining_time="1.5")
     assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
     assert _postpfade(aioclient_mock)[vorher:] == []
+
+
+async def test_werktags_ampel_wird_nachgeholt(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Die Saeule fehlt beim Beenden und kommt spaeter: die Ampel wird nachgeholt.
+
+    Am 1.12.2026 genau so: Strom seit 04:55, erreichbar erst 05:10 - der Schritt
+    "betriebsart: ampel" fiel aus, und die Saeule blieb bis zur Ausfahrt dunkel.
+    """
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    await _werktag(hass, freezer)
+    async_mock_service(hass, "light", "turn_on")
+    async_mock_service(hass, "light", "turn_off")
+    async_mock_service(hass, "input_select", "select_option")
+    await _setup_garage(hass, aioclient_mock, garage_state(auto_drin=True))
+    await _setup(hass, options=TASTER_OPTIONEN)
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.ha_wecker_probelauf"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    await _vorspulen(hass, freezer, "2026-11-18 05:01:01")
+    await _vorspulen(hass, freezer, "2026-11-18 05:01:31")
+    zustand = hass.states.get("switch.ha_wecker_weckablauf").attributes
+    assert zustand["morgen"]["aktiv"] is True
+    assert any(e["was"] == "Signalsaeule" and e["ergebnis"] == "uebersprungen"
+               for e in zustand["protokoll"])
+
+    # Jetzt kommt die Saeule ins Netz
+    await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+    assert {"rot"} in _bilder(aioclient_mock)
+    assert "/api/piep" not in _postpfade(aioclient_mock)
+    protokoll = hass.states.get("switch.ha_wecker_weckablauf").attributes["protokoll"]
+    assert any("nachgeholt" in e["text"] for e in protokoll)
+
+
+async def test_werktags_ampel_von_hand_verlassen_bleibt(
+    hass: HomeAssistant, aioclient_mock, freezer, ampel_sofort
+) -> None:
+    """Wer die Ampel in der Morgenphase von Hand verlaesst, bekommt sie nicht zurueck."""
+    entry, garage, an, aus, taster = await _morgen_bis_zum_beenden(hass, freezer, aioclient_mock)
+    await _vorspulen(hass, freezer, "2026-11-18 05:02:00")
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Ampel"
+
+    await hass.services.async_call(
+        "select", "select_option",
+        {"entity_id": "select.signalsaeule_status", "option": "Ruhe"}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    await _vorspulen(hass, freezer, "2026-11-18 05:03:00")
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+
+
+async def test_anmeldung_weckt_den_wartenden_eintrag(hass: HomeAssistant, aioclient_mock) -> None:
+    """Meldet sich die Saeule an, waehrend ihr Eintrag noch wartet, wird er sofort geladen."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    # Beim Start von Home Assistant ist die Saeule ohne Strom
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", exc=TimeoutError())
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Signalsaeule", unique_id="34:85:18:aa:bb:cc",
+        data={"typ": "saeule", "name": "Signalsaeule", "host": "192.168.1.70"},
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+    # Sie bekommt Strom und meldet sich selbst an - wie es die Firmware tut
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", json=saeule_state())
+    ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    ergebnis = await hass.config_entries.flow.async_configure(
+        ergebnis["flow_id"], {"next_step_id": "saeule"}
+    )
+    ergebnis = await hass.config_entries.flow.async_configure(
+        ergebnis["flow_id"], {"name": "Signalsaeule", "host": "192.168.1.70"}
+    )
+    assert ergebnis["type"] == "abort" and ergebnis["reason"] == "already_configured"
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"

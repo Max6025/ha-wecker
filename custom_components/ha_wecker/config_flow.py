@@ -21,6 +21,7 @@ import voluptuous as vol
 from homeassistant.components import webhook
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -63,6 +64,20 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._host: str = ""
         self._gefunden: dict[str, Any] | None = None
+
+    def _wartenden_wecken(self, mac: str) -> None:
+        """Das Geraet meldet sich - wartet sein Eintrag noch auf es, jetzt laden.
+
+        War die Saeule beim Start von Home Assistant ohne Strom, steht ihr
+        Eintrag auf "Einrichtung wird wiederholt" und versucht es nur alle
+        80 s. Morgens zaehlt jede Sekunde: sie bekommt Strom, meldet sich hier
+        an - und genau das ist der Moment, den Eintrag zu laden, nicht erst
+        beim naechsten Wiederholungstakt (1.12.2026: der Hinweis um 04:59 und
+        der Alarm um 05:00 gingen ins Leere, "nicht eingerichtet").
+        """
+        eintrag = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, mac)
+        if eintrag is not None and eintrag.state is ConfigEntryState.SETUP_RETRY:
+            self.hass.config_entries.async_schedule_reload(eintrag.entry_id)
 
     # --- Menue -----------------------------------------------------------
 
@@ -109,6 +124,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 mac = str(daten.get("mac") or host).lower()
                 await self.async_set_unique_id(mac)
+                self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
                 name = (user_input.get(CONF_NAME) or DEFAULT_NAME_SAEULE).strip() or DEFAULT_NAME_SAEULE
                 return self.async_create_entry(
@@ -147,6 +163,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 mac = str(daten.get("mac") or host).lower()
                 await self.async_set_unique_id(mac)
                 # Meldet sich der ESP mit neuer IP noch einmal, wird nur die Adresse nachgezogen
+                self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
                 name = (user_input.get(CONF_NAME) or DEFAULT_NAME_GARAGE).strip() or DEFAULT_NAME_GARAGE
                 return self.async_create_entry(

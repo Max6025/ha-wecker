@@ -549,6 +549,25 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   `von_selbst` - von Hand gewaehlt bleibt. Die Anzeige nennt die
   HA-Betriebsart (`SaeuleStatusSensor`), nicht mehr „Manuell".
 
+- **Eine Betriebsart endet nicht beim ersten Aussetzer der Saeule** (2.18.1).
+  `_saeule_gemeldet` in ampel.py und drucker.py startet nur eine Frist
+  (`SAEULE_WEG_MAX_S`, 180 s); kommt die Saeule vorher zurueck, wird das Bild
+  neu gestellt. Vorher reichten 15 s Funkloch, und sie stand auf "Manuell" mit
+  eingefrorenem Bild (1.12.2026, zweimal am Tag). Die Frist braucht einen
+  eigenen Zeitgeber: der Coordinator ruft Zuhoerer nur beim Wechsel, nicht bei
+  jedem weiteren Fehlversuch. Im Test die Abfrage wirklich scheitern lassen
+  (`aioclient_mock.get(..., exc=TimeoutError())`), sonst holt der naechste
+  Abfragetakt die Saeule "zurueck".
+- **Die Morgenphase holt die Ampel nach** (`_saeule_pruefen`, alle 20 s). War
+  die Saeule beim Beenden nicht da, fiel der Schritt aus und niemand fragte
+  mehr (1.12.2026: Strom 04:55, erreichbar 05:10). Von Hand verlassen bleibt
+  verlassen - aber nur, wenn die Saeule durchgehend da war.
+- **Die Anmeldung der Saeule weckt ihren wartenden Eintrag**
+  (`_wartenden_wecken` im Config-Flow). Nach einem HA-Neustart ohne Saeule
+  steht der Eintrag auf SETUP_RETRY und versucht es nur alle 80 s; meldet sie
+  sich an, wird sofort geladen. Sonst heisst es im Protokoll "nicht
+  eingerichtet", obwohl sie schon im Netz ist.
+
 ## Pruefen
 
 ```bash

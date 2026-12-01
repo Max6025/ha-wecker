@@ -32,6 +32,13 @@ ein Skript auf dem Geraet, das einen `input_select` in Home Assistant liest
 Shelly-Integration als `event`-Entitaet. Beides steht in den Optionen des
 Weckers. Fehlt eines, laeuft die Phase trotzdem - nur ohne den Taster.
 
+**Die Ampel wird nachgeholt.** Am 1.12.2026 war die Saeule beim Beenden noch
+gar nicht im Netz (Strom seit 04:55, erreichbar erst 05:10): der Schritt
+"betriebsart: ampel" fiel aus, und danach fragte niemand mehr. Jetzt sieht
+die Phase alle `MORGEN_SAEULE_TAKT_S` nach: ist die Saeule da und steht nicht
+auf der Ampel, wird sie gestellt. Nur wer die Ampel von Hand verlaesst,
+waehrend die Saeule durchgehend da war, behaelt seinen Willen.
+
 Gestartet wird die Phase aus der Ablaufdatei: `{"zeit": 0, "ab": "ende",
 "morgen": {}}`. Was der Ablauf davor stellt (Licht, Ampel, Taster), stellt
 er selbst; hier steht nur, was danach passiert.
@@ -46,15 +53,18 @@ from homeassistant.core import CALLBACK_TYPE, Event, callback
 from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_state_change_event,
+    async_track_time_interval,
 )
 from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_TASTER_EVENT,
     DOMAIN,
+    MODUS_AMPEL,
     MORGEN_LICHT_NACH_TASTER_S,
     MORGEN_MAX_S,
     MORGEN_NACH_AUSFAHRT_S,
+    MORGEN_SAEULE_TAKT_S,
     STATUS_STANDARD,
     TASTER_KURZ,
     TASTER_NORMAL,
@@ -81,6 +91,9 @@ class Morgenphase:
         self._timer: list[CALLBACK_TYPE] = []
         self._ab_taster: CALLBACK_TYPE | None = None
         self._ab_garage: CALLBACK_TYPE | None = None
+        self._ab_takt: CALLBACK_TYPE | None = None
+        self._ampel_stand = False        # stand die Ampel in dieser Phase schon einmal?
+        self._saeule_war_weg = False     # war die Saeule zwischendurch nicht da?
 
     # --- Geraete ------------------------------------------------------
 
@@ -133,7 +146,45 @@ class Morgenphase:
                 self.hass, self._zeit_um, self.seit + timedelta(seconds=hoechstens)
             )
         )
+        # Die Saeule kann beim Beenden noch fehlen - dann die Ampel nachholen
+        self._ampel_stand = False
+        self._saeule_war_weg = False
+        self._ab_takt = async_track_time_interval(
+            self.hass, self._saeule_pruefen, timedelta(seconds=MORGEN_SAEULE_TAKT_S)
+        )
         self.ablauf.notiz("Morgenphase", f"beginnt - {auto}, {taster}", "ok")
+        self.ablauf.melden()
+
+    # --- Die Ampel nachholen ------------------------------------------
+
+    @callback
+    def _saeule_pruefen(self, _jetzt: datetime) -> None:
+        if not self.aktiv:
+            return
+        coordinator = self.ablauf.saeule()
+        if coordinator is None or not coordinator.last_update_success:
+            self._saeule_war_weg = True
+            return
+        ampel = getattr(coordinator, MODUS_AMPEL, None)
+        if ampel is None:
+            return
+        if ampel.aktiv:
+            self._ampel_stand = True
+            self._saeule_war_weg = False
+            return
+        if self._ampel_stand and not self._saeule_war_weg:
+            return                      # von Hand verlassen - so soll es bleiben
+        self._saeule_war_weg = False
+        self._ampel_stand = True        # ein Versuch je Anlass, kein Dauerfeuer
+        self.hass.async_create_task(self._ampel_nachholen(coordinator))
+
+    async def _ampel_nachholen(self, coordinator: Any) -> None:
+        self.ablauf.notiz("Morgenphase", "Saeule ist da - Ampel wird nachgeholt", "ok")
+        try:
+            await self.ablauf._betriebsart(coordinator, MODUS_AMPEL)
+        except Exception as err:  # noqa: BLE001
+            self._ampel_stand = False   # beim naechsten Takt noch einmal
+            self.ablauf.notiz("Signalsaeule", str(err), "fehler")
         self.ablauf.melden()
 
     # --- Der Taster ---------------------------------------------------
@@ -268,7 +319,7 @@ class Morgenphase:
         for t in self._timer:
             t()
         self._timer = []
-        for name in ("_ab_taster", "_ab_garage"):
+        for name in ("_ab_taster", "_ab_garage", "_ab_takt"):
             ab = getattr(self, name)
             if ab is not None:
                 ab()
