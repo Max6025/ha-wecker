@@ -100,7 +100,11 @@
 #include "arduino_secrets.h"
 #include "seite.h"
 
-static const char* VERSION  = "1.23.0";
+#ifdef TEST_SPAETE_VERBINDUNG
+static const char* VERSION  = "1.24.0-test";
+#else
+static const char* VERSION  = "1.24.0";
+#endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
 
@@ -256,7 +260,8 @@ static uint32_t neustartAb = 0;
 // Sekunden seit 1970 in UTC. Die Zeitzone rechnen wir dazu - eine Zeitzonen-
 // datenbank hat der Arduino nicht.
 static unsigned long zeitEpoch = 0;      // zuletzt geholte Zeit (UTC), 0 = keine
-static int8_t zeitStunde = -1;           // lokale Stunde, -1 = unbekannt
+static unsigned long zeitEpochMs = 0;    // millis() in dem Moment, als sie kam
+static int8_t zeitStunde = -1;           // lokale Stunde beim Holen, -1 = unbekannt
 // Kam die Saeule still hoch, weil die Zeit fehlte (nicht, weil es wirklich
 // Nacht war)? Dann wird die Vorfuehrung nachgeholt, sobald die Zeit da ist -
 // aber nur, solange niemand etwas gestellt hat.
@@ -324,10 +329,23 @@ static bool istSommerzeit(const struct tm& g) {
 static void zeitSetzen(unsigned long t) {
   if (t < 1700000000UL) return;          // nichts Brauchbares (vor 2023)
   zeitEpoch = t;
+  zeitEpochMs = millis();
   const time_t tt = (time_t)t;
   struct tm g;
   gmtime_r(&tt, &g);
   zeitStunde = (int8_t)((g.tm_hour + (istSommerzeit(g) ? 2 : 1)) % 24);
+}
+
+// Die lokale Stunde JETZT - aus der zuletzt geholten Zeit und dem, was seither
+// vergangen ist. `zeitStunde` allein ist die Stunde des Holens und blieb
+// stehen: am 1.12.2026 meldete die Saeule um halb fuenf am Nachmittag
+// "stunde 5, nachtruhe true", elf Stunden nach dem Start. -1 = unbekannt.
+static int8_t stundeJetzt() {
+  if (zeitStunde < 0 || !zeitEpoch) return -1;
+  const time_t tt = (time_t)(zeitEpoch + (millis() - zeitEpochMs) / 1000UL);
+  struct tm g;
+  gmtime_r(&tt, &g);
+  return (int8_t)((g.tm_hour + (istSommerzeit(g) ? 2 : 1)) % 24);
 }
 
 // Zeit holen und die lokale Stunde merken. Klappt es nicht, bleibt sie
@@ -374,8 +392,12 @@ static bool zeitAusDate(const String& kopf) {
 // Soll die Saeule still hochkommen? Im Zweifel ja: lieber einmal zu oft
 // dunkel als einmal um Viertel vor fuenf hell.
 static bool nachtruhe() {
-  if (zeitStunde < 0) return true;
-  return zeitStunde >= RUHE_VON_UHR && zeitStunde < RUHE_BIS_UHR;
+#ifdef TEST_NACHTRUHE
+  return true;                 // am Tisch: jeder Start ist ein stiller Start
+#endif
+  const int8_t h = stundeJetzt();
+  if (h < 0) return true;
+  return h >= RUHE_VON_UHR && h < RUHE_BIS_UHR;
 }
 
 ArduinoLEDMatrix matrix;
@@ -1348,7 +1370,16 @@ static void wlanVerbinden() {
   Serial.print(wlanVersuche);
   Serial.print(") ");
   WiFi.setHostname(HOSTNAME);
+#ifdef TEST_SPAETE_VERBINDUNG
+  // Nur fuer den Nachweis am Tisch: die Antwort des Koprozessors auf den
+  // Verbindungsbefehl kommt nach ~9,6 s. Mit 3 s Frist laeuft sie ab, und die
+  // Verbindung steht erst danach - genau die Lage eines langsamen Kaltstarts.
+  modem.timeout(3000);
+#endif
   WiFi.begin(WLAN_SSID, WLAN_PASS);
+#ifdef TEST_SPAETE_VERBINDUNG
+  modem.timeout(MODEM_TIMEOUT);
+#endif
   for (int i = 0; i < 20 && WiFi.status() != WL_CONNECTED; i++) {
     delay(500);
     Serial.print(".");
@@ -1552,7 +1583,7 @@ static String stateJson() {
   }
   s += "]}";
 
-  s += ",\"stunde\":" + String(zeitStunde);
+  s += ",\"stunde\":" + String(stundeJetzt());
   s += ",\"nachtruhe\":" + String(nachtruhe() ? "true" : "false");
   // Diagnose sparsam: jedes Feld kostet Heap, und zwischen Stapel und Haufen
   // liegen nur wenige Kilobyte. Was nichts zu sagen hat, bleibt weg.
@@ -2045,6 +2076,21 @@ void setup() {
   Serial.begin(115200);
   startGrundLesen();
   matrix.begin();
+
+#ifdef TEST_KALTSTART
+  // Am Tisch den Kaltstart nachstellen: beim Einstecken faehrt auch der
+  // WLAN-Koprozessor frisch hoch, bei /api/neustart nicht. Also hier neu
+  // starten - der Sketch laeuft dann wie nach dem Einschalten der Steckdose
+  // in einen Koprozessor, der selbst noch bootet.
+  {
+    std::string r;
+    modem.begin();
+    modem.timeout(1500);
+    modem.write(std::string(PROMPT(_RESET)), r, "%s", CMD(_RESET));
+    modem.timeout(MODEM_TIMEOUT);
+    Serial.println("TEST: Koprozessor neu gestartet");
+  }
+#endif
 
   if (!taktgeberStarten()) Serial.println("Taktgeber laesst sich nicht starten");
 

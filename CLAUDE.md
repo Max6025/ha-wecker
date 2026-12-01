@@ -568,6 +568,29 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   sich an, wird sofort geladen. Sonst heisst es im Protokoll "nicht
   eingerichtet", obwohl sie schon im Netz ist.
 
+- **Saeule: die Stunde wird gerechnet, nicht gemerkt** (Firmware 1.24.0).
+  `zeitStunde` war die Stunde des Holens und blieb stehen - am 1.12.2026
+  meldete die Saeule um halb fuenf am Nachmittag "stunde 5, nachtruhe true".
+  `stundeJetzt()` rechnet aus `zeitEpoch` plus der seither vergangenen Zeit;
+  `nachtruhe()` und das JSON nehmen sie.
+- **Saeule: der Morgen vom 1.12.2026 ist am Tisch nicht nachzustellen
+  gewesen.** Strom 04:55, laut Fritzbox ab 04:55:58 im WLAN (repeater2eg,
+  -85 dBm), aber bis zum Aus- und Einstecken um 05:08 keine Antwort auf HTTP;
+  der Stille-Wachhund schlug zweimal an (04:58, 05:04) und half nicht. Am USB:
+  Warmstart, verspaetete Verbindung (`-DTEST_SPAETE_VERBINDUNG`: Modemfrist
+  3 s statt 10) und nachgestellter Kaltstart mit Nachtruhe
+  (`-DTEST_KALTSTART -DTEST_NACHTRUHE`: `+RESET` an den Koprozessor in
+  `setup()`) - sieben Starts, alle nach 13-15 s erreichbar. Die drei
+  Schalter bleiben im Sketch; uebersetzen mit
+  `--build-property "compiler.cpp.extra_flags=-D..."`, `upload` nimmt den
+  letzten Bau (kennt den Schalter nicht). **Nicht behaupten, es sei gefunden.**
+  Naechster Schritt, wenn es wieder passiert: `/api/state` der Saeule und das
+  serielle Protokoll sichern, BEVOR sie vom Strom geht.
+- **Mitschreiben am USB:** `python3` (nicht `-I`, pyserial liegt im
+  Benutzerpfad), Port oeffnen startet nichts neu, `/api/neustart` schon;
+  `WiFi.begin()` blockiert selbst bis zur Verbindung (hoechstens
+  `MODEM_TIMEOUT` 10 s) - am Platz der Saeule braucht der Aufbau 9,6 s.
+
 ## Pruefen
 
 ```bash
