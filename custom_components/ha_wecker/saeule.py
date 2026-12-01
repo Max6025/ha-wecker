@@ -25,6 +25,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    BLINK_TAKT_MAX_MS,
+    BLINK_TAKT_MIN_MS,
+    BLINK_TAKT_STANDARD_MS,
     CONF_HOST,
     DOMAIN,
     MODUS_AUTO,
@@ -86,6 +89,9 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # ein. Am Geraet steht die Saeule dabei auf "manuell".
         self.ampel: Any = None
         self.drucker: Any = None
+        # Blinktakt je Ausgang (Nummer -> Periode in ms). Eine Einstellung
+        # aus Home Assistant, die Zahl-Entitaeten halten sie ueber Neustarts.
+        self.blink_takt: dict[int, int] = {}
 
     # --- Betriebsarten aus Home Assistant -----------------------------
 
@@ -370,3 +376,60 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def ton_an(self) -> bool:
         return bool((self.data or {}).get(ROLLE_TON))
+
+    # --- Blinken von Hand ---------------------------------------------
+
+    def takt_fuer(self, nr: int) -> int:
+        """Der eingestellte Blinktakt dieses Ausgangs in ms."""
+        takt = int(self.blink_takt.get(nr) or BLINK_TAKT_STANDARD_MS)
+        return max(BLINK_TAKT_MIN_MS, min(BLINK_TAKT_MAX_MS, takt))
+
+    def blinkt(self, nr: int) -> bool:
+        """Blinkt dieser Ausgang gerade im Takt?"""
+        r = self.relais(nr) or {}
+        return bool(r.get("an")) and int(r.get("takt_ms") or 0) > 1
+
+    def ton_takt_moeglich(self) -> bool:
+        """Kann die Firmware den Ton im Takt? (ab 1.25.0 meldet sie `takt_ms`)"""
+        return any("takt_ms" in r for r in self.leuchten(ROLLE_TON))
+
+    async def async_blinken(self, nr: int, an: bool) -> None:
+        """Einen Ausgang im Takt blinken lassen oder das Blinken beenden.
+
+        Fuer die Stufen wird das **ganze Bild in einem Zug** gesetzt
+        (`/api/stufen`): die anderen Lampen behalten, was sie haben - an, aus
+        oder ihren eigenen Takt. So blinken Rot und Gruen nebeneinander, jede
+        in ihrem Takt. Steht die Saeule auf Auto, wird ihr Bild uebernommen
+        (wie beim Schalten einer einzelnen Stufe in der Firmware). Aus heisst
+        aus: wer das Blinken beendet, will die Lampe nicht stehen sehen.
+
+        Der Ton hat seinen eigenen Befehl und braucht Firmware 1.25.0.
+        """
+        r = self.relais(nr)
+        if r is None:
+            raise UpdateFailed(f"Die Saeule hat keinen Ausgang {nr}")
+        rolle = str(r.get("rolle") or ROLLE_STUFE)
+        if rolle == ROLLE_TON:
+            if an and not self.ton_takt_moeglich():
+                raise UpdateFailed(
+                    "Der Ton im Takt braucht Firmware 1.25.0 auf der Saeule"
+                )
+            params: dict[str, Any] = {"an": 1 if an else 0}
+            if an:
+                params["blinken"] = self.takt_fuer(nr)
+            await self._post(f"/api/relais/{nr}", params)
+            return
+        if rolle != ROLLE_STUFE:
+            raise UpdateFailed("Die Warnleuchte blitzt selbst und hat keinen Takt")
+        bild: dict[str, tuple[int, int]] = {}
+        for stufe in self.leuchten(ROLLE_STUFE):
+            farbe = str(stufe.get("farbe") or "")
+            if not farbe:
+                raise UpdateFailed("Blinken braucht Firmware 1.15.0 (die Saeule meldet keine Farben)")
+            if stufe.get("nr") == nr:
+                if an:
+                    bild[farbe] = (self.takt_fuer(nr), 0)
+                continue
+            if stufe.get("an"):
+                bild[farbe] = (int(stufe.get("takt_ms") or 0), int(stufe.get("versatz_ms") or 0))
+        await self.async_stufen_stellen(bild)

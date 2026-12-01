@@ -71,6 +71,8 @@
     GET  /api/state                 Zustand als JSON
     GET  /api/ping                  {"ok":true}
     GET  :8081/api/events           Ereignisstrom (SSE), bei jeder Aenderung
+    POST /api/relais/6?an=1&blinken=1000   der Tongeber im Takt (ms, halb an,
+                                    halb aus; ohne "blinken" Dauerton)
     POST /api/relais/<nr>?an=1|0    eine Leuchte schalten (Stufe -> manuell),
                                     Nr. 6 ist der Tongeber
     POST /api/stufen?gruen=1&orange=900:300&rot=900:600   alle Stufen in einem
@@ -101,9 +103,9 @@
 #include "seite.h"
 
 #ifdef TEST_SPAETE_VERBINDUNG
-static const char* VERSION  = "1.24.0-test";
+static const char* VERSION  = "1.25.0-test";
 #else
-static const char* VERSION  = "1.24.0";
+static const char* VERSION  = "1.25.0";
 #endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -497,6 +499,18 @@ static bool warnVorAlarm = false;
 // Der Tongeber: piept, solange Strom drauf ist. Bewusst nicht im Flash
 // gemerkt - nach einem Stromausfall ist er aus.
 static bool tonAn = false;
+// Der Tongeber im Takt (1.25.0, Max am 1.12.2026: "alle vier plus den Ton
+// Blinktakt einzeln"). Periode in ms, halb an, halb aus; 0 heisst Dauerton.
+// Getaktet wird im Zeitgeber wie bei den Stufen. Er haengt an einem Relais,
+// darum nicht schneller als TON_TAKT_MIN_MS. Wie der Ton selbst wird der Takt
+// nicht gemerkt: "Alles aus", der stille Start und jedes Ausschalten loeschen ihn.
+static const uint16_t TON_TAKT_MIN_MS = 200;
+static volatile uint16_t tonTakt = 0;
+static unsigned long tonAb = 0;         // ab wann der Takt zaehlt
+static bool tonImTakt() {
+  if (!tonTakt) return true;
+  return ((millis() - tonAb) % tonTakt) < (tonTakt / 2u);
+}
 // Kurzer Hinweiston: der Tongeber piept ein paar Mal ganz kurz und ist danach
 // wieder aus - ein Quittungston, kein Alarm. Die Folge laeuft im Zeitgeber ab
 // (alle 10 ms), nicht in der Schleife: die steht beim Ausliefern einer Seite
@@ -806,7 +820,7 @@ static void lampenStellen() {
   setzen(IDX_WARN, warnAn);
   // Der Dauerton des Schalters und der kurze Hinweiston teilen sich den
   // Ausgang. Nur der Schalter steht im JSON - ein Piep ist kein Zustand.
-  setzen(IDX_TON, tonAn || piepAn);
+  setzen(IDX_TON, (tonAn && tonImTakt()) || piepAn);
 
   if (!autoModus) {
     for (uint8_t s = 0; s < STUFEN; s++)
@@ -1618,9 +1632,14 @@ static String stateJson() {
     s += ",\"an\":" + String(sollAn(i) ? "true" : "false");       // logischer Zustand
     s += ",\"live\":" + String(istAn[i] ? "true" : "false");      // was gerade leuchtet
     s += ",\"pegel\":" + String(digitalRead(LEUCHTEN[i].pin));
-    bool getaktet = i < STUFEN && manuellTakt[i] && !autoModus;
+    bool getaktet = (i < STUFEN && manuellTakt[i] && !autoModus)
+                    || (i == IDX_TON && tonAn && tonTakt);
     s += ",\"muster\":\"" + String(!sollAn(i) ? "aus" : getaktet ? "takt" : "dauer") + "\"";
-    if (getaktet) {
+    if (i == IDX_TON) {
+      // Beim Ton steht der Takt immer da (0 = Dauerton): daran erkennt Home
+      // Assistant, dass diese Firmware den Ton im Takt kann.
+      s += ",\"takt_ms\":" + String(tonAn ? tonTakt : 0);
+    } else if (getaktet) {
       s += ",\"takt_ms\":" + String(manuellTakt[i]);
       s += ",\"versatz_ms\":" + String(manuellVersatz[i]);
     }
@@ -1958,7 +1977,13 @@ static void httpBedienen() {
       bool an = wahr(argWert(ziel, "an"));
       if (LEUCHTEN[i].rolle == R_TON) {
         // Der Tongeber haengt an nichts: nur an- oder ausschalten, und die
-        // Betriebsart bleibt, wie sie ist.
+        // Betriebsart bleibt, wie sie ist. Mit "blinken=<ms>" piept er im
+        // Takt (halb an, halb aus); ohne die Angabe ist es der Dauerton.
+        long p = argWert(ziel, "blinken").toInt();
+        if (p > 1 && p < TON_TAKT_MIN_MS) p = TON_TAKT_MIN_MS;
+        if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+        tonTakt = (an && p > 1) ? (uint16_t)p : 0;
+        tonAb = millis();
         tonAn = an;
       } else if (LEUCHTEN[i].rolle == R_WARN) {
         // Warnleuchte gilt in beiden Betriebsarten. Von Hand geschaltet gilt
@@ -2045,6 +2070,7 @@ static void httpBedienen() {
     warnAn = false;
     warnVomAlarm = false;
     tonAn = false;
+    tonTakt = 0;
     piepSchritte = 0;
     piepIndex = 0;
     piepAn = false;
@@ -2240,6 +2266,7 @@ void loop() {
       setzen(i, false);
     }
     warnAn = warnVomAlarm = warnVorAlarm = tonAn = false;
+    tonTakt = 0;
     piepSchritte = 0;
     piepIndex = 0;
     piepAn = false;

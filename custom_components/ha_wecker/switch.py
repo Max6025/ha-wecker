@@ -29,6 +29,11 @@ async def async_setup_entry(
         ]
         saeule += [WarnleuchteSwitch(obj, r["nr"]) for r in obj.leuchten(ROLLE_WARN)]
         saeule += [TonSwitch(obj, r["nr"]) for r in obj.leuchten(ROLLE_TON)]
+        # Je Stufe und fuer den Ton ein Schalter "blinkt" (2.19.0)
+        saeule += [
+            BlinktSwitch(obj, r["nr"])
+            for r in [*obj.leuchten(ROLLE_STUFE), *obj.leuchten(ROLLE_TON)]
+        ]
         saeule.append(SaeuleTestSwitch(obj))
         async_add_entities(saeule)
         return
@@ -109,6 +114,64 @@ class LeuchteSwitch(_SaeuleLeuchte):
         if not r.get("an"):
             return "mdi:lightbulb-outline"
         return "mdi:lightbulb-on" if r.get("live") else "mdi:lightbulb-on-outline"
+
+
+class BlinktSwitch(SaeuleEntity, SwitchEntity):
+    """Eine Lampe (oder den Ton) im Takt blinken lassen.
+
+    Neben dem Schalter der Lampe selbst: der macht Dauerlicht, dieser hier
+    Blinken im Takt der zugehoerigen Zahl "Blinktakt". Mehrere zugleich gehen -
+    Rot und Gruen blinken dann nebeneinander, jede in ihrem Takt. Aus heisst
+    aus. Fuer die Stufen gilt wie beim Schalten von Hand: die Saeule geht auf
+    Manuell, und eine Betriebsart aus Home Assistant endet.
+    """
+
+    _attr_device_class = SwitchDeviceClass.SWITCH
+
+    def __init__(self, coordinator: SaeuleCoordinator, nr: int) -> None:
+        super().__init__(coordinator, f"blinkt_{nr}")
+        self.nr = nr
+        r = coordinator.relais(nr) or {}
+        self._ton = str(r.get("rolle") or ROLLE_STUFE) == ROLLE_TON
+        self._attr_name = f"{r.get('name') or f'Leuchte {nr}'} blinkt"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.relais(self.nr) is not None
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.blinkt(self.nr)
+
+    @property
+    def icon(self) -> str:
+        if self._ton:
+            return "mdi:volume-vibrate" if self.is_on else "mdi:volume-off"
+        return "mdi:lightbulb-on" if self.is_on else "mdi:lightbulb-outline"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        r = self.coordinator.relais(self.nr) or {}
+        return {
+            "nr": self.nr,
+            "farbe": r.get("farbe"),
+            "takt_ms": self.coordinator.takt_fuer(self.nr),
+            "takt_am_geraet_ms": r.get("takt_ms"),
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._blinken(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._blinken(False)
+
+    async def _blinken(self, an: bool) -> None:
+        if not self._ton:
+            self.coordinator.betriebsart_verlassen()
+        try:
+            await self.coordinator.async_blinken(self.nr, an)
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
 
 
 class WarnleuchteSwitch(_SaeuleLeuchte):

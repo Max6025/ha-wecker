@@ -2845,3 +2845,158 @@ async def test_anmeldung_weckt_den_wartenden_eintrag(hass: HomeAssistant, aiocli
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert hass.states.get("select.signalsaeule_betriebsart").state == "Auto"
+
+
+# ---------------------------------------------------------------------------
+# Blinken von Hand: je Lampe ein Schalter "blinkt" und ein Blinktakt (2.19.0)
+# ---------------------------------------------------------------------------
+#
+# Max, 1.12.2026: "jede LED einzeln blinken lassen ... alle vier plus den Ton
+# Blinktakt einzeln und auch, dass rot und gruen blinken soll".
+
+
+def _stand(modus="manuell", ton_takt=None, **lampen):
+    """Ein Zustand der Saeule mit gestellten Lampen.
+
+    `gruen=0` heisst dauerhaft an, `rot=1000` blinkt mit dieser Periode. Mit
+    `ton_takt` meldet der Ton `takt_ms` - so tut es die Firmware ab 1.25.0.
+    """
+    stand = saeule_state(modus=modus)
+    for r in stand["relais"]:
+        if r["farbe"] in lampen:
+            takt = lampen[r["farbe"]]
+            r["an"] = r["live"] = True
+            r["muster"] = "takt" if takt else "dauer"
+            if takt:
+                r["takt_ms"] = takt
+                r["versatz_ms"] = 0
+        if r["rolle"] == "ton" and ton_takt is not None:
+            r["takt_ms"] = ton_takt
+            r["an"] = bool(ton_takt)
+    return stand
+
+
+async def _schalte(hass: HomeAssistant, entitaet: str, an: bool = True) -> None:
+    await hass.services.async_call(
+        "switch", "turn_on" if an else "turn_off", {"entity_id": entitaet}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+async def test_blinken_schalter_und_takt_sind_da(hass: HomeAssistant, aioclient_mock) -> None:
+    """Je Stufe und fuer den Ton: ein Schalter "blinkt" und eine Zahl "Blinktakt"."""
+    await _setup_saeule(hass, aioclient_mock)
+    for name in ("gruen", "orange", "rot", "hinweis", "ton"):
+        assert hass.states.get(f"switch.signalsaeule_{name}_blinkt").state == "off"
+        takt = hass.states.get(f"number.signalsaeule_{name}_blinktakt")
+        assert takt.state == "1000.0" and takt.attributes["unit_of_measurement"] == "ms"
+    # Die Warnleuchte blitzt selbst - sie bekommt keinen Takt
+    assert hass.states.get("switch.signalsaeule_warnleuchte_blinkt") is None
+
+
+async def test_blinken_eine_lampe_aus_auto(hass: HomeAssistant, aioclient_mock) -> None:
+    """Rot soll blinken: das Bild von Auto bleibt (gruen), rot kommt im Takt dazu."""
+    await _setup_saeule(hass, aioclient_mock)          # Auto, Ruhe: gruen brennt
+    _saeule_posts(aioclient_mock)
+    await _schalte(hass, "switch.signalsaeule_rot_blinkt")
+    assert _takte(aioclient_mock)[-1] == {"gruen": "1", "rot": "1000"}
+
+
+async def test_blinken_zwei_lampen_jede_in_ihrem_takt(hass: HomeAssistant, aioclient_mock) -> None:
+    """Rot blinkt schon; gruen dazu mit eigenem Takt - beide stehen im selben Bild."""
+    saeule = await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+    coordinator.async_set_updated_data(_stand(rot=1000))
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.signalsaeule_rot_blinkt").state == "on"
+    assert hass.states.get("switch.signalsaeule_gruen_blinkt").state == "off"
+
+    await hass.services.async_call(
+        "number", "set_value",
+        {"entity_id": "number.signalsaeule_gruen_blinktakt", "value": 400}, blocking=True,
+    )
+    await _schalte(hass, "switch.signalsaeule_gruen_blinkt")
+    assert _takte(aioclient_mock)[-1] == {"gruen": "400", "rot": "1000"}
+
+
+async def test_blinktakt_aendern_gilt_sofort(hass: HomeAssistant, aioclient_mock) -> None:
+    """Wer den Takt aendert, waehrend die Lampe blinkt, sieht ihn sofort."""
+    saeule = await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+    coordinator.async_set_updated_data(_stand(rot=1000, gruen=0))
+    await hass.async_block_till_done()
+
+    vorher = len(_postpfade(aioclient_mock))
+    await hass.services.async_call(
+        "number", "set_value",
+        {"entity_id": "number.signalsaeule_rot_blinktakt", "value": 300}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert _takte(aioclient_mock, vorher) == [{"gruen": "1", "rot": "300"}]
+
+    # Blinkt die Lampe nicht, geht auch kein Befehl ans Geraet
+    vorher = len(_postpfade(aioclient_mock))
+    await hass.services.async_call(
+        "number", "set_value",
+        {"entity_id": "number.signalsaeule_orange_blinktakt", "value": 700}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert _postpfade(aioclient_mock)[vorher:] == []
+    assert hass.states.get("number.signalsaeule_orange_blinktakt").state == "700.0"
+
+
+async def test_blinken_aus_heisst_aus(hass: HomeAssistant, aioclient_mock) -> None:
+    """Blinken beenden macht die Lampe aus - die anderen behalten ihr Bild."""
+    saeule = await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+    coordinator.async_set_updated_data(_stand(rot=1000, gruen=0, orange=600))
+    await hass.async_block_till_done()
+    await _schalte(hass, "switch.signalsaeule_rot_blinkt", an=False)
+    assert _takte(aioclient_mock)[-1] == {"gruen": "1", "orange": "600"}
+
+
+async def test_blinken_beendet_die_ampel(
+    hass: HomeAssistant, aioclient_mock, schnelle_phasen
+) -> None:
+    """Wer eine Lampe blinken laesst, stellt selbst - die Ampel endet."""
+    await _setup_garage(hass, aioclient_mock)
+    saeule = await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    await _betriebsart(hass, "Ampel")
+    await _schalte(hass, "switch.signalsaeule_hinweis_blinkt")
+    assert hass.data[DOMAIN][saeule.entry_id].ampel.aktiv is False
+
+
+async def test_ton_im_takt_braucht_die_neue_firmware(hass: HomeAssistant, aioclient_mock) -> None:
+    """Eine Saeule vor 1.25.0 meldet keinen Takt am Ton - dann gibt es eine klare Absage."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    await _setup_saeule(hass, aioclient_mock)
+    _saeule_posts(aioclient_mock)
+    vorher = len(_postpfade(aioclient_mock))
+    with pytest.raises(HomeAssistantError, match="1.25.0"):
+        await _schalte(hass, "switch.signalsaeule_ton_blinkt")
+    assert _postpfade(aioclient_mock)[vorher:] == []
+
+
+async def test_ton_im_takt(hass: HomeAssistant, aioclient_mock) -> None:
+    """Mit Firmware 1.25.0: der Ton piept im eigenen Takt, die Betriebsart bleibt."""
+    saeule = await _setup_saeule(hass, aioclient_mock, _stand(modus="auto", ton_takt=0))
+    _saeule_posts(aioclient_mock)
+    await hass.services.async_call(
+        "number", "set_value",
+        {"entity_id": "number.signalsaeule_ton_blinktakt", "value": 800}, blocking=True,
+    )
+    await _schalte(hass, "switch.signalsaeule_ton_blinkt")
+    assert _postpfade(aioclient_mock)[-1] == "/api/relais/6?an=1&blinken=800"
+
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+    coordinator.async_set_updated_data(_stand(modus="auto", ton_takt=800))
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.signalsaeule_ton_blinkt").state == "on"
+
+    await _schalte(hass, "switch.signalsaeule_ton_blinkt", an=False)
+    assert _postpfade(aioclient_mock)[-1] == "/api/relais/6?an=0"

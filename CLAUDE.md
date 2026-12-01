@@ -591,6 +591,18 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   `WiFi.begin()` blockiert selbst bis zur Verbindung (hoechstens
   `MODEM_TIMEOUT` 10 s) - am Platz der Saeule braucht der Aufbau 9,6 s.
 
+- **Blinken von Hand: je Lampe ein Schalter "blinkt" und eine Zahl
+  "Blinktakt"** (2.19.0, Firmware 1.25.0 fuer den Ton). Die Stufen gehen in
+  einem Zug ueber `/api/stufen` - `async_blinken` liest das Bild aus
+  `/api/state` (an, `takt_ms`, `versatz_ms`), aendert die eine Lampe und
+  schreibt alles zurueck; so blinken mehrere nebeneinander, jede in ihrem
+  Takt. Aus heisst aus (nicht Dauerlicht). Der Takt ist eine Einstellung in HA
+  (`RestoreNumber`, `coordinator.blink_takt[nr]`), getaktet wird im Geraet.
+  Der Ton: `/api/relais/6?an=1&blinken=<ms>`, mindestens 200 ms (Relais);
+  die Firmware meldet am Ton immer `takt_ms` - daran erkennt die Integration,
+  dass sie es kann (`ton_takt_moeglich`), sonst kommt eine klare Absage statt
+  eines Dauertons. Die Warnleuchte bekommt keinen Takt, sie blitzt selbst.
+
 ## Pruefen
 
 ```bash

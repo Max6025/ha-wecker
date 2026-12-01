@@ -27,6 +27,12 @@ MODUS_AMPEL = "ampel"
 # 3D-Druckers (siehe drucker.py). Am Geraet steht sie dabei auf "manuell".
 MODUS_DRUCKER = "drucker"
 STATUS_STANDARD = "ruhe"
+# Blinken von Hand (2.19.0): je Lampe ein Schalter "blinkt" und ein Takt in ms
+# (Periode, halb an, halb aus). Getaktet wird in der Saeule; der Takt selbst
+# ist eine Einstellung in Home Assistant und wird hier gemerkt.
+BLINK_TAKT_STANDARD_MS = 1000
+BLINK_TAKT_MIN_MS = 200
+BLINK_TAKT_MAX_MS = 10000
 # Rolle eines Ausgangs in /api/state: "stufe" gehoert zur Saeule und folgt dem
 # Status, "warn" ist die Blitz-Warnleuchte, "ton" der Tongeber - die beiden
 # letzten haengen an keiner Choreografie und haben eigene Schalter.

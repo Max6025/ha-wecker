@@ -61,6 +61,7 @@ PLATFORMS_WECKER: list[Platform] = [
 PLATFORMS_SAEULE: list[Platform] = [
     Platform.SELECT,
     Platform.SWITCH,
+    Platform.NUMBER,
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.BUTTON,

@@ -721,6 +721,21 @@ Laufzeit.
 
 ---
 
+### Lampen einzeln blinken lassen (2.19.0)
+
+Zu jeder der vier Stufen und zum Ton gibt es neben dem Schalter fuer
+Dauerlicht einen Schalter **„… blinkt"** und eine Zahl **„… Blinktakt"**
+(Periode in Millisekunden, halb an, halb aus; 1000 ist ein Hertz, 200 bis
+10 000). Mehrere zugleich gehen: Rot und Gruen blinken dann nebeneinander,
+jede in ihrem Takt. Aus heisst aus. Aendert man den Takt, waehrend die Lampe
+blinkt, gilt er sofort. Getaktet wird in der Saeule, nicht ueber das Netz.
+Wie beim Schalten von Hand geht die Saeule dabei auf Manuell, und Ampel oder
+Drucker enden. Der Ton im Takt braucht Firmware 1.25.0
+(`POST /api/relais/6?an=1&blinken=1000`); die Warnleuchte blitzt selbst und
+hat keinen Takt.
+
+---
+
 ## 6a. Weckablauf (Hauptlicht und Saeule folgen dem Wecker)
 
 Der Weckablauf haengt am **Wecker**, nicht an einem Leuchtmittel. Er holt sich
