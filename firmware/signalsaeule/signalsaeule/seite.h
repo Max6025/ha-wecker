@@ -198,10 +198,10 @@ function bauen() {
     lampen.appendChild(b);
   });
   const ws = E('warnschalter'); ws.innerHTML = '';
-  (z.relais || []).filter(r => r.rolle === 'warn').forEach(r => {
+  (z.relais || []).filter(r => r.rolle === 'warn' || r.rolle === 'nothalt').forEach(r => {
     const b = document.createElement('button');
     b.className = 'l' + r.nr; b.id = 'sw' + r.nr;
-    b.innerHTML = '<span class="led"></span>Blitz-Warnleuchte<span class="pin"></span>';
+    b.innerHTML = '<span class="led"></span>' + (r.rolle === 'nothalt' ? 'LED Not-Halt' + (z.nothalt ? ' · GEDRÜCKT' : '') : 'Blitz-Warnleuchte') + '<span class="pin"></span>';
     b.onclick = () => schalte(r.nr, !b.classList.contains('an'));
     ws.appendChild(b);
   });

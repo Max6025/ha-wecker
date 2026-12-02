@@ -3000,3 +3000,105 @@ async def test_ton_im_takt(hass: HomeAssistant, aioclient_mock) -> None:
 
     await _schalte(hass, "switch.signalsaeule_ton_blinkt", an=False)
     assert _postpfade(aioclient_mock)[-1] == "/api/relais/6?an=0"
+
+
+# ---------------------------------------------------------------------------
+# Not-Halt an der Saeule (Firmware 1.26.0, Integration 2.20.0)
+# ---------------------------------------------------------------------------
+#
+# Max, 2.12.2026: die Warnleuchte fliegt raus, an ihrem Ausgang haengt die LED
+# im Not-Halt-Taster, der Taster selbst an Pin 8. Gedrueckt blinken alle
+# Leuchten (das macht die Saeule); sonst laesst sich die LED schalten und
+# blinken, und der Zustand des Tasters ist abzufragen.
+
+
+def _nothalt_stand(gedrueckt=False, led=False, led_takt=0, modus="auto"):
+    """Zustand, wie ihn Firmware 1.26.0 meldet: Ausgang 5 ist die LED im Not-Halt."""
+    stand = saeule_state(modus=modus)
+    for r in stand["relais"]:
+        if r["nr"] == 5:
+            r.update(name="Not-Halt", rolle="nothalt", farbe="nothalt",
+                     an=led, live=led, muster="takt" if led_takt else ("dauer" if led else "aus"),
+                     takt_ms=led_takt if led else 0)
+        if r["rolle"] == "ton":
+            r["takt_ms"] = 0
+    stand["version"] = "1.26.0"
+    stand["nothalt"] = gedrueckt
+    stand["nothalt_pegel"] = 0 if gedrueckt else 1
+    return stand
+
+
+async def test_nothalt_entitaeten(hass: HomeAssistant, aioclient_mock) -> None:
+    """Taster als Sensor, LED als Schalter mit Blinken - und keine Warnleuchte mehr."""
+    await _setup_saeule(hass, aioclient_mock, _nothalt_stand())
+    taster = hass.states.get("binary_sensor.signalsaeule_not_halt")
+    assert taster.state == "off" and taster.attributes["device_class"] == "safety"
+    assert taster.attributes["pegel"] == 1
+    assert hass.states.get("switch.signalsaeule_not_halt_led").state == "off"
+    assert hass.states.get("switch.signalsaeule_not_halt_led_blinkt").state == "off"
+    assert hass.states.get("number.signalsaeule_not_halt_led_blinktakt").state == "1000.0"
+    assert hass.states.get("switch.signalsaeule_warnleuchte") is None
+
+
+async def test_nothalt_fehlt_bei_alter_firmware(hass: HomeAssistant, aioclient_mock) -> None:
+    """Vor 1.26.0 gibt es keinen Taster - dann auch keinen Sensor, und die Warnleuchte bleibt."""
+    await _setup_saeule(hass, aioclient_mock)
+    assert hass.states.get("binary_sensor.signalsaeule_not_halt") is None
+    assert hass.states.get("switch.signalsaeule_warnleuchte") is not None
+
+
+async def test_nothalt_gedrueckt_kommt_an(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der Zustand des Tasters kommt ueber den Ereignisstrom sofort."""
+    saeule = await _setup_saeule(hass, aioclient_mock, _nothalt_stand())
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+    coordinator.async_set_updated_data(_nothalt_stand(gedrueckt=True))
+    await hass.async_block_till_done()
+    taster = hass.states.get("binary_sensor.signalsaeule_not_halt")
+    assert taster.state == "on" and taster.attributes["pegel"] == 0
+    coordinator.async_set_updated_data(_nothalt_stand(gedrueckt=False))
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.signalsaeule_not_halt").state == "off"
+
+
+async def test_nothalt_led_schalten_und_blinken(
+    hass: HomeAssistant, aioclient_mock, schnelle_phasen
+) -> None:
+    """Die LED an, aus und im Takt - und die Betriebsart bleibt dabei, wie sie ist."""
+    await _setup_garage(hass, aioclient_mock)
+    saeule = await _setup_saeule(hass, aioclient_mock, _nothalt_stand())
+    _saeule_posts(aioclient_mock)
+    await _betriebsart(hass, "Ampel")
+    coordinator = hass.data[DOMAIN][saeule.entry_id]
+
+    await _schalte(hass, "switch.signalsaeule_not_halt_led")
+    assert _postpfade(aioclient_mock)[-1] == "/api/relais/5?an=1"
+
+    await hass.services.async_call(
+        "number", "set_value",
+        {"entity_id": "number.signalsaeule_not_halt_led_blinktakt", "value": 500}, blocking=True,
+    )
+    coordinator.async_set_updated_data(_nothalt_stand(modus="manuell"))
+    await hass.async_block_till_done()
+    await _schalte(hass, "switch.signalsaeule_not_halt_led_blinkt")
+    assert _postpfade(aioclient_mock)[-1] == "/api/relais/5?an=1&blinken=500"
+    assert coordinator.ampel.aktiv is True, "die LED gehoert zu keinem Bild"
+
+    coordinator.async_set_updated_data(_nothalt_stand(led=True, led_takt=500, modus="manuell"))
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.signalsaeule_not_halt_led_blinkt").state == "on"
+    await _schalte(hass, "switch.signalsaeule_not_halt_led_blinkt", an=False)
+    assert _postpfade(aioclient_mock)[-1] == "/api/relais/5?an=0"
+
+
+async def test_warnleuchte_wird_aufgeraeumt(hass: HomeAssistant, aioclient_mock) -> None:
+    """Nach dem Firmware-Wechsel verschwindet der Schalter der alten Warnleuchte."""
+    saeule = await _setup_saeule(hass, aioclient_mock)          # alte Firmware
+    assert hass.states.get("switch.signalsaeule_warnleuchte") is not None
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", json=_nothalt_stand())
+    assert await hass.config_entries.async_reload(saeule.entry_id)
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    assert registry.async_get("switch.signalsaeule_warnleuchte") is None
+    assert hass.states.get("switch.signalsaeule_not_halt_led") is not None

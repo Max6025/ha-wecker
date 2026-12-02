@@ -39,6 +39,9 @@ BLINK_TAKT_MAX_MS = 10000
 ROLLE_STUFE = "stufe"
 ROLLE_WARN = "warn"
 ROLLE_TON = "ton"
+# Seit Firmware 1.26.0 haengt am fuenften Ausgang statt der Warnleuchte die
+# LED des Not-Halt-Tasters; der Taster selbst steht als "nothalt" in /api/state.
+ROLLE_NOTHALT = "nothalt"
 # Farbe eines Ausgangs, wie die Saeule sie ab Firmware 1.3.0 meldet. Damit
 # findet die Integration "rot", ohne die Relaisnummer zu kennen.
 FARBE_GRUEN = "gruen"

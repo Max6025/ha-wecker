@@ -9,12 +9,22 @@
 
   Ausgaenge (Stromlaufplan SIG-R4-E, Blatt 9)
 
-    D2  K1 : IN       H5  Blitz-Warnleuchte   Ader weiss   braucht Dauerspannung
+    D2  K1 : IN       LED des Not-Halt-Tasters (seit 1.26.0, 2.12.2026; bis
+                      dahin H5 Blitz-Warnleuchte - die ist "erstmal" raus)
     D3  K2 : IN1      H1  gruen   Stufe 1     Ader gelb
     D4  K2 : IN2      H2  orange  Stufe 2     Ader weiss
     D5  K2 : IN3      H3  rot     Stufe 3     Ader gelb
     D6  K2 : IN4      H4  Hinweis Stufe 4     Ader rot
     D7  K3 : IN       Tongeber (1-Kanal-Relais)  Ader orange
+
+  Eingang
+
+    D8  Not-Halt-Taster (Siemens SIRIUS ACT, Kontaktblock "NO"): Schliesser
+        nach GND, interner Pull-up. Offen = HIGH = nicht betaetigt, gedrueckt
+        und eingerastet = LOW. Solange er gedrueckt ist, blinken alle vier
+        Stufen und seine LED gemeinsam - egal was sonst gestellt ist, auch
+        ohne WLAN und ohne Home Assistant. Entriegelt steht wieder das Bild
+        von vorher. Der Zustand steht in /api/state als "nothalt".
 
   Klemmleiste an der Saeule (Stand 16.11.2026, Cat-Kabel)
 
@@ -103,9 +113,9 @@
 #include "seite.h"
 
 #ifdef TEST_SPAETE_VERBINDUNG
-static const char* VERSION  = "1.25.0-test";
+static const char* VERSION  = "1.26.0-test";
 #else
-static const char* VERSION  = "1.25.0";
+static const char* VERSION  = "1.26.0";
 #endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -123,8 +133,8 @@ static const char* STATUS_NAME[] = {"Ruhe", "Hinweis", "Achtung", "St\xc3\xb6run
 // Was ein Ausgang ist. "stufe" gehoert zur Saeule und folgt dem Status,
 // "warn" ist die Blitz-Warnleuchte, "ton" der Tongeber - die beiden letzten
 // haengen an keiner Choreografie und haben eigene Schalter.
-enum Rolle { R_STUFE = 0, R_WARN, R_TON };
-static const char* ROLLE_ID[] = {"stufe", "warn", "ton"};
+enum Rolle { R_STUFE = 0, R_WARN, R_TON, R_NOTHALT };
+static const char* ROLLE_ID[] = {"stufe", "warn", "ton", "nothalt"};
 
 struct Leuchte {
   uint8_t nr;            // Nummer bleibt stabil, HA haengt daran
@@ -416,7 +426,11 @@ static Leuchte LEUCHTEN[] = {
   {2, 4, "Orange",      R_STUFE, "orange" },
   {3, 5, "Rot",         R_STUFE, "rot"    },
   {4, 6, "Hinweis",     R_STUFE, "hinweis"},
-  {5, 2, "Warnleuchte", R_WARN,  "warn"   },
+  // Nummer 5 bleibt Nummer 5: bis 1.25.0 die Blitz-Warnleuchte, jetzt die LED
+  // im Not-Halt-Taster. Sie haengt nicht mehr am Alarm (alarmWarnPflegen),
+  // laesst sich schalten und im Takt blinken wie der Ton - und blinkt mit
+  // allen Stufen, solange der Taster gedrueckt ist.
+  {5, 2, "Not-Halt",    R_NOTHALT, "nothalt"},
   {6, 7, "Ton",         R_TON,   "ton"    },
 };
 static const uint8_t ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
@@ -447,9 +461,51 @@ static int8_t leuchteIndex(int nr) {
   return -1;
 }
 
+// --- Not-Halt (D8) ---------------------------------------------------------
+// Schliesser nach GND am internen Pull-up. Gelesen wird im Zeitgeber alle
+// 10 ms und entprellt: erst fuenf gleiche Proben (50 ms) gelten. Ist er
+// gedrueckt, gehoeren die vier Stufen und seine LED allein ihm: sie blinken
+// gemeinsam, und `setzen()` nimmt von niemandem sonst etwas an - nicht vom
+// Status, nicht vom Startablauf, nicht vom Test, nicht von der Diagnose.
+// Der Tongeber bleibt, was er ist: ein Not-Halt soll nicht von selbst piepen.
+static const uint8_t  NOTHALT_PIN = 8;
+static const uint8_t  NOTHALT_GEDRUECKT_PEGEL = LOW;
+static const uint8_t  NOTHALT_PROBEN = 5;
+static const uint16_t NOTHALT_TAKT_MS = 600;      // 300 ms an, 300 ms aus
+static volatile bool    nothaltGedrueckt = false;
+static volatile bool    nothaltSchreibt = false;  // nur nothaltStellen() darf dann setzen
+static volatile uint8_t nothaltZaehler = 0;
+static unsigned long    nothaltSeit = 0;
+// Die LED im Taster von Hand: an/aus (warnAn, wie frueher die Warnleuchte)
+// und ein Takt in ms, 0 = dauerhaft. Mindestens 100 ms.
+static const uint16_t NOTHALT_LED_TAKT_MIN_MS = 100;
+static volatile uint16_t nothaltLedTakt = 0;
+static unsigned long     nothaltLedAb = 0;
+
 static void setzen(uint8_t i, bool an) {
+  if (nothaltGedrueckt && !nothaltSchreibt && LEUCHTEN[i].rolle != R_TON) return;
   istAn[i] = an;
   digitalWrite(LEUCHTEN[i].pin, an ? HIGH : LOW);
+}
+
+// Aus dem Zeitgeber: Eingang lesen, entprellen, und solange gedrueckt ist,
+// das Blinkbild stellen. Gibt zurueck, ob der Not-Halt gerade gilt.
+static bool nothaltPflegen() {
+  const bool roh = digitalRead(NOTHALT_PIN) == NOTHALT_GEDRUECKT_PEGEL;
+  if (roh == nothaltGedrueckt) {
+    nothaltZaehler = 0;
+  } else if (++nothaltZaehler >= NOTHALT_PROBEN) {
+    nothaltZaehler = 0;
+    nothaltGedrueckt = roh;
+    if (roh) nothaltSeit = millis();
+  }
+  if (!nothaltGedrueckt) return false;
+  const bool an = ((millis() - nothaltSeit) % NOTHALT_TAKT_MS) < (NOTHALT_TAKT_MS / 2u);
+  nothaltSchreibt = true;
+  for (uint8_t i = 0; i < ANZAHL; i++)
+    if (LEUCHTEN[i].rolle != R_TON) setzen(i, an);
+  nothaltSchreibt = false;
+  return true;
 }
 
 // --------------------------------------------------------------- Zustaende
@@ -800,6 +856,9 @@ static void piepPflegen() {
 }
 
 static void alarmWarnPflegen() {
+  // Seit 1.26.0 haengt an diesem Ausgang die LED des Not-Halt-Tasters -
+  // die hat mit dem Alarm nichts zu tun.
+  if (LEUCHTEN[IDX_WARN].rolle != R_WARN) return;
   bool soll = autoModus && !testAn && status == ALARM && eingerastet();
   if (soll && !warnVomAlarm) {
     warnVorAlarm = warnAn;
@@ -817,7 +876,8 @@ static void lampenStellen() {
 
   // Warnleuchte und Tongeber: eigene Schalter, unabhaengig von der
   // Betriebsart - darum vor allen Rueckkehrpunkten dieser Funktion
-  setzen(IDX_WARN, warnAn);
+  setzen(IDX_WARN, warnAn && (!nothaltLedTakt
+                               || ((millis() - nothaltLedAb) % nothaltLedTakt) < (nothaltLedTakt / 2u)));
   // Der Dauerton des Schalters und der kurze Hinweiston teilen sich den
   // Ausgang. Nur der Schalter steht im JSON - ein Piep ist kein Zustand.
   setzen(IDX_TON, (tonAn && tonImTakt()) || piepAn);
@@ -1024,6 +1084,15 @@ static void taktISR(timer_callback_args_t*) {
   taktZaehler++;
 
   spurSchreiben();                     // auch Startablauf und Diagnose mitschreiben
+  // Der Not-Halt geht vor allem: auch vor dem Startablauf und der Diagnose.
+  // Nur der Ton laeuft daneben weiter wie gestellt.
+  if (nothaltPflegen()) {
+    if (phase == PH_BETRIEB && !diagLaeuft()) {
+      piepPflegen();
+      setzen(IDX_TON, (tonAn && tonImTakt()) || piepAn);
+    }
+    return;
+  }
   if (phase != PH_BETRIEB) return;     // den Startablauf stellt die Schleife
   if (diagLaeuft()) return;            // die Diagnose auch
   piepPflegen();
@@ -1575,6 +1644,8 @@ static String stateJson() {
   s += ",\"warn\":" + String(warnAn ? "true" : "false");
   s += ",\"warn_vom_alarm\":" + String(warnVomAlarm ? "true" : "false");
   s += ",\"ton\":" + String(tonAn ? "true" : "false");
+  s += ",\"nothalt\":" + String(nothaltGedrueckt ? "true" : "false");
+  s += ",\"nothalt_pegel\":" + String(digitalRead(NOTHALT_PIN));
   s += ",\"test\":" + String(testAn ? "true" : "false");
 
   s += ",\"status_liste\":[";
@@ -1632,13 +1703,17 @@ static String stateJson() {
     s += ",\"an\":" + String(sollAn(i) ? "true" : "false");       // logischer Zustand
     s += ",\"live\":" + String(istAn[i] ? "true" : "false");      // was gerade leuchtet
     s += ",\"pegel\":" + String(digitalRead(LEUCHTEN[i].pin));
+    const bool led = LEUCHTEN[i].rolle == R_NOTHALT;
     bool getaktet = (i < STUFEN && manuellTakt[i] && !autoModus)
-                    || (i == IDX_TON && tonAn && tonTakt);
+                    || (i == IDX_TON && tonAn && tonTakt)
+                    || (led && warnAn && nothaltLedTakt);
     s += ",\"muster\":\"" + String(!sollAn(i) ? "aus" : getaktet ? "takt" : "dauer") + "\"";
     if (i == IDX_TON) {
       // Beim Ton steht der Takt immer da (0 = Dauerton): daran erkennt Home
       // Assistant, dass diese Firmware den Ton im Takt kann.
       s += ",\"takt_ms\":" + String(tonAn ? tonTakt : 0);
+    } else if (led) {
+      s += ",\"takt_ms\":" + String(warnAn ? nothaltLedTakt : 0);
     } else if (getaktet) {
       s += ",\"takt_ms\":" + String(manuellTakt[i]);
       s += ",\"versatz_ms\":" + String(manuellVersatz[i]);
@@ -1659,6 +1734,8 @@ static String liveJson() {
   s += ",\"warn\":" + String(warnAn ? "true" : "false");
   s += ",\"warn_vom_alarm\":" + String(warnVomAlarm ? "true" : "false");
   s += ",\"ton\":" + String(tonAn ? "true" : "false");
+  s += ",\"nothalt\":" + String(nothaltGedrueckt ? "true" : "false");
+  s += ",\"nothalt_pegel\":" + String(digitalRead(NOTHALT_PIN));
   s += ",\"test\":" + String(testAn ? "true" : "false");
   s += ",\"phase\":\"" + String(phase == PH_BETRIEB ? "betrieb" : "start") + "\"";
   s += ",\"diag\":" + String(diagLaeuft() ? "true" : "false");
@@ -1718,6 +1795,7 @@ static uint32_t signatur() {
   s = (s << 1) | (warnAn ? 1u : 0u);
   s = (s << 1) | (warnVomAlarm ? 1u : 0u);
   s = (s << 1) | (testAn ? 1u : 0u);
+  s = (s << 1) | (nothaltGedrueckt ? 1u : 0u);
   s = (s << 1) | (diagLaeuft() ? 1u : 0u);
   s = (s << 1) | (diagFertig ? 1u : 0u);
   s = (s << 1) | (phase == PH_BETRIEB ? 1u : 0u);
@@ -1985,6 +2063,15 @@ static void httpBedienen() {
         tonTakt = (an && p > 1) ? (uint16_t)p : 0;
         tonAb = millis();
         tonAn = an;
+      } else if (LEUCHTEN[i].rolle == R_NOTHALT) {
+        // Die LED im Not-Halt-Taster: an/aus, mit "blinken=<ms>" im Takt.
+        long p = argWert(ziel, "blinken").toInt();
+        if (p > 1 && p < NOTHALT_LED_TAKT_MIN_MS) p = NOTHALT_LED_TAKT_MIN_MS;
+        if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+        nothaltLedTakt = (an && p > 1) ? (uint16_t)p : 0;
+        nothaltLedAb = millis();
+        warnAn = an;
+        warnVomAlarm = false;
       } else if (LEUCHTEN[i].rolle == R_WARN) {
         // Warnleuchte gilt in beiden Betriebsarten. Von Hand geschaltet gilt
         // das auch waehrend eines Alarms - der Alarm hat sie dann abgegeben.
@@ -2069,6 +2156,7 @@ static void httpBedienen() {
     testAn = false;
     warnAn = false;
     warnVomAlarm = false;
+    nothaltLedTakt = 0;
     tonAn = false;
     tonTakt = 0;
     piepSchritte = 0;
@@ -2098,6 +2186,8 @@ void setup() {
     istAn[i] = false;
     manuell[i] = false;
   }
+
+  pinMode(NOTHALT_PIN, INPUT_PULLUP);
 
   Serial.begin(115200);
   startGrundLesen();
@@ -2267,6 +2357,7 @@ void loop() {
     }
     warnAn = warnVomAlarm = warnVorAlarm = tonAn = false;
     tonTakt = 0;
+    nothaltLedTakt = 0;
     piepSchritte = 0;
     piepIndex = 0;
     piepAn = false;

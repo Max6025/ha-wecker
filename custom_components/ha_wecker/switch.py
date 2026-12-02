@@ -11,7 +11,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN, ROLLE_STUFE, ROLLE_TON, ROLLE_WARN, SIGNAL_ABLAUF
+from .const import DOMAIN, ROLLE_NOTHALT, ROLLE_STUFE, ROLLE_TON, ROLLE_WARN, SIGNAL_ABLAUF
 from .entity import SaeuleEntity, WeckerEntity
 from .saeule import SaeuleCoordinator
 
@@ -29,11 +29,25 @@ async def async_setup_entry(
         ]
         saeule += [WarnleuchteSwitch(obj, r["nr"]) for r in obj.leuchten(ROLLE_WARN)]
         saeule += [TonSwitch(obj, r["nr"]) for r in obj.leuchten(ROLLE_TON)]
-        # Je Stufe und fuer den Ton ein Schalter "blinkt" (2.19.0)
+        saeule += [NotHaltLedSwitch(obj, r["nr"]) for r in obj.leuchten(ROLLE_NOTHALT)]
+        # Je Stufe, fuer den Ton und die LED im Not-Halt ein Schalter "blinkt"
         saeule += [
             BlinktSwitch(obj, r["nr"])
-            for r in [*obj.leuchten(ROLLE_STUFE), *obj.leuchten(ROLLE_TON)]
+            for r in [
+                *obj.leuchten(ROLLE_STUFE),
+                *obj.leuchten(ROLLE_TON),
+                *obj.leuchten(ROLLE_NOTHALT),
+            ]
         ]
+        # Die Warnleuchte ist seit Firmware 1.26.0 raus. Ihr Schalter bliebe
+        # sonst fuer immer als "nicht verfuegbar" in der Liste stehen.
+        if not obj.leuchten(ROLLE_WARN) and obj.leuchten(ROLLE_NOTHALT):
+            from homeassistant.helpers import entity_registry as er
+
+            registry = er.async_get(hass)
+            for eintrag in er.async_entries_for_config_entry(registry, entry.entry_id):
+                if eintrag.domain == "switch" and "_warnleuchte_" in eintrag.unique_id:
+                    registry.async_remove(eintrag.entity_id)
         saeule.append(SaeuleTestSwitch(obj))
         async_add_entities(saeule)
         return
@@ -132,8 +146,12 @@ class BlinktSwitch(SaeuleEntity, SwitchEntity):
         super().__init__(coordinator, f"blinkt_{nr}")
         self.nr = nr
         r = coordinator.relais(nr) or {}
-        self._ton = str(r.get("rolle") or ROLLE_STUFE) == ROLLE_TON
-        self._attr_name = f"{r.get('name') or f'Leuchte {nr}'} blinkt"
+        rolle = str(r.get("rolle") or ROLLE_STUFE)
+        self._ton = rolle == ROLLE_TON
+        # Ton und Not-Halt-LED gehoeren zu keinem Bild: die Betriebsart bleibt
+        self._frei = rolle in (ROLLE_TON, ROLLE_NOTHALT)
+        name = "Not-Halt LED" if rolle == ROLLE_NOTHALT else (r.get("name") or f"Leuchte {nr}")
+        self._attr_name = f"{name} blinkt"
 
     @property
     def available(self) -> bool:
@@ -166,7 +184,7 @@ class BlinktSwitch(SaeuleEntity, SwitchEntity):
         await self._blinken(False)
 
     async def _blinken(self, an: bool) -> None:
-        if not self._ton:
+        if not self._frei:
             self.coordinator.betriebsart_verlassen()
         try:
             await self.coordinator.async_blinken(self.nr, an)
@@ -195,6 +213,25 @@ class WarnleuchteSwitch(_SaeuleLeuchte):
     @property
     def icon(self) -> str:
         return "mdi:alarm-light" if self.is_on else "mdi:alarm-light-off-outline"
+
+
+class NotHaltLedSwitch(_SaeuleLeuchte):
+    """Die LED im Not-Halt-Taster (Ausgang 5, bis Firmware 1.25.0 die Warnleuchte).
+
+    Dauerlicht an oder aus; zum Blinken gibt es daneben den Schalter
+    "Not-Halt LED blinkt". Ist der Taster gedrueckt, blinkt sie von selbst mit
+    allen Stufen - das macht die Saeule, nicht Home Assistant, und es gilt
+    auch ohne Netz. Sie haengt an keiner Betriebsart.
+    """
+
+    _attr_name = "Not-Halt LED"
+
+    def __init__(self, coordinator: SaeuleCoordinator, nr: int) -> None:
+        super().__init__(coordinator, nr, "nothalt_led")
+
+    @property
+    def icon(self) -> str:
+        return "mdi:alarm-light" if self.is_on else "mdi:alarm-light-outline"
 
 
 class TonSwitch(_SaeuleLeuchte):

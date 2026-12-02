@@ -32,6 +32,7 @@ from .const import (
     DOMAIN,
     MODUS_AUTO,
     MODUS_MANUELL,
+    ROLLE_NOTHALT,
     ROLLE_STUFE,
     ROLLE_TON,
     ROLLE_WARN,
@@ -393,6 +394,12 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Kann die Firmware den Ton im Takt? (ab 1.25.0 meldet sie `takt_ms`)"""
         return any("takt_ms" in r for r in self.leuchten(ROLLE_TON))
 
+    @property
+    def nothalt(self) -> bool | None:
+        """Ist der Not-Halt-Taster gedrueckt? None, wenn die Firmware keinen kennt."""
+        wert = (self.data or {}).get("nothalt")
+        return None if wert is None else bool(wert)
+
     async def async_blinken(self, nr: int, an: bool) -> None:
         """Einen Ausgang im Takt blinken lassen oder das Blinken beenden.
 
@@ -409,10 +416,14 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if r is None:
             raise UpdateFailed(f"Die Saeule hat keinen Ausgang {nr}")
         rolle = str(r.get("rolle") or ROLLE_STUFE)
-        if rolle == ROLLE_TON:
-            if an and not self.ton_takt_moeglich():
+        if rolle in (ROLLE_TON, ROLLE_NOTHALT):
+            # Ton und die LED im Not-Halt-Taster haben ihren eigenen Befehl
+            # und haengen an keinem Bild - die Betriebsart bleibt, wie sie ist.
+            if an and "takt_ms" not in r:
                 raise UpdateFailed(
                     "Der Ton im Takt braucht Firmware 1.25.0 auf der Saeule"
+                    if rolle == ROLLE_TON
+                    else "Die LED im Takt braucht Firmware 1.26.0 auf der Saeule"
                 )
             params: dict[str, Any] = {"an": 1 if an else 0}
             if an:

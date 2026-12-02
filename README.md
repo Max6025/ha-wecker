@@ -721,6 +721,18 @@ Laufzeit.
 
 ---
 
+### Not-Halt-Taster (Firmware 1.26.0, Integration 2.20.0)
+
+Statt der Blitz-Warnleuchte haengt am fuenften Ausgang (D2) die **LED eines
+Not-Halt-Tasters**, sein Kontakt (Schliesser, „NO") an **D8 gegen GND**.
+Solange der Taster gedrueckt ist, **blinken alle vier Stufen und seine LED**
+gemeinsam - das macht die Saeule selbst, auch ohne WLAN, und es geht vor
+allem anderen. Entriegelt steht wieder das Bild von vorher. In Home
+Assistant: `binary_sensor.<saeule>_not_halt` (an = gedrueckt),
+`switch.<saeule>_not_halt_led` fuer Dauerlicht, und wie bei den anderen
+Lampen „Not-Halt LED blinkt" mit eigenem Blinktakt. Die LED haengt an keiner
+Betriebsart und nicht mehr am Alarm.
+
 ### Lampen einzeln blinken lassen (2.19.0)
 
 Zu jeder der vier Stufen und zum Ton gibt es neben dem Schalter fuer

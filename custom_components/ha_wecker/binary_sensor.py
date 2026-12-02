@@ -48,7 +48,14 @@ async def async_setup_entry(
 ) -> None:
     obj = hass.data[DOMAIN][entry.entry_id]
     if isinstance(obj, SaeuleCoordinator):
-        async_add_entities([SaeuleWechselBinarySensor(obj), SaeuleDiagnoseOkBinarySensor(obj)])
+        saeule: list[BinarySensorEntity] = [
+            SaeuleWechselBinarySensor(obj),
+            SaeuleDiagnoseOkBinarySensor(obj),
+        ]
+        # Den Not-Halt-Taster meldet die Saeule ab Firmware 1.26.0
+        if obj.nothalt is not None:
+            saeule.append(SaeuleNotHaltBinarySensor(obj))
+        async_add_entities(saeule)
         return
     if isinstance(obj, GarageCoordinator):
         async_add_entities(
@@ -294,6 +301,37 @@ class SaeuleWechselBinarySensor(SaeuleEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return bool((self.coordinator.data or {}).get("wechsel"))
+
+
+class SaeuleNotHaltBinarySensor(SaeuleEntity, BinarySensorEntity):
+    """Der Not-Halt-Taster an der Saeule (Pin D8): an = gedrueckt.
+
+    Solange er gedrueckt ist, blinken alle Stufen und seine LED - das macht
+    die Saeule selbst. Hier steht nur sein Zustand, fuer Automationen und das
+    Dashboard; er kommt ueber den Ereignisstrom sofort.
+    """
+
+    _attr_name = "Not-Halt"
+    _attr_device_class = BinarySensorDeviceClass.SAFETY
+
+    def __init__(self, coordinator: SaeuleCoordinator) -> None:
+        super().__init__(coordinator, "nothalt")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.nothalt is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.nothalt
+
+    @property
+    def icon(self) -> str:
+        return "mdi:alert-octagon" if self.is_on else "mdi:octagon-outline"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"pegel": (self.coordinator.data or {}).get("nothalt_pegel")}
 
 
 class SaeuleDiagnoseOkBinarySensor(SaeuleEntity, BinarySensorEntity):

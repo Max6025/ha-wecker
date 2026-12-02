@@ -20,6 +20,7 @@ from .const import (
     BLINK_TAKT_MIN_MS,
     BLINK_TAKT_STANDARD_MS,
     DOMAIN,
+    ROLLE_NOTHALT,
     ROLLE_STUFE,
     ROLLE_TON,
 )
@@ -35,7 +36,11 @@ async def async_setup_entry(
         return
     async_add_entities(
         BlinktaktNumber(obj, r["nr"])
-        for r in [*obj.leuchten(ROLLE_STUFE), *obj.leuchten(ROLLE_TON)]
+        for r in [
+            *obj.leuchten(ROLLE_STUFE),
+            *obj.leuchten(ROLLE_TON),
+            *obj.leuchten(ROLLE_NOTHALT),
+        ]
     )
 
 
@@ -54,7 +59,8 @@ class BlinktaktNumber(SaeuleEntity, RestoreNumber):
         super().__init__(coordinator, f"blinktakt_{nr}")
         self.nr = nr
         r = coordinator.relais(nr) or {}
-        self._attr_name = f"{r.get('name') or f'Leuchte {nr}'} Blinktakt"
+        name = "Not-Halt LED" if r.get("rolle") == ROLLE_NOTHALT else (r.get("name") or f"Leuchte {nr}")
+        self._attr_name = f"{name} Blinktakt"
 
     @property
     def available(self) -> bool:

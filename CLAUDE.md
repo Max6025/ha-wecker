@@ -603,6 +603,23 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   dass sie es kann (`ton_takt_moeglich`), sonst kommt eine klare Absage statt
   eines Dauertons. Die Warnleuchte bekommt keinen Takt, sie blitzt selbst.
 
+- **Not-Halt an der Saeule** (Firmware 1.26.0, Integration 2.20.0, Max am
+  2.12.2026). Die Warnleuchte ist "erstmal" raus: Ausgang 5 (D2) bleibt
+  Nummer 5, traegt jetzt aber die Rolle `nothalt` - die LED im Taster (Siemens
+  SIRIUS ACT, Kontaktblock NO). Der Taster haengt an **D8, Schliesser nach
+  GND, interner Pull-up**: gedrueckt = LOW (`NOTHALT_GEDRUECKT_PEGEL`). Gelesen
+  wird im Zeitgeber, entprellt ueber fuenf Proben. Gedrueckt blinken alle
+  vier Stufen und die LED (600 ms) - **im Geraet**, auch ohne Netz, vor
+  Startablauf, Test und Diagnose: `setzen()` nimmt dann nur noch von
+  `nothaltPflegen()` etwas an. Der Ton bleibt, wie er gestellt ist. Die
+  Alarmkopplung (`alarmWarnPflegen`) gilt nur noch fuer eine echte
+  Warnleuchte (`R_WARN`). In `/api/state`: `nothalt`, `nothalt_pegel`; die LED
+  meldet wie der Ton immer `takt_ms`. In HA: `binary_sensor … Not-Halt`
+  (Klasse safety), `switch … Not-Halt LED`, dazu "blinkt" und "Blinktakt";
+  der alte Warnleuchten-Schalter wird beim Einrichten aus der Registry
+  entfernt. Nach einem Firmware-Wechsel den Saeulen-Eintrag neu laden, sonst
+  fehlen die neuen Entitaeten.
+
 ## Pruefen
 
 ```bash
