@@ -1,5 +1,6 @@
 /*
-  Schaltbox - ESP32-S3 (N16R8) in der Box mit Hauptschalter, Starttaster und Not-Aus
+  Schaltbox - Box mit Hauptschalter, Starttaster und Not-Aus
+  (seit 5.12.2026 ein Raspberry Pi Pico W, vorher ESP32-S3 N16R8; baut fuer beide)
   ---------------------------------------------------------------------------------
   Drei Eingaenge und zwei Leuchten, alles gegen GND verdrahtet (Max, 5.12.2026):
 
@@ -123,13 +124,20 @@ class Preferences {
 #define HA_TOKEN ""
 #endif
 
-static const char* VERSION  = "1.4.0";
+static const char* VERSION  = "1.4.1";
 static const char* HOSTNAME = "schaltbox";
 static const char* NAME     = "Schaltbox";
 static const uint16_t SSE_PORT = 8081;
 static const uint32_t ENTPRELL_MS = 30;
 static const uint16_t TAKT_MIN_MS = 100;
 static const uint16_t TAKT_MAX_MS = 60000;
+#if PICO
+static const char* BOARD = "Raspberry Pi Pico W";
+#elif CONFIG_IDF_TARGET_ESP32S3
+static const char* BOARD = "ESP32-S3";
+#else
+static const char* BOARD = "ESP32";
+#endif
 #if PICO
 static const int PIN_RGB = LED_BUILTIN;          // gruene LED (haengt am Funkchip), nur an/aus
 static const int PIN_HAUPT = 2, PIN_START = 3, PIN_NOTHALT = 4;
@@ -518,6 +526,7 @@ static String stateJson() {
   String s;
   s.reserve(1100);
   s += "{\"name\":\"" + String(NAME) + "\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
+  s += ",\"board\":\"" + String(BOARD) + "\"";
   s += ",\"mac\":\"" + WiFi.macAddress() + "\"";
   s += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
   s += ",\"rssi\":" + String(WiFi.RSSI());

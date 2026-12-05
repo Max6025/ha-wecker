@@ -1,4 +1,7 @@
-"""Schaltbox: ESP32-S3 in einer Box mit Hauptschalter, Starttaster und Not-Aus.
+"""Schaltbox: eine Box mit Hauptschalter, Starttaster und Not-Aus.
+
+Darin sitzt seit dem 5.12.2026 ein Raspberry Pi Pico W (vorher ein ESP32-S3);
+die Firmware baut fuer beide und nennt ihre Hardware in /api/state ("board").
 
 Drei Eingaenge (alle Schliesser nach GND) und zwei Leuchten (die LEDs im
 Starttaster und im Not-Aus). Die Box meldet unter /api/state, was an ihr
@@ -6,8 +9,8 @@ steht, schiebt jede Aenderung sofort ueber einen Ereignisstrom und nimmt
 Befehle fuer die beiden LEDs. Aufbau wie beim Garagen-ESP (garage.py), von dem
 der Coordinator erbt; die Firmware liegt in firmware/schaltbox.
 
-Die Box entscheidet nichts ueber andere Geraete. Eine Sache tut sie selbst,
-auch ohne Netz: solange der Not-Aus gedrueckt ist, blinkt seine LED.
+Die Box entscheidet nichts ueber andere Geraete, und Eingaenge und LEDs sind
+getrennt (Firmware 1.2.0): kein Eingang schaltet von selbst eine LED.
 
 Wie Saeule und Garage meldet sie sich selbst in Home Assistant an (Schritt
 "box" im Konfigurationsablauf) und zieht ihre Adresse nach.
@@ -152,7 +155,8 @@ class BoxEntity(CoordinatorEntity[BoxCoordinator]):
             identifiers={(DOMAIN, coordinator.mac)},
             name=coordinator.entry.title or "Schaltbox",
             manufacturer="Maximilian Starnberg",
-            model="Schaltbox (ESP32-S3): Hauptschalter, Starttaster, Not-Aus",
+            # die Firmware nennt ihre Hardware ab 1.4.1 ("board"); aeltere schweigen
+            model=f"Schaltbox ({daten['board']})" if daten.get("board") else "Schaltbox",
             sw_version=str(daten.get("version", "")),
             configuration_url=coordinator.url or None,
         )
@@ -347,6 +351,33 @@ class BoxZahl(BoxEntity, SensorEntity):
         return wert if isinstance(wert, (int, float)) else None
 
 
+class BoxText(BoxEntity, SensorEntity):
+    """Ein Textwert aus /api/state: Hardware, Firmware, Grund des letzten Starts."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: BoxCoordinator, feld: str, name: str, icon: str) -> None:
+        super().__init__(coordinator, feld)
+        self._feld = feld
+        self._attr_name = name
+        self._attr_icon = icon
+
+    @property
+    def native_value(self) -> str | None:
+        wert = (self.coordinator.data or {}).get(self._feld)
+        return str(wert) if wert not in (None, "") else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        if self._feld != "board":
+            return {}
+        # Die Belegung gehoert zur Hardware: je Board andere Pins
+        d = self.coordinator.data or {}
+        pins = {str(e.get("name")): e.get("gpio") for e in d.get("eingaenge") or []}
+        pins.update({str(l.get("name")): l.get("gpio") for l in d.get("leds") or []})
+        return {"pins": pins, "ip": d.get("ip"), "mac": d.get("mac"), "starts": d.get("starts")}
+
+
 class BoxNeustart(BoxEntity, ButtonEntity):
     _attr_name = "Neustart"
     _attr_device_class = ButtonDeviceClass.RESTART
@@ -381,6 +412,9 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
             BoxZahl(coordinator, "rssi", "WLAN-Signal", SensorDeviceClass.SIGNAL_STRENGTH,
                     SIGNAL_STRENGTH_DECIBELS_MILLIWATT),
             BoxZahl(coordinator, "uptime_s", "Laufzeit", SensorDeviceClass.DURATION, UnitOfTime.SECONDS),
+            BoxText(coordinator, "board", "Hardware", "mdi:chip"),
+            BoxText(coordinator, "version", "Firmware", "mdi:tag-outline"),
+            BoxText(coordinator, "start_grund", "Letzter Start", "mdi:restart"),
         ]
     if plattform == "button":
         return [BoxNeustart(coordinator)]

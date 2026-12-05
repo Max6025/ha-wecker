@@ -3284,3 +3284,23 @@ async def test_saeule_hinweis_halten(hass: HomeAssistant, aioclient_mock) -> Non
     )
     assert _takte(aioclient_mock)[-1] == {"rot": "1"}
     assert not [p for p in _postpfade(aioclient_mock) if p.startswith("/api/modus")]
+
+
+async def test_box_nennt_ihre_hardware(hass: HomeAssistant, aioclient_mock) -> None:
+    """Ab Firmware 1.4.1 meldet die Box ihr Board - Geraet und Sensor zeigen es.
+
+    Die Box zog am 5.12.2026 vom ESP32-S3 auf einen Pico W um; mit den Pins
+    wechselt die Belegung, darum steht sie als Attribut am Sensor "Hardware".
+    """
+    from homeassistant.helpers import device_registry as dr
+
+    state = box_state()
+    state.update({"board": "Raspberry Pi Pico W", "version": "1.4.1", "start_grund": "Einschalten"})
+    entry = await _setup_box(hass, aioclient_mock, state)
+    hw = hass.states.get("sensor.schaltbox_hardware")
+    assert hw.state == "Raspberry Pi Pico W"
+    assert "Not-Aus" in hw.attributes["pins"]
+    assert hass.states.get("sensor.schaltbox_firmware").state == "1.4.1"
+    assert hass.states.get("sensor.schaltbox_letzter_start").state == "Einschalten"
+    geraet = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
+    assert geraet.model == "Schaltbox (Raspberry Pi Pico W)"

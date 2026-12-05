@@ -182,7 +182,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return self.async_show_form(step_id="garage", data_schema=schema, errors=errors)
 
-    # --- Schaltbox (ESP32-S3: Hauptschalter, Starttaster, Not-Aus) --------
+    # --- Schaltbox (Pico W oder ESP32: Hauptschalter, Starttaster, Not-Aus)
     #
     # Wie bei der Garage ruft die Box diesen Schritt selbst ueber REST auf
     # (next_step_id "box", dann name und host). Feldnamen nicht aendern, ohne

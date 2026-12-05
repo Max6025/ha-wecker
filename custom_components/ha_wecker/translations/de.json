@@ -7,7 +7,7 @@
           "wecker": "Wecker (Android-App)",
           "saeule": "Signalsäule (Arduino UNO R4 WiFi)",
           "garage": "Garage (ESP32 an der Lichtschranke)",
-          "box": "Schaltbox (ESP32-S3: Hauptschalter, Starttaster, Not-Aus)"
+          "box": "Schaltbox (Hauptschalter, Starttaster, Not-Aus)"
         }
       },
       "wecker": {
@@ -88,7 +88,7 @@
       },
       "box": {
         "title": "Schaltbox",
-        "description": "Derzeit: {url}\n\nDie Schaltbox meldet Hauptschalter, Starttaster und Not-Aus und schaltet die LEDs in Starttaster und Not-Aus (an, aus, im Takt). Solange der Not-Aus gedrückt ist, blinkt seine LED von selbst. Die Adresse zieht die Box bei einem Wechsel selbst nach.",
+        "description": "Derzeit: {url}\n\nDie Schaltbox meldet Hauptschalter, Starttaster und Not-Aus und schaltet die LEDs in Starttaster und Not-Aus (an, aus, im Takt). Eingänge und LEDs sind getrennt, kein Eingang schaltet von selbst eine LED. Die Adresse zieht die Box bei einem Wechsel selbst nach.",
         "data": {
           "host": "Adresse"
         }
