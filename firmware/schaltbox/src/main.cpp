@@ -9,6 +9,16 @@
     GPIO 41   LED im Starttaster     Ausgang, HIGH = an
     GPIO 40   LED im Not-Aus         Ausgang, HIGH = an
 
+  Auf einem gewoehnlichen ESP32-DevKit (ESP32-WROOM, env "schaltbox32", seit
+  1.3.0) gibt es GPIO 40-48 nicht und GPIO 1 ist die serielle Leitung. Dort:
+
+    GPIO 25   Hauptschalter          GPIO 32   LED im Starttaster
+    GPIO 26   Starttaster            GPIO 33   LED im Not-Aus
+    GPIO 27   Not-Aus                GPIO  2   blaue LED auf dem Board
+
+  Die blaue LED kann keine Farben: sie brennt, solange ein Eingang anliegt,
+  und blinkt, solange das WLAN gesucht wird.
+
   Die Eingaenge haben den internen Pull-up: offen = HIGH = aus, geschlossen =
   LOW = an. Entprellt wird ueber ENTPRELL_MS. Der Rohpegel steht zusaetzlich in
   /api/state ("pegel"), damit sich die Verdrahtung am Geraet pruefen laesst.
@@ -63,14 +73,22 @@
 #define HA_TOKEN ""
 #endif
 
-static const char* VERSION  = "1.2.0";
+static const char* VERSION  = "1.3.0";
 static const char* HOSTNAME = "schaltbox";
 static const char* NAME     = "Schaltbox";
 static const uint16_t SSE_PORT = 8081;
 static const uint32_t ENTPRELL_MS = 30;
 static const uint16_t TAKT_MIN_MS = 100;
 static const uint16_t TAKT_MAX_MS = 60000;
-static const int PIN_RGB = 48;                   // Zustands-LED auf dem DevKit
+#if CONFIG_IDF_TARGET_ESP32S3
+static const int PIN_RGB = 48;                   // Zustands-LED auf dem DevKit (RGB)
+static const int PIN_HAUPT = 1, PIN_START = 2, PIN_NOTHALT = 42;
+static const int PIN_LED_START = 41, PIN_LED_NOTHALT = 40;
+#else                                            // ESP32-DevKit (WROOM)
+static const int PIN_RGB = 2;                    // blaue LED, nur an/aus
+static const int PIN_HAUPT = 25, PIN_START = 26, PIN_NOTHALT = 27;
+static const int PIN_LED_START = 32, PIN_LED_NOTHALT = 33;
+#endif
 
 // --------------------------------------------------------------- Eingaenge
 
@@ -86,9 +104,9 @@ struct Eingang {
 };
 
 static Eingang EINGAENGE[] = {
-  {"hauptschalter", "Hauptschalter", 1,  false, false, 0, 0, 0},
-  {"start",         "Starttaster",   2,  false, false, 0, 0, 0},
-  {"nothalt",       "Not-Aus",       42, false, false, 0, 0, 0},
+  {"hauptschalter", "Hauptschalter", PIN_HAUPT,  false, false, 0, 0, 0},
+  {"start",         "Starttaster",   PIN_START,  false, false, 0, 0, 0},
+  {"nothalt",       "Not-Aus",       PIN_NOTHALT, false, false, 0, 0, 0},
 };
 static const size_t EINGANG_ANZAHL = sizeof(EINGAENGE) / sizeof(EINGAENGE[0]);
 static const size_t IDX_NOTHALT = 2;
@@ -106,8 +124,8 @@ struct Leuchte {
 };
 
 static Leuchte LEUCHTEN[] = {
-  {"start",   "LED Starttaster", 41, false, 0, 0, false},
-  {"nothalt", "LED Not-Aus",     40, false, 0, 0, false},
+  {"start",   "LED Starttaster", PIN_LED_START, false, 0, 0, false},
+  {"nothalt", "LED Not-Aus",     PIN_LED_NOTHALT, false, 0, 0, false},
 };
 static const size_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 static const size_t IDX_LED_NOTHALT = 1;
@@ -179,7 +197,15 @@ static uint32_t verbundenSeit = 0;        // 0 = nicht verbunden
 static uint16_t wifiVerbindungen = 0;
 static int wifiLetzterGrund = 0;
 
+#if CONFIG_IDF_TARGET_ESP32S3
 static void rgb(uint8_t r, uint8_t g, uint8_t b) { neopixelWrite(PIN_RGB, r, g, b); }
+#else
+// eine Farbe: an bei allem, was auf dem S3 hell leuchtet (Eingang, Einrichtung, Suche)
+static void rgb(uint8_t r, uint8_t g, uint8_t b) {
+  pinMode(PIN_RGB, OUTPUT);
+  digitalWrite(PIN_RGB, (r >= 20 || g >= 20 || b >= 20) ? HIGH : LOW);
+}
+#endif
 
 static void wifiLaden() {
   prefs.begin("schaltbox", false);
