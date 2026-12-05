@@ -18,8 +18,8 @@
 
   Die Box entscheidet nichts ueber andere Geraete - sie meldet, und Home
   Assistant (Integration "HA Wecker", Geraetetyp "box") macht daraus, was
-  passieren soll. Eine Sache tut sie selbst, auch ohne Netz: solange der
-  Not-Aus gedrueckt ist, blinkt seine LED.
+  passieren soll. Eingaenge und LEDs sind getrennt (seit 1.2.0): kein Eingang
+  schaltet von selbst eine LED, auch der Not-Aus nicht.
 
   Schnittstelle (wie Signalsaeule und Garage)
 
@@ -63,14 +63,13 @@
 #define HA_TOKEN ""
 #endif
 
-static const char* VERSION  = "1.1.0";
+static const char* VERSION  = "1.2.0";
 static const char* HOSTNAME = "schaltbox";
 static const char* NAME     = "Schaltbox";
 static const uint16_t SSE_PORT = 8081;
 static const uint32_t ENTPRELL_MS = 30;
 static const uint16_t TAKT_MIN_MS = 100;
 static const uint16_t TAKT_MAX_MS = 60000;
-static const uint16_t NOTHALT_TAKT_MS = 600;     // LED blinkt, solange gedrueckt
 static const int PIN_RGB = 48;                   // Zustands-LED auf dem DevKit
 
 // --------------------------------------------------------------- Eingaenge
@@ -114,7 +113,6 @@ static const size_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 static const size_t IDX_LED_NOTHALT = 1;
 
 static bool geaendert = false;            // fuer den Ereignisstrom
-static uint32_t nothaltSeit = 0;
 
 static bool imTakt(uint16_t takt, uint32_t ab) {
   if (!takt) return true;
@@ -125,9 +123,6 @@ static void leuchtenStellen() {
   for (size_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     Leuchte& l = LEUCHTEN[i];
     bool soll = l.an && imTakt(l.takt, l.ab);
-    // Der Not-Aus geht vor: solange er gedrueckt ist, blinkt seine LED.
-    if (i == IDX_LED_NOTHALT && EINGAENGE[IDX_NOTHALT].an)
-      soll = imTakt(NOTHALT_TAKT_MS, nothaltSeit);
     if (soll != l.live) {
       l.live = soll;
       digitalWrite(l.gpio, soll ? HIGH : LOW);
@@ -147,7 +142,6 @@ static void eingaengeLesen() {
       e.an = roh;
       e.seit = jetzt;
       if (roh) e.zaehler++;
-      if (i == IDX_NOTHALT && roh) nothaltSeit = jetzt;
       geaendert = true;
       Serial.printf("%s (GPIO %d): %s\n", e.name, e.gpio, roh ? "AN" : "aus");
     }
@@ -594,7 +588,6 @@ void setup() {
     e.rohSeit = e.seit = millis();
     Serial.printf("  %-14s GPIO %2d: %s\n", e.name, e.gpio, e.an ? "AN" : "aus");
   }
-  if (EINGAENGE[IDX_NOTHALT].an) nothaltSeit = millis();
 
   rgb(0, 0, 30);
   wifiLaden();

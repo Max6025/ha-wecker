@@ -626,7 +626,9 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   Starttaster, GPIO 42 Not-Aus. Ausgaenge HIGH = an: GPIO 41 LED Starttaster,
   GPIO 40 LED Not-Aus. `/api/state` mit `"typ":"box"`, `eingaenge[]`,
   `leds[]`; `POST /api/led/<start|nothalt>?an=1&blinken=<ms>`; Ereignisstrom
-  auf 8081. Solange der Not-Aus gedrueckt ist, blinkt seine LED - im Geraet.
+  auf 8081. Eingaenge und LEDs sind getrennt (Firmware 1.2.0, Max am
+  5.12.2026): kein Eingang schaltet von selbst eine LED, auch der Not-Aus
+  nicht - nur die RGB-LED auf dem ESP zeigt die Eingaenge.
   Selbstanmeldung ueber den Schritt `box` (Feldnamen `name`, `host` stabil
   halten). `BoxCoordinator` erbt vom Garagen-Coordinator (`TYP`); in den
   Plattformdateien steht die Box-Pruefung **vor** der Garage, weil
