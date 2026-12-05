@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Die Signalsaeule ueber Funk aktualisieren - ohne USB-Kabel.
+
+    ./funkupdate.py                 # bauen, anbieten, aufspielen (192.168.1.81)
+    ./funkupdate.py 192.168.1.81    # andere Adresse
+    ./funkupdate.py --nur-bauen     # nur die .ota-Datei erzeugen
+    ./funkupdate.py --vom-rechner   # Datei von diesem Rechner statt von HA anbieten
+
+Ablauf: Sketch uebersetzen, die .bin ins OTA-Format von Arduino packen
+(LZSS + Kopf mit Pruefsumme), die Datei nach Home Assistant legen
+(/config/www, abrufbar unter /local/ - der Rechner selbst ist durch seine
+Firewall von der Saeule aus nicht zu erreichen) und der Saeule die Adresse
+schicken (POST /api/update?url=...). Der WLAN-Prozessor der Saeule laedt die
+Datei, prueft sie und spielt sie auf. Am Ende wird die neue Fassung aus
+/api/state gelesen - erst dann gilt das Update als gelungen.
+
+Braucht eine Saeule ab Firmware 1.27.0 (die erste mit /api/update); die kommt
+einmal per USB drauf.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import pathlib
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import zlib
+
+HA_SSH = "root@192.168.1.155"
+HA_URL = "http://192.168.1.155:8123"
+HA_DATEI = "signalsaeule.ota"
+
+HIER = pathlib.Path(__file__).resolve().parent
+SKETCH = HIER / "signalsaeule"
+BAU = HIER / "build"
+FQBN = "arduino:renesas_uno:unor4wifi"
+MAGIC_UNOR4WIFI = 0x23411002          # USB-Kennung 2341:1002, prueft der WLAN-Prozessor
+
+# LZSS wie in Arduino_ESP32_OTA (src/decompress/lzss.h), nach Okumura
+EI, EJ, P = 11, 4, 1
+N = 1 << EI
+F = (1 << EJ) + P
+
+
+def lzss_packen(daten: bytes) -> bytes:
+    """Bitstrom: 1 + 8 Bit = Zeichen, 0 + 11 Bit Stelle + 4 Bit (Laenge - 2)."""
+    feld = b" " * (N - F) + daten
+    ende = len(feld)
+    bits: list[str] = []
+    r = N - F
+    while r < ende:
+        fenster = r - (N - F)
+        grenze = min(F, ende - r)
+        stelle, laenge = 0, 1
+        n = 2
+        while n <= grenze:
+            # Treffer muss vor r anfangen, darf aber in die Vorschau ragen
+            i = feld.rfind(feld[r:r + n], fenster, r - 1 + n)
+            if i < 0:
+                break
+            stelle, laenge = i, n
+            n += 1
+        if laenge <= P:
+            bits.append("1" + format(feld[r], "08b"))
+            r += 1
+        else:
+            bits.append("0" + format(stelle & (N - 1), f"0{EI}b") + format(laenge - 2, f"0{EJ}b"))
+            r += laenge
+    strom = "".join(bits)
+    strom += "0" * (-len(strom) % 8)
+    return int(strom, 2).to_bytes(len(strom) // 8, "big") if strom else b""
+
+
+def lzss_entpacken(gepackt: bytes) -> bytes:
+    """Derselbe Weg wie im WLAN-Prozessor - zum Gegenpruefen vor dem Senden."""
+    strom = "".join(format(b, "08b") for b in gepackt)
+    ring = bytearray(b" " * N)
+    r = N - F
+    aus = bytearray()
+    i = 0
+    while i < len(strom):
+        if strom[i] == "1":
+            if i + 9 > len(strom):
+                break
+            c = int(strom[i + 1:i + 9], 2)
+            aus.append(c)
+            ring[r] = c
+            r = (r + 1) & (N - 1)
+            i += 9
+        else:
+            if i + 1 + EI + EJ > len(strom):
+                break
+            stelle = int(strom[i + 1:i + 1 + EI], 2)
+            laenge = int(strom[i + 1 + EI:i + 1 + EI + EJ], 2) + 2
+            for k in range(laenge):
+                c = ring[(stelle + k) & (N - 1)]
+                aus.append(c)
+                ring[r] = c
+                r = (r + 1) & (N - 1)
+            i += 1 + EI + EJ
+    return bytes(aus)
+
+
+def ota_bauen(binaer: bytes) -> bytes:
+    """Wie bin2ota.py von Arduino: Laenge, CRC32, Kennung, Version, Daten."""
+    gepackt = lzss_packen(binaer)
+    if lzss_entpacken(gepackt) != binaer:
+        raise SystemExit("LZSS-Gegenprobe gescheitert - nichts gesendet")
+    version = bytes([0, 0, 0, 0, 0, 0, 0, 0x40])          # 0x40 = gepackt
+    rumpf = MAGIC_UNOR4WIFI.to_bytes(4, "little") + version + gepackt
+    return len(rumpf).to_bytes(4, "little") + (zlib.crc32(rumpf) & 0xFFFFFFFF).to_bytes(4, "little") + rumpf
+
+
+def fassung_im_sketch() -> str:
+    text = (SKETCH / "signalsaeule.ino").read_text(encoding="utf-8")
+    alle = re.findall(r'VERSION\s*=\s*"([^"]+)"', text)
+    return next(v for v in alle if not v.endswith("-test"))
+
+
+def zustand(host: str, frist: float = 5) -> dict | None:
+    try:
+        with urllib.request.urlopen(f"http://{host}/api/state", timeout=frist) as a:
+            return json.load(a)
+    except Exception:
+        return None
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    host = args[0] if args else "192.168.1.81"
+    nur_bauen = "--nur-bauen" in sys.argv
+
+    print("Baue …")
+    bau = subprocess.run(
+        ["arduino-cli", "compile", "-b", FQBN, "--output-dir", str(BAU), str(SKETCH)],
+        capture_output=True, text=True)
+    if bau.returncode:
+        print(bau.stdout[-2000:], bau.stderr[-2000:])
+        return 1
+    binaer = (BAU / "signalsaeule.ino.bin").read_bytes()
+    ota = ota_bauen(binaer)
+    datei = BAU / "signalsaeule.ota"
+    datei.write_bytes(ota)
+    soll = fassung_im_sketch()
+    print(f"Fassung {soll}: {len(binaer)} Byte, als .ota {len(ota)} Byte")
+    if nur_bauen:
+        print(datei)
+        return 0
+
+    vorher = zustand(host)
+    if not vorher:
+        print(f"Die Säule antwortet nicht unter {host}")
+        return 1
+    print(f"Säule hat {vorher.get('version')}")
+    if "update" not in vorher:
+        print("Diese Fassung kann kein Funk-Update (erst ab 1.27.0) - einmal per USB aufspielen")
+        return 1
+
+    geholt = threading.Event()
+    server = None
+    if "--vom-rechner" in sys.argv:
+        # eigene Adresse in Richtung der Saeule; braucht einen offenen Port in der Firewall
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((host, 80))
+        eigene = s.getsockname()[0]
+        s.close()
+
+        class Ausgabe(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/signalsaeule.ota":
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(ota)))
+                self.end_headers()
+                self.wfile.write(ota)
+                geholt.set()
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.ThreadingHTTPServer((eigene, 0), Ausgabe)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://{eigene}:{server.server_address[1]}/signalsaeule.ota"
+    else:
+        # ueber SSH nach /config/www (kein sftp auf HA, darum per cat)
+        with open(datei, "rb") as f:
+            ab = subprocess.run(["ssh", "-o", "BatchMode=yes", HA_SSH, f"cat > /config/www/{HA_DATEI}"], stdin=f)
+        if ab.returncode:
+            print("Ablegen in Home Assistant gescheitert")
+            return 1
+        url = f"{HA_URL}/local/{HA_DATEI}"
+        with urllib.request.urlopen(url, timeout=10) as a:
+            if a.read() != ota:
+                print("Home Assistant liefert nicht dieselbe Datei aus")
+                return 1
+        geholt.set()        # wer sie abholt, sehen wir hier nicht
+    print(f"Biete an: {url}")
+
+    try:
+        anfrage = urllib.request.Request(f"http://{host}/api/update?url={url}", method="POST", data=b"")
+        with urllib.request.urlopen(anfrage, timeout=10) as a:
+            print("Säule:", a.read().decode()[:100])
+        start = time.time()
+        gemeldet = False
+        while time.time() - start < 240:
+            time.sleep(3)
+            if geholt.is_set() and not gemeldet:
+                gemeldet = True
+                if server:
+                    print(f"  Datei abgeholt nach {time.time() - start:.0f} s")
+            z = zustand(host, 4)
+            if not z:
+                continue
+            u = z.get("update", {})
+            if u.get("stand") == "fehler":
+                print(f"GESCHEITERT bei Schritt {u.get('schritt')!r}, Zahl {u.get('code')} - alte Fassung läuft weiter")
+                return 1
+            if gemeldet and u.get("stand") == "bereit" and z.get("uptime_s", 999) < 200:
+                ist = z.get("version")
+                if ist == soll:
+                    print(f"FERTIG nach {time.time() - start:.0f} s: Säule meldet {ist}, Startgrund {z.get('start_grund')!r}")
+                    return 0
+                print(f"Neu gestartet, aber Fassung {ist} statt {soll}")
+                return 1
+        print("Zeit abgelaufen - die Säule hat sich nicht mit der neuen Fassung gemeldet")
+        return 1
+    finally:
+        if server:
+            server.shutdown()
+        else:
+            subprocess.run(["ssh", "-o", "BatchMode=yes", HA_SSH, f"rm -f /config/www/{HA_DATEI}"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

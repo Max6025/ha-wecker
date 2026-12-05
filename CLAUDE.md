@@ -620,6 +620,28 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   entfernt. Nach einem Firmware-Wechsel den Saeulen-Eintrag neu laden, sonst
   fehlen die neuen Entitaeten.
 
+- **Die Saeule hat keinen Not-Halt mehr** (Firmware 1.27.0, Max am 5.12.2026):
+  Taster und LED sitzen jetzt an der Schaltbox. Der Eingang D8 ist geloescht,
+  der Ausgang 5 (D2) in `LEUCHTEN` **auskommentiert** - `IDX_WARN` ist darum
+  `KEIN_AUSGANG` (255) und `setzen()` ueberspringt ihn, `IDX_TON` ist Index 4,
+  der Ton bleibt aber **Nummer 6**. Wer die Zeile zurueckholt, stellt
+  `IDX_WARN = 4` und `IDX_TON = 5`. Die Integration legt Not-Halt-Sensor und
+  LED-Schalter nur an, wenn die Firmware sie meldet; die verwaisten
+  Entitaeten sind in Max' HA von Hand aus der Registry geloescht.
+- **Update ueber Funk** (Firmware 1.27.0): `POST /api/update?url=http://...`
+  - der WLAN-Prozessor laedt eine `.ota`-Datei (`OTAUpdate` aus dem Kern),
+  prueft sie und spielt sie auf; Stand in `/api/state` unter `update`
+  (`stand`, `schritt`, `code`). Werkzeug: `firmware/signalsaeule/funkupdate.py`
+  baut, packt (LZSS + Kopf, selbst geschrieben, Format wie Arduinos
+  `bin2ota.py`, Kennung 0x23411002) und wartet, bis die Saeule die neue
+  Fassung meldet - am 5.12.2026 dreimal gelungen, je rund 30 s. Die Datei
+  liegt dabei in Home Assistant unter `/config/www` (per SSH), **nicht** auf
+  dem Rechner: dessen firewalld laesst die Saeule nicht herein (Code -6 =
+  Server nicht erreichbar). Nur `http://`, kein TLS. Waehrend des Updates
+  ist der Wachhund aus und alle Ausgaenge sind aus. Fehlercodes des
+  WLAN-Prozessors: -6 Verbindung, -9/-10/-11 Kopf (Laenge, Pruefsumme,
+  Kennung), -12 Laden.
+
 - **Schaltbox** (`box.py`, Firmware `firmware/schaltbox`, 2.21.0, Max am
   5.12.2026): ESP32-S3 (N16R8) am eingebauten USB, komplett neue Firmware.
   Eingaenge Schliesser nach GND mit Pull-up: GPIO 1 Hauptschalter, GPIO 2

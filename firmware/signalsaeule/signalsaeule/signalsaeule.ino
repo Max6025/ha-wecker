@@ -17,14 +17,13 @@
     D6  K2 : IN4      H4  Hinweis Stufe 4     Ader rot
     D7  K3 : IN       Tongeber (1-Kanal-Relais)  Ader orange
 
-  Eingang
+  Seit 1.27.0 (5.12.2026) hat die Saeule keinen Not-Halt mehr: der Taster
+  und seine LED sitzen jetzt an der Schaltbox (eigener ESP). Der Eingang D8
+  ist geloescht, der Ausgang D2 (Nummer 5) auskommentiert.
 
-    D8  Not-Halt-Taster (Siemens SIRIUS ACT, Kontaktblock "NO"): Schliesser
-        nach GND, interner Pull-up. Offen = HIGH = nicht betaetigt, gedrueckt
-        und eingerastet = LOW. Solange er gedrueckt ist, blinken alle vier
-        Stufen und seine LED gemeinsam - egal was sonst gestellt ist, auch
-        ohne WLAN und ohne Home Assistant. Entriegelt steht wieder das Bild
-        von vorher. Der Zustand steht in /api/state als "nothalt".
+  Update ueber Funk (seit 1.27.0): POST /api/update?url=http://<rechner>/x.ota
+  - der WLAN-Prozessor laedt die Datei, prueft sie und spielt sie auf.
+  Werkzeug dazu: firmware/signalsaeule/funkupdate.sh
 
   Klemmleiste an der Saeule (Stand 16.11.2026, Cat-Kabel)
 
@@ -109,13 +108,14 @@
 #include "Arduino_LED_Matrix.h"
 #include <WiFiS3.h>
 #include "FspTimer.h"
+#include <OTAUpdate.h>
 #include "arduino_secrets.h"
 #include "seite.h"
 
 #ifdef TEST_SPAETE_VERBINDUNG
-static const char* VERSION  = "1.26.0-test";
+static const char* VERSION  = "1.27.0-test";
 #else
-static const char* VERSION  = "1.26.0";
+static const char* VERSION  = "1.27.0";
 #endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -265,6 +265,22 @@ static void ramPruefen() {
 // beim Aufrufer nichts an), und der Grund steht hinterher in "start_grund".
 static bool neustartWunsch = false;
 static uint32_t neustartAb = 0;
+
+// Update ueber Funk. Der WLAN-Prozessor (ESP32-S3) laedt eine .ota-Datei von
+// einer http-Adresse im eigenen Netz, prueft ihre Pruefsumme und spielt sie
+// auf den Hauptprozessor - danach startet die Saeule mit der neuen Fassung.
+// Antwort zuerst, Arbeit danach (wie beim Neustart). Scheitert ein Schritt,
+// laeuft die alte Fassung weiter, und Schritt und Zahl stehen in /api/state
+// unter "update". Der Wachhund ist solange aus: das Laden blockiert, und ein
+// Neustart mitten im Aufspielen waere das Duemmste, was passieren kann.
+static OTAUpdate ota;
+static const char UPDATE_DATEI[] = "/update.bin";
+static char updateUrl[161] = "";
+static bool updateWunsch = false;
+static uint32_t updateAb = 0;
+static const char* updateStand = "bereit";   // bereit, laeuft, fehler
+static const char* updateSchritt = "";
+static int updateCode = 0;
 
 #include <time.h>
 
@@ -426,17 +442,18 @@ static Leuchte LEUCHTEN[] = {
   {2, 4, "Orange",      R_STUFE, "orange" },
   {3, 5, "Rot",         R_STUFE, "rot"    },
   {4, 6, "Hinweis",     R_STUFE, "hinweis"},
-  // Nummer 5 bleibt Nummer 5: bis 1.25.0 die Blitz-Warnleuchte, jetzt die LED
-  // im Not-Halt-Taster. Sie haengt nicht mehr am Alarm (alarmWarnPflegen),
-  // laesst sich schalten und im Takt blinken wie der Ton - und blinkt mit
-  // allen Stufen, solange der Taster gedrueckt ist.
-  {5, 2, "Not-Halt",    R_NOTHALT, "nothalt"},
+  // Nummer 5 (D2) ist seit 1.27.0 auskommentiert: bis 1.25.0 die
+  // Blitz-Warnleuchte, in 1.26.0 die LED im Not-Halt-Taster - der sitzt jetzt
+  // an der Schaltbox. Wer die Zeile zurueckholt, setzt IDX_WARN wieder auf 4
+  // und IDX_TON auf 5. Der Ton bleibt Nummer 6.
+  // {5, 2, "Not-Halt",    R_NOTHALT, "nothalt"},
   {6, 7, "Ton",         R_TON,   "ton"    },
 };
 static const uint8_t ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 static const uint8_t STUFEN = 4;        // Index 0..3 sind die Stufen der Saeule
-static const uint8_t IDX_WARN = 4;      // Index der Warnleuchte
-static const uint8_t IDX_TON = 5;       // Index des Tongebers
+static const uint8_t KEIN_AUSGANG = 255;
+static const uint8_t IDX_WARN = KEIN_AUSGANG;   // Ausgang 5 ist auskommentiert
+static const uint8_t IDX_TON = 4;       // Index des Tongebers
 
 static bool istAn[ANZAHL];              // was gerade wirklich gesetzt ist
 static bool manuell[ANZAHL];            // Wunsch in der Betriebsart "manuell"
@@ -461,51 +478,16 @@ static int8_t leuchteIndex(int nr) {
   return -1;
 }
 
-// --- Not-Halt (D8) ---------------------------------------------------------
-// Schliesser nach GND am internen Pull-up. Gelesen wird im Zeitgeber alle
-// 10 ms und entprellt: erst fuenf gleiche Proben (50 ms) gelten. Ist er
-// gedrueckt, gehoeren die vier Stufen und seine LED allein ihm: sie blinken
-// gemeinsam, und `setzen()` nimmt von niemandem sonst etwas an - nicht vom
-// Status, nicht vom Startablauf, nicht vom Test, nicht von der Diagnose.
-// Der Tongeber bleibt, was er ist: ein Not-Halt soll nicht von selbst piepen.
-static const uint8_t  NOTHALT_PIN = 8;
-static const uint8_t  NOTHALT_GEDRUECKT_PEGEL = LOW;
-static const uint8_t  NOTHALT_PROBEN = 5;
-static const uint16_t NOTHALT_TAKT_MS = 600;      // 300 ms an, 300 ms aus
-static volatile bool    nothaltGedrueckt = false;
-static volatile bool    nothaltSchreibt = false;  // nur nothaltStellen() darf dann setzen
-static volatile uint8_t nothaltZaehler = 0;
-static unsigned long    nothaltSeit = 0;
-// Die LED im Taster von Hand: an/aus (warnAn, wie frueher die Warnleuchte)
-// und ein Takt in ms, 0 = dauerhaft. Mindestens 100 ms.
+// Die LED an Ausgang 5 von Hand: an/aus (warnAn) und ein Takt in ms,
+// 0 = dauerhaft. Ohne den Ausgang (auskommentiert) wirkt das auf nichts.
 static const uint16_t NOTHALT_LED_TAKT_MIN_MS = 100;
 static volatile uint16_t nothaltLedTakt = 0;
 static unsigned long     nothaltLedAb = 0;
 
 static void setzen(uint8_t i, bool an) {
-  if (nothaltGedrueckt && !nothaltSchreibt && LEUCHTEN[i].rolle != R_TON) return;
+  if (i >= ANZAHL) return;             // ein Ausgang, den es nicht gibt
   istAn[i] = an;
   digitalWrite(LEUCHTEN[i].pin, an ? HIGH : LOW);
-}
-
-// Aus dem Zeitgeber: Eingang lesen, entprellen, und solange gedrueckt ist,
-// das Blinkbild stellen. Gibt zurueck, ob der Not-Halt gerade gilt.
-static bool nothaltPflegen() {
-  const bool roh = digitalRead(NOTHALT_PIN) == NOTHALT_GEDRUECKT_PEGEL;
-  if (roh == nothaltGedrueckt) {
-    nothaltZaehler = 0;
-  } else if (++nothaltZaehler >= NOTHALT_PROBEN) {
-    nothaltZaehler = 0;
-    nothaltGedrueckt = roh;
-    if (roh) nothaltSeit = millis();
-  }
-  if (!nothaltGedrueckt) return false;
-  const bool an = ((millis() - nothaltSeit) % NOTHALT_TAKT_MS) < (NOTHALT_TAKT_MS / 2u);
-  nothaltSchreibt = true;
-  for (uint8_t i = 0; i < ANZAHL; i++)
-    if (LEUCHTEN[i].rolle != R_TON) setzen(i, an);
-  nothaltSchreibt = false;
-  return true;
 }
 
 // --------------------------------------------------------------- Zustaende
@@ -856,9 +838,8 @@ static void piepPflegen() {
 }
 
 static void alarmWarnPflegen() {
-  // Seit 1.26.0 haengt an diesem Ausgang die LED des Not-Halt-Tasters -
-  // die hat mit dem Alarm nichts zu tun.
-  if (LEUCHTEN[IDX_WARN].rolle != R_WARN) return;
+  // Nur eine echte Warnleuchte haengt am Alarm; ohne Ausgang 5 gar nichts.
+  if (IDX_WARN >= ANZAHL || LEUCHTEN[IDX_WARN].rolle != R_WARN) return;
   bool soll = autoModus && !testAn && status == ALARM && eingerastet();
   if (soll && !warnVomAlarm) {
     warnVorAlarm = warnAn;
@@ -1007,7 +988,7 @@ static void matrixSpiegeln() {
   matrix.fill(0xFFFFFF);
   for (uint8_t s = 0; s < STUFEN; s++)
     if (istAn[s]) matrix.rect(3, ZEILE[s], 6, 1);
-  if (istAn[IDX_WARN]) {
+  if (IDX_WARN < ANZAHL && istAn[IDX_WARN]) {
     matrix.rect(0, 0, 1, 8);
     matrix.rect(11, 0, 1, 8);
   }
@@ -1084,15 +1065,6 @@ static void taktISR(timer_callback_args_t*) {
   taktZaehler++;
 
   spurSchreiben();                     // auch Startablauf und Diagnose mitschreiben
-  // Der Not-Halt geht vor allem: auch vor dem Startablauf und der Diagnose.
-  // Nur der Ton laeuft daneben weiter wie gestellt.
-  if (nothaltPflegen()) {
-    if (phase == PH_BETRIEB && !diagLaeuft()) {
-      piepPflegen();
-      setzen(IDX_TON, (tonAn && tonImTakt()) || piepAn);
-    }
-    return;
-  }
   if (phase != PH_BETRIEB) return;     // den Startablauf stellt die Schleife
   if (diagLaeuft()) return;            // die Diagnose auch
   piepPflegen();
@@ -1606,6 +1578,48 @@ static void funkMessenUndZurueck() {
   if (WiFi.status() != WL_CONNECTED) wlanVerbinden();
 }
 
+// Ein Schritt des Updates: bei Fehler merken, wo und mit welcher Zahl.
+static bool updateOk(const char* schritt, int code, bool groesse = false) {
+  Serial.print("  ");
+  Serial.print(schritt);
+  Serial.print(": ");
+  Serial.println(code);
+  if (groesse ? code > 0 : code == OTAUpdate::OTA_ERROR_NONE) return true;
+  updateStand = "fehler";
+  updateSchritt = schritt;
+  updateCode = code;
+  return false;
+}
+
+static void updateFahren() {
+  updateWunsch = false;
+  const bool wdWar = wdScharf;
+  wdScharf = false;                    // das Laden blockiert, siehe oben
+  // Alles aus, bevor der Hauptprozessor ueberschrieben wird: ein Ton, der
+  // waehrend des Aufspielens stehen bleibt, piept bis zum Neustart.
+  noInterrupts();
+  testAn = false; tonAn = false; tonTakt = 0; piepSchritte = 0; warnAn = false;
+  autoModus = false;
+  manuellTaktAus();
+  for (uint8_t i = 0; i < ANZAHL; i++) { manuell[i] = false; setzen(i, false); }
+  interrupts();
+
+  if (updateOk("begin", ota.begin(UPDATE_DATEI))
+      && updateOk("laden", ota.download(updateUrl, UPDATE_DATEI), true)
+      && updateOk("pruefen", ota.verify())
+      && updateOk("aufspielen", ota.update(UPDATE_DATEI))) {
+    // Der WLAN-Prozessor startet uns jetzt neu. Kommt nichts, selbst gehen.
+    Serial.println("  aufgespielt, warte auf den Neustart");
+    Serial.flush();
+    delay(15000);
+    NVIC_SystemReset();
+  }
+  Serial.print("Update gescheitert bei ");
+  Serial.println(updateSchritt);
+  wdFrisch();
+  wdScharf = wdWar;
+}
+
 static bool sollAn(uint8_t i) {
   // Der Ton zuerst: im Testmodus laeuft alles, nur er nicht
   if (i == IDX_TON) return tonAn;
@@ -1644,8 +1658,6 @@ static String stateJson() {
   s += ",\"warn\":" + String(warnAn ? "true" : "false");
   s += ",\"warn_vom_alarm\":" + String(warnVomAlarm ? "true" : "false");
   s += ",\"ton\":" + String(tonAn ? "true" : "false");
-  s += ",\"nothalt\":" + String(nothaltGedrueckt ? "true" : "false");
-  s += ",\"nothalt_pegel\":" + String(digitalRead(NOTHALT_PIN));
   s += ",\"test\":" + String(testAn ? "true" : "false");
 
   s += ",\"status_liste\":[";
@@ -1680,6 +1692,8 @@ static String stateJson() {
   s += ",\"dhcp_fehl\":" + String(dhcpFehl);
   s += ",\"adresse_fest\":" + String(adresseFest ? "true" : "false");
   s += ",\"start_grund\":" + jsonText(startGrund);
+  s += ",\"update\":{\"stand\":\"" + String(updateStand) + "\",\"schritt\":\"" + String(updateSchritt)
+       + "\",\"code\":" + String(updateCode) + "}";
   if (funkNetze >= 0) {
     s += ",\"funk\":{\"netze\":" + String(funkNetze);
     s += ",\"eigen_best\":" + String(funkEigenBest);
@@ -1734,8 +1748,6 @@ static String liveJson() {
   s += ",\"warn\":" + String(warnAn ? "true" : "false");
   s += ",\"warn_vom_alarm\":" + String(warnVomAlarm ? "true" : "false");
   s += ",\"ton\":" + String(tonAn ? "true" : "false");
-  s += ",\"nothalt\":" + String(nothaltGedrueckt ? "true" : "false");
-  s += ",\"nothalt_pegel\":" + String(digitalRead(NOTHALT_PIN));
   s += ",\"test\":" + String(testAn ? "true" : "false");
   s += ",\"phase\":\"" + String(phase == PH_BETRIEB ? "betrieb" : "start") + "\"";
   s += ",\"diag\":" + String(diagLaeuft() ? "true" : "false");
@@ -1795,7 +1807,6 @@ static uint32_t signatur() {
   s = (s << 1) | (warnAn ? 1u : 0u);
   s = (s << 1) | (warnVomAlarm ? 1u : 0u);
   s = (s << 1) | (testAn ? 1u : 0u);
-  s = (s << 1) | (nothaltGedrueckt ? 1u : 0u);
   s = (s << 1) | (diagLaeuft() ? 1u : 0u);
   s = (s << 1) | (diagFertig ? 1u : 0u);
   s = (s << 1) | (phase == PH_BETRIEB ? 1u : 0u);
@@ -2140,6 +2151,23 @@ static void httpBedienen() {
       s += "]}";
       sendeJson(c, 200, s);
     }
+  } else if (pfad == "/api/update") {
+    const String url = argWert(ziel, "url");
+    if (!url.startsWith("http://") || url.length() >= sizeof(updateUrl)) {
+      sendeJson(c, 400, "{\"ok\":false,\"fehler\":\"url\"}");
+    } else if (updateWunsch) {
+      sendeJson(c, 409, "{\"ok\":false,\"fehler\":\"laeuft\"}");
+    } else {
+      url.toCharArray(updateUrl, sizeof(updateUrl));
+      updateWunsch = true;
+      updateAb = millis();
+      updateStand = "laeuft";
+      updateSchritt = "";
+      updateCode = 0;
+      Serial.print("Update ueber Funk: ");
+      Serial.println(updateUrl);
+      sendeJson(c, 200, "{\"ok\":true,\"update\":true}");
+    }
   } else if (pfad == "/api/neustart") {
     neustartWunsch = true;
     neustartAb = millis();
@@ -2186,8 +2214,6 @@ void setup() {
     istAn[i] = false;
     manuell[i] = false;
   }
-
-  pinMode(NOTHALT_PIN, INPUT_PULLUP);
 
   Serial.begin(115200);
   startGrundLesen();
@@ -2452,6 +2478,8 @@ void loop() {
     funkWunsch = false;
     funkMessenUndZurueck();
   }
+
+  if (updateWunsch && millis() - updateAb > 500) updateFahren();
 
   // Eine halbe Sekunde Vorlauf, damit die Antwort das Haus verlaesst
   if (neustartWunsch && millis() - neustartAb > 500) {
