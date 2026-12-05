@@ -124,3 +124,6 @@ MORGEN_LICHT_NACH_TASTER_S = 60         # Taster gedrueckt: so lange bleibt das 
 MORGEN_NACH_AUSFAHRT_S = 10             # Auto ausgefahren: so lange noch, dann Licht und Saeule aus
 MORGEN_MAX_S = 4 * 3600                 # spaetestens dann ist die Morgenphase vorbei
 MORGEN_SAEULE_TAKT_S = 20               # so oft sieht die Morgenphase nach, ob die Ampel steht
+
+# Die Farbe der vierten Stufe, wie die Saeule sie in /api/state nennt
+FARBE_HINWEIS = "hinweis"

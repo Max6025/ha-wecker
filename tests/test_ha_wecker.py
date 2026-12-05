@@ -3252,3 +3252,35 @@ async def test_box_ist_keine_garage(hass: HomeAssistant, aioclient_mock) -> None
         ergebnis["flow_id"], {"name": "Garage", "host": "192.168.1.61"}
     )
     assert ergebnis["type"] == "form" and ergebnis["errors"] == {"host": "keine_garage"}
+
+
+async def test_saeule_hinweis_halten(hass: HomeAssistant, aioclient_mock) -> None:
+    """"Hinweis halten" legt die Hinweisleuchte ueber das Bild, ohne es zu ersetzen.
+
+    Max, 5.12.2026: die Garage meldet sich an der Saeule, und die Saeule soll
+    dabei weiterarbeiten. Also: die Betriebsart bleibt, jedes Bild bekommt die
+    Leuchte als Dauerlicht dazu, und beim Ausschalten steht das Bild von vorher.
+    """
+    await _setup_saeule(hass, aioclient_mock, saeule_state(modus="manuell"))
+    _saeule_posts(aioclient_mock)
+    saeule = next(o for o in hass.data[DOMAIN].values() if hasattr(o, "hinweis_halten"))
+    assert hass.states.get("switch.signalsaeule_hinweis_halten").state == "off"
+
+    await saeule.async_stufen_stellen({"gruen": (0, 0), "hinweis": (200, 0)})
+    assert _takte(aioclient_mock)[-1] == {"gruen": "1", "hinweis": "200"}
+
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.signalsaeule_hinweis_halten"}, blocking=True
+    )
+    assert hass.states.get("switch.signalsaeule_hinweis_halten").state == "on"
+    assert _takte(aioclient_mock)[-1] == {"gruen": "1", "hinweis": "1"}
+
+    # ein neues Bild der Betriebsart: die Leuchte bleibt dabei
+    await saeule.async_stufen_stellen({"rot"})
+    assert _takte(aioclient_mock)[-1] == {"rot": "1", "hinweis": "1"}
+
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.signalsaeule_hinweis_halten"}, blocking=True
+    )
+    assert _takte(aioclient_mock)[-1] == {"rot": "1"}
+    assert not [p for p in _postpfade(aioclient_mock) if p.startswith("/api/modus")]

@@ -11,7 +11,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .const import DOMAIN, ROLLE_NOTHALT, ROLLE_STUFE, ROLLE_TON, ROLLE_WARN, SIGNAL_ABLAUF
+from .const import DOMAIN, FARBE_HINWEIS, ROLLE_NOTHALT, ROLLE_STUFE, ROLLE_TON, ROLLE_WARN, SIGNAL_ABLAUF
 from .entity import SaeuleEntity, WeckerEntity
 from .saeule import SaeuleCoordinator
 
@@ -56,6 +56,8 @@ async def async_setup_entry(
                 if eintrag.domain == "switch" and "_warnleuchte_" in eintrag.unique_id:
                     registry.async_remove(eintrag.entity_id)
         saeule.append(SaeuleTestSwitch(obj))
+        if any(r.get("farbe") == FARBE_HINWEIS for r in obj.leuchten(ROLLE_STUFE)):
+            saeule.append(HinweisHaltenSwitch(obj))
         async_add_entities(saeule)
         return
 
@@ -284,6 +286,48 @@ class SaeuleTestSwitch(SaeuleEntity, SwitchEntity):
             await self.coordinator.async_test(an)
         except Exception as err:  # noqa: BLE001
             raise HomeAssistantError(str(err)) from err
+
+
+class HinweisHaltenSwitch(SaeuleEntity, SwitchEntity, RestoreEntity):
+    """Die Hinweisleuchte dauerhaft dazuschalten - die Betriebsart laeuft weiter.
+
+    Anders als der Schalter "Hinweis" (der stellt von Hand und beendet die
+    Betriebsart) ist das eine Zugabe ueber jedem Bild: fuer Automationen, die
+    etwas melden wollen, ohne der Saeule ihre Arbeit zu nehmen.
+    """
+
+    _attr_name = "Hinweis halten"
+
+    def __init__(self, coordinator: SaeuleCoordinator) -> None:
+        super().__init__(coordinator, "hinweis_halten")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        letzter = await self.async_get_last_state()
+        # nur merken, nichts schicken: das naechste Bild bringt die Leuchte mit
+        self.coordinator.hinweis_halten = letzter is not None and letzter.state == "on"
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.hinweis_halten
+
+    @property
+    def icon(self) -> str:
+        return "mdi:lightbulb-alert" if self.is_on else "mdi:lightbulb-alert-outline"
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._setzen(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._setzen(False)
+
+    async def _setzen(self, an: bool) -> None:
+        try:
+            await self.coordinator.async_hinweis_halten(an)
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+        finally:
+            self.async_write_ha_state()
 
 
 class WeckablaufSwitch(WeckerEntity, SwitchEntity, RestoreEntity):

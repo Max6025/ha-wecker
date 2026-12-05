@@ -30,6 +30,7 @@ from .const import (
     BLINK_TAKT_STANDARD_MS,
     CONF_HOST,
     DOMAIN,
+    FARBE_HINWEIS,
     MODUS_AUTO,
     MODUS_MANUELL,
     ROLLE_NOTHALT,
@@ -93,6 +94,11 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Blinktakt je Ausgang (Nummer -> Periode in ms). Eine Einstellung
         # aus Home Assistant, die Zahl-Entitaeten halten sie ueber Neustarts.
         self.blink_takt: dict[int, int] = {}
+        # Schalter "Hinweis halten": die Hinweisleuchte brennt dauerhaft, als
+        # Zugabe ueber jedem Bild, das von hier aus gestellt wird - die
+        # Betriebsart laeuft darunter weiter (siehe async_hinweis_halten).
+        self.hinweis_halten = False
+        self._bild_gewollt: dict[str, tuple[int, int]] | None = None
 
     # --- Betriebsarten aus Home Assistant -----------------------------
 
@@ -235,10 +241,12 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # --- Befehle ------------------------------------------------------
 
     async def async_modus(self, auto: bool) -> None:
+        self._bild_gewollt = None
         await self._post("/api/modus", {"modus": MODUS_AUTO if auto else MODUS_MANUELL})
 
     async def async_status(self, kennung: str) -> None:
         """Status setzen. Die Saeule stellt dabei selbst auf Auto um."""
+        self._bild_gewollt = None
         await self._post("/api/status", {"status": kennung})
 
     async def async_test(self, an: bool) -> None:
@@ -249,6 +257,7 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._post("/api/diagnose", {})
 
     async def async_alles_aus(self) -> None:
+        self._bild_gewollt = None
         await self._post("/api/alarm/stop", {})
 
     async def async_piep(self, muster: str | None = None) -> None:
@@ -282,14 +291,51 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ein Zufallstakt. Zwei Lampen mit halbem Versatz blinken im Wechsel,
         drei mit je einem Drittel laufen als Welle (Firmware 1.15.0).
         """
-        if isinstance(farben, dict):
-            werte = {
-                farbe: (f"{p}:{v}" if p and v else str(p) if p else "1")
-                for farbe, (p, v) in sorted(farben.items())
-            }
-        else:
-            werte = {farbe: "1" for farbe in sorted(farben)}
+        bild = dict(farben) if isinstance(farben, dict) else {f: (0, 0) for f in farben}
+        # Gemerkt wird das Bild ohne die Zugabe - sonst bliebe die
+        # Hinweisleuchte nach "Hinweis halten aus" fuer immer stehen.
+        self._bild_gewollt = dict(bild)
+        if self.hinweis_halten:
+            bild[FARBE_HINWEIS] = (0, 0)
+        werte = {
+            farbe: (f"{p}:{v}" if p and v else str(p) if p else "1")
+            for farbe, (p, v) in sorted(bild.items())
+        }
         await self._post("/api/stufen", werte)
+
+    def _bild_am_geraet(self) -> dict[str, tuple[int, int]]:
+        """Das Stufenbild, wie es die Saeule gerade meldet."""
+        bild: dict[str, tuple[int, int]] = {}
+        for stufe in self.leuchten(ROLLE_STUFE):
+            farbe = str(stufe.get("farbe") or "")
+            if farbe and stufe.get("an"):
+                bild[farbe] = (int(stufe.get("takt_ms") or 0), int(stufe.get("versatz_ms") or 0))
+        return bild
+
+    async def async_hinweis_halten(self, an: bool) -> None:
+        """Die Hinweisleuchte dauerhaft dazuschalten, ohne das Bild zu stoeren.
+
+        Fuer Meldungen von aussen (Max, 5.12.2026: Garage steht offen), waehrend
+        die Saeule weiter ihren Dienst tut: die Betriebsart endet **nicht**, und
+        jedes Bild, das danach gestellt wird, bekommt die Hinweisleuchte als
+        Dauerlicht dazu - auch wenn das Bild sie blinken oder aus haben will.
+        Beim Ausschalten steht wieder das Bild, das zuletzt gewollt war.
+
+        Grenze: steht die Saeule auf Auto, zeichnet sie ihren Status selbst.
+        Ein Stufenbefehl wuerde sie auf Manuell stellen - darum wird dort nur
+        gemerkt und nichts geschickt; die Zugabe kommt mit dem naechsten Bild
+        aus Home Assistant.
+        """
+        self.hinweis_halten = an
+        if self.auto or not self.last_update_success:
+            return
+        bild = self._bild_gewollt
+        if bild is None:
+            # nach einem Neustart oder Schalten von Hand: vom Geraet lesen
+            bild = self._bild_am_geraet()
+            if not an:
+                bild.pop(FARBE_HINWEIS, None)
+        await self.async_stufen_stellen(bild)
 
     # --- Ereignisstrom -----------------------------------------------
 
@@ -365,6 +411,7 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(data)
 
     async def async_schalten(self, nr: int, an: bool) -> None:
+        self._bild_gewollt = None       # von Hand gestellt: das Geraet weiss es besser
         await self._post(f"/api/relais/{nr}", {"an": 1 if an else 0})
 
     async def async_rolle_schalten(self, rolle: str, an: bool) -> None:
@@ -441,6 +488,8 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if an:
                     bild[farbe] = (self.takt_fuer(nr), 0)
                 continue
+            if farbe == FARBE_HINWEIS and self.hinweis_halten:
+                continue                # nur die Zugabe, gehoert nicht ins Bild
             if stufe.get("an"):
                 bild[farbe] = (int(stufe.get("takt_ms") or 0), int(stufe.get("versatz_ms") or 0))
         await self.async_stufen_stellen(bild)
