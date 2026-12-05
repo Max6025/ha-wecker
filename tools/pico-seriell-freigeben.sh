@@ -9,6 +9,7 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", MODE="0666"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", MODE="0666"
 REGEL
 udevadm control --reload-rules
-udevadm trigger --attr-match=idVendor=2e8a
+udevadm trigger --subsystem-match=tty --action=change
+udevadm trigger --subsystem-match=usb --attr-match=idVendor=2e8a --action=change
 sleep 1
 ls -l /dev/ttyACM* 2>/dev/null || echo "kein Pico am USB"

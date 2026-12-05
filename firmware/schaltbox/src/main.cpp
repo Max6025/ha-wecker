@@ -104,6 +104,9 @@ class Preferences {
 #include <esp_system.h>
 #endif
 
+#if __has_include("zugang.h")
+#include "zugang.h"       // aus secrets.ini, siehe zugang.py
+#endif
 #ifndef WIFI_SSID
 #define WIFI_SSID ""
 #endif
@@ -294,7 +297,11 @@ static void wifiVerbinden() {
     return;
   }
   Serial.printf("WLAN %s ...\n", wifiSsid.c_str());
-  WiFi.beginNoBlock(wifiSsid.c_str(), wifiPass.c_str());
+  // Blockierend, hoechstens 15 s: der Aufbau ohne Warten (beginNoBlock) kam
+  // am Geraet nie zustande (5.12.2026, 40 min ohne Verbindung trotz -58 dBm).
+  WiFi.setTimeout(15000);
+  const int st = WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  Serial.printf("WLAN-Stand nach dem Versuch: %d\n", st);
   wifiVersuchSeit = millis();
 }
 #else
@@ -707,10 +714,11 @@ static void wifiPflegen() {
     wifiVersuchSeit = millis();
   }
 #if PICO
-  // der Pico verbindet sich nicht von selbst neu: alle 20 s wieder anstossen
-  if (!verbunden && !wifiSsid.isEmpty() && millis() - wifiVersuchSeit > 20000) {
+  // der Pico verbindet sich nicht von selbst neu: alle 30 s wieder versuchen (blockiert bis 15 s)
+  if (!verbunden && !wifiSsid.isEmpty() && millis() - wifiVersuchSeit > 30000) {
     WiFi.disconnect();
-    WiFi.beginNoBlock(wifiSsid.c_str(), wifiPass.c_str());
+    const int st = WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+    Serial.printf("WLAN neu versucht, Stand %d\n", st);
     wifiVersuchSeit = millis();
   }
   MDNS.update();

@@ -691,3 +691,24 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   Auto (eigener Status), wird nur gemerkt und nichts geschickt - ein
   Stufenbefehl wuerde sie auf Manuell stellen. Der Schalter "Hinweis" daneben
   stellt weiter von Hand und beendet die Betriebsart.
+- **Schaltbox: laeuft seit 5.12.2026 auf einem Raspberry Pi Pico W** (Firmware
+  1.4.0, env `schaltbox-pico`, 192.168.1.200; Pins GP2/3/4 Eingaenge, GP6/7
+  LEDs). Der S3 und ein ESP32-DevKit bauen weiter (`schaltbox`, `schaltbox32`).
+  Was am Pico anders ist, steht im Kopf von `main.cpp`: kein
+  Einrichtungs-WLAN, Einstellungen im LittleFS, Anmeldung bei Home Assistant
+  als Schrittfolge aus `loop()` statt eigener Aufgabe, `WiFi.begin()`
+  blockierend (`beginNoBlock` kam nie zustande). `lib_ldf_mode = chain+` ist
+  noetig, sonst zieht die Bibliothekssuche ueber den ESP-Zweig fremde
+  Bibliotheken herein. Aufspielen: `pio run -e schaltbox-pico -t upload`; der
+  serielle Zugriff braucht einmal `tools/pico-seriell-freigeben.sh`.
+- **Zugangsdaten nie als -D-Schalter.** Das WLAN-Kennwort hat Sonderzeichen
+  und kam ueber `build_flags` verstuemmelt in die Firmware - ESP32 (Grund 15)
+  und Pico kamen deshalb nicht ins WLAN, und es sah erst nach Hardware aus.
+  `firmware/schaltbox/zugang.py` schreibt vor jedem Bau `include/zugang.h`.
+  Pruefen: steht das Kennwort woertlich in `firmware.elf`? Ein Geraet, das
+  schon einmal mit falschem Zugang lief, hat ihn gespeichert - seriell
+  `wifi <ssid> <kennwort>` setzt ihn neu.
+- **Neue Hardware = neues Geraet in Home Assistant** (die MAC ist die
+  Kennung). Den alten Eintrag loeschen und die Entitaeten des neuen auf die
+  alten Namen (`og_zimmer_max_schaltbox_*`) umbenennen, sonst zeigen
+  Dashboard und Automationen ins Leere.

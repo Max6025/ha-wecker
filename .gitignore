@@ -14,3 +14,4 @@ __pycache__/
 .venv/
 firmware/*/*/arduino_secrets.h
 firmware/signalsaeule/build/
+firmware/schaltbox/include/zugang.h
