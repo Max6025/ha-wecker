@@ -3102,3 +3102,153 @@ async def test_warnleuchte_wird_aufgeraeumt(hass: HomeAssistant, aioclient_mock)
     registry = er.async_get(hass)
     assert registry.async_get("switch.signalsaeule_warnleuchte") is None
     assert hass.states.get("switch.signalsaeule_not_halt_led") is not None
+
+
+# ---------------------------------------------------------------------------
+# Schaltbox: ESP32-S3 mit Hauptschalter, Starttaster und Not-Aus (2.21.0)
+# ---------------------------------------------------------------------------
+
+BOX_URL = "http://192.168.1.61"
+
+
+def box_state(hauptschalter=False, start=False, nothalt=False, leds=None):
+    """Zustand, wie ihn die Firmware der Schaltbox meldet. leds: {key: takt_ms} (0 = Dauerlicht)."""
+    leds = leds or {}
+    werte = {"hauptschalter": hauptschalter, "start": start, "nothalt": nothalt}
+    namen = {"hauptschalter": ("Hauptschalter", 1), "start": ("Starttaster", 2), "nothalt": ("Not-Aus", 42)}
+    return {
+        "name": "Schaltbox", "typ": "box", "version": "1.0.0", "mac": "1C:DB:D4:5B:D2:D4",
+        "ip": "192.168.1.61", "rssi": -48, "uptime_s": 120, "events_port": 8081,
+        "start_grund": "Einschalten", "starts": 3, "wlan_verbindungen": 1, "wlan_grund": 0,
+        "ha_anmeldung": {"ok": True, "text": "192.168.1.61 - Adresse steht"},
+        **werte,
+        "eingaenge": [
+            {"key": k, "name": namen[k][0], "gpio": namen[k][1], "an": v, "pegel": 0 if v else 1,
+             "seit_s": 5, "zaehler": 1 if v else 0}
+            for k, v in werte.items()
+        ],
+        "leds": [
+            {"key": k, "name": n, "gpio": g, "an": k in leds, "live": k in leds,
+             "takt_ms": leds.get(k, 0)}
+            for k, n, g in (("start", "LED Starttaster", 41), ("nothalt", "LED Not-Aus", 40))
+        ],
+    }
+
+
+async def _setup_box(hass: HomeAssistant, aioclient_mock, state=None) -> MockConfigEntry:
+    aioclient_mock.get(f"{BOX_URL}/api/state", json=state or box_state())
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Schaltbox", unique_id="1c:db:d4:5b:d2:d4",
+        data={"typ": "box", "name": "Schaltbox", "host": "192.168.1.61"},
+    )
+    entry.add_to_hass(hass)
+    with patch_box_events():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return entry
+
+
+def patch_box_events():
+    from unittest.mock import patch
+
+    return patch("custom_components.ha_wecker.box.BoxCoordinator.async_start_events")
+
+
+async def test_box_entitaeten(hass: HomeAssistant, aioclient_mock) -> None:
+    """Drei Eingaenge, zwei LEDs mit Blinken und Takt - alles im Ruhezustand aus."""
+    await _setup_box(hass, aioclient_mock)
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "off"
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "off"
+    nothalt = hass.states.get("binary_sensor.schaltbox_not_aus")
+    assert nothalt.state == "off" and nothalt.attributes["device_class"] == "safety"
+    assert nothalt.attributes["gpio"] == 42 and nothalt.attributes["pegel"] == 1
+    for led in ("start_led", "not_aus_led"):
+        assert hass.states.get(f"switch.schaltbox_{led}").state == "off"
+        assert hass.states.get(f"switch.schaltbox_{led}_blinkt").state == "off"
+        assert hass.states.get(f"number.schaltbox_{led}_blinktakt").state == "1000.0"
+    assert hass.states.get("sensor.schaltbox_wlan_signal").state == "-48"
+    assert hass.states.get("button.schaltbox_neustart") is not None
+
+
+async def test_box_eingaenge_kommen_an(hass: HomeAssistant, aioclient_mock) -> None:
+    """Jede Aenderung an der Box steht sofort in Home Assistant."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.async_set_updated_data(box_state(hauptschalter=True, nothalt=True))
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+    assert hass.states.get("binary_sensor.schaltbox_not_aus").state == "on"
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "off"
+
+
+async def test_box_led_schalten_und_blinken(hass: HomeAssistant, aioclient_mock) -> None:
+    """LED an, im eigenen Takt, Takt im Lauf aendern, aus."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    for key in ("start", "nothalt"):
+        aioclient_mock.post(f"{BOX_URL}/api/led/{key}", json=box_state())
+
+    await _schalte(hass, "switch.schaltbox_start_led")
+    assert _postpfade(aioclient_mock)[-1] == "/api/led/start?an=1"
+
+    await hass.services.async_call(
+        "number", "set_value",
+        {"entity_id": "number.schaltbox_not_aus_led_blinktakt", "value": 400}, blocking=True,
+    )
+    await _schalte(hass, "switch.schaltbox_not_aus_led_blinkt")
+    assert _postpfade(aioclient_mock)[-1] == "/api/led/nothalt?an=1&blinken=400"
+
+    coordinator.async_set_updated_data(box_state(leds={"nothalt": 400}))
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.schaltbox_not_aus_led_blinkt").state == "on"
+    await hass.services.async_call(
+        "number", "set_value",
+        {"entity_id": "number.schaltbox_not_aus_led_blinktakt", "value": 900}, blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert _postpfade(aioclient_mock)[-1] == "/api/led/nothalt?an=1&blinken=900"
+
+    await _schalte(hass, "switch.schaltbox_not_aus_led_blinkt", an=False)
+    assert _postpfade(aioclient_mock)[-1] == "/api/led/nothalt?an=0"
+
+
+async def test_box_config_flow_wie_die_box(hass: HomeAssistant, aioclient_mock) -> None:
+    """Die Box meldet sich selbst an: Menue -> box -> name und host; ein zweites Mal zieht die Adresse nach."""
+    aioclient_mock.get(f"{BOX_URL}/api/state", json=box_state())
+    with patch_box_events():
+        ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"next_step_id": "box"}
+        )
+        assert ergebnis["step_id"] == "box"
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"name": "Schaltbox", "host": "192.168.1.61"}
+        )
+        assert ergebnis["type"] == "create_entry" and ergebnis["data"]["typ"] == "box"
+        await hass.async_block_till_done()
+
+        aioclient_mock.get("http://192.168.1.99/api/state", json=box_state())
+        ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"next_step_id": "box"}
+        )
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"name": "Schaltbox", "host": "192.168.1.99"}
+        )
+        await hass.async_block_till_done()
+    assert ergebnis["type"] == "abort" and ergebnis["reason"] == "already_configured"
+    eintrag = hass.config_entries.async_entries(DOMAIN)[0]
+    assert eintrag.data["host"] == "192.168.1.99"
+
+
+async def test_box_ist_keine_garage(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der Garagen-Schritt nimmt keine Box an und umgekehrt."""
+    aioclient_mock.get(f"{BOX_URL}/api/state", json=box_state())
+    ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    ergebnis = await hass.config_entries.flow.async_configure(
+        ergebnis["flow_id"], {"next_step_id": "garage"}
+    )
+    ergebnis = await hass.config_entries.flow.async_configure(
+        ergebnis["flow_id"], {"name": "Garage", "host": "192.168.1.61"}
+    )
+    assert ergebnis["type"] == "form" and ergebnis["errors"] == {"host": "keine_garage"}

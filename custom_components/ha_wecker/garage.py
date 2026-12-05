@@ -59,6 +59,11 @@ async def garage_abfragen(hass: HomeAssistant, host: str) -> dict[str, Any]:
 class GarageCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Fragt den Garagen-ESP ab und schickt ihm die wenigen Befehle."""
 
+    # Was das Geraet unter "typ" meldet. Die Schaltbox (box.py) erbt diesen
+    # Coordinator und stellt nur das hier um.
+    TYP = "garage"
+    BEZEICHNUNG = "Garagen-ESP"
+
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(
             hass,
@@ -159,7 +164,7 @@ class GarageCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             data = json.loads(line[5:].strip())
                         except ValueError:
                             continue
-                        if isinstance(data, dict) and data.get("typ") == "garage":
+                        if isinstance(data, dict) and data.get("typ") == self.TYP:
                             self.async_set_updated_data(data)
             except asyncio.CancelledError:
                 raise
@@ -184,7 +189,7 @@ class GarageCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise UpdateFailed(f"Garagen-ESP {self.host} nicht erreichbar: {err}") from err
-        if isinstance(data, dict) and data.get("typ") == "garage":
+        if isinstance(data, dict) and data.get("typ") == self.TYP:
             self.async_set_updated_data(data)
 
     async def async_lampe_testen(self) -> None:

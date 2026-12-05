@@ -7,6 +7,8 @@ CONF_TYP = "typ"
 TYP_WECKER = "wecker"
 TYP_SAEULE = "saeule"
 TYP_GARAGE = "garage"      # Garagen-ESP "VAN206 LS" an der Lichtschranke, siehe garage.py
+TYP_BOX = "box"            # Schaltbox (ESP32-S3): Hauptschalter, Starttaster, Not-Aus, siehe box.py
+BOX_ABFRAGE_S = 15
 
 # Signalsaeule (Arduino UNO R4 WiFi). Sie schiebt jede Aenderung ueber den
 # Ereignisstrom, die Abfrage ist nur die Rueckfallebene.

@@ -32,6 +32,11 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     obj = hass.data[DOMAIN][entry.entry_id]
+    from .box import BoxCoordinator, entitaeten as box_entitaeten
+
+    if isinstance(obj, BoxCoordinator):
+        async_add_entities(box_entitaeten(obj, "number"))
+        return
     if not isinstance(obj, SaeuleCoordinator):
         return
     async_add_entities(

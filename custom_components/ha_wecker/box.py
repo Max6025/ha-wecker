@@ -1,0 +1,387 @@
+"""Schaltbox: ESP32-S3 in einer Box mit Hauptschalter, Starttaster und Not-Aus.
+
+Drei Eingaenge (alle Schliesser nach GND) und zwei Leuchten (die LEDs im
+Starttaster und im Not-Aus). Die Box meldet unter /api/state, was an ihr
+steht, schiebt jede Aenderung sofort ueber einen Ereignisstrom und nimmt
+Befehle fuer die beiden LEDs. Aufbau wie beim Garagen-ESP (garage.py), von dem
+der Coordinator erbt; die Firmware liegt in firmware/schaltbox.
+
+Die Box entscheidet nichts ueber andere Geraete. Eine Sache tut sie selbst,
+auch ohne Netz: solange der Not-Aus gedrueckt ist, blinkt seine LED.
+
+Wie Saeule und Garage meldet sie sich selbst in Home Assistant an (Schritt
+"box" im Konfigurationsablauf) und zieht ihre Adresse nach.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import Any
+
+import aiohttp
+
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
+from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
+from homeassistant.components.number import NumberMode, RestoreNumber
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import SIGNAL_STRENGTH_DECIBELS_MILLIWATT, EntityCategory, UnitOfTime
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
+
+from .const import (
+    BLINK_TAKT_MAX_MS,
+    BLINK_TAKT_STANDARD_MS,
+    BOX_ABFRAGE_S,
+    DOMAIN,
+)
+from .garage import ZEIT, GarageCoordinator
+from .saeule import host_zu_url
+
+_LOGGER = logging.getLogger(__name__)
+
+BOX_TAKT_MIN_MS = 100
+
+
+async def box_abfragen(hass: HomeAssistant, host: str) -> dict[str, Any]:
+    """Einmaliger Abruf von /api/state, fuer Config-Flow und Coordinator."""
+    url = f"{host_zu_url(host)}/api/state"
+    session = async_get_clientsession(hass)
+    async with session.get(url, timeout=ZEIT) as resp:
+        if resp.status != 200:
+            raise UpdateFailed(f"{url} lieferte {resp.status}")
+        data = await resp.json(content_type=None)
+    if not isinstance(data, dict) or data.get("typ") != "box":
+        raise UpdateFailed(f"{url}: keine Schaltbox")
+    return data
+
+
+class BoxCoordinator(GarageCoordinator):
+    """Fragt die Schaltbox ab und schaltet ihre LEDs."""
+
+    TYP = "box"
+    BEZEICHNUNG = "Schaltbox"
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        DataUpdateCoordinator.__init__(
+            self,
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN} Schaltbox",
+            update_interval=timedelta(seconds=BOX_ABFRAGE_S),
+        )
+        self.entry = entry
+        self._events_task = None
+        self.events_verbunden = False
+        # Blinktakt je LED (Schluessel -> Periode in ms), eine Einstellung aus HA
+        self.blink_takt: dict[str, int] = {}
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        try:
+            return await box_abfragen(self.hass, self.host)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise UpdateFailed(f"Schaltbox {self.host} nicht erreichbar: {err}") from err
+
+    # --- Lesen --------------------------------------------------------
+
+    def eingaenge(self) -> list[dict[str, Any]]:
+        return [e for e in (self.data or {}).get("eingaenge") or [] if isinstance(e, dict) and e.get("key")]
+
+    def eingang(self, key: str) -> dict[str, Any] | None:
+        for e in self.eingaenge():
+            if e.get("key") == key:
+                return e
+        return None
+
+    def leds(self) -> list[dict[str, Any]]:
+        return [l for l in (self.data or {}).get("leds") or [] if isinstance(l, dict) and l.get("key")]
+
+    def led(self, key: str) -> dict[str, Any] | None:
+        for l in self.leds():
+            if l.get("key") == key:
+                return l
+        return None
+
+    def takt_fuer(self, key: str) -> int:
+        takt = int(self.blink_takt.get(key) or BLINK_TAKT_STANDARD_MS)
+        return max(BOX_TAKT_MIN_MS, min(BLINK_TAKT_MAX_MS, takt))
+
+    def blinkt(self, key: str) -> bool:
+        l = self.led(key) or {}
+        return bool(l.get("an")) and int(l.get("takt_ms") or 0) > 1
+
+    # --- Befehle ------------------------------------------------------
+
+    async def async_led(self, key: str, an: bool, blinken: bool = False) -> None:
+        """Eine LED an, aus oder im Takt. Getaktet wird in der Box."""
+        params: dict[str, Any] = {"an": 1 if an else 0}
+        if an and blinken:
+            params["blinken"] = self.takt_fuer(key)
+        await self._post(f"/api/led/{key}", params)
+
+
+# ---------------------------------------------------------------------------
+# Entitaeten
+# ---------------------------------------------------------------------------
+
+
+class BoxEntity(CoordinatorEntity[BoxCoordinator]):
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: BoxCoordinator, key: str) -> None:
+        super().__init__(coordinator)
+        self._key = key
+        self._attr_unique_id = f"{coordinator.mac}_{key}"
+        daten = coordinator.data or {}
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, coordinator.mac)},
+            name=coordinator.entry.title or "Schaltbox",
+            manufacturer="Maximilian Starnberg",
+            model="Schaltbox (ESP32-S3): Hauptschalter, Starttaster, Not-Aus",
+            sw_version=str(daten.get("version", "")),
+            configuration_url=coordinator.url or None,
+        )
+
+
+# Wie ein Eingang in Home Assistant aussieht: (Name, Klasse, Symbol an, Symbol aus)
+EINGANG_BILD: dict[str, tuple[str, BinarySensorDeviceClass | None, str, str]] = {
+    "hauptschalter": ("Hauptschalter", BinarySensorDeviceClass.POWER, "mdi:power-plug", "mdi:power-plug-off"),
+    "start": ("Starttaster", None, "mdi:play-circle", "mdi:play-circle-outline"),
+    "nothalt": ("Not-Aus", BinarySensorDeviceClass.SAFETY, "mdi:alert-octagon", "mdi:octagon-outline"),
+}
+LED_NAME: dict[str, str] = {"start": "Start-LED", "nothalt": "Not-Aus-LED"}
+
+
+class BoxEingang(BoxEntity, BinarySensorEntity):
+    """Ein Eingang der Box: an = Kontakt geschlossen."""
+
+    def __init__(self, coordinator: BoxCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"eingang_{key}")
+        self.key = key
+        e = coordinator.eingang(key) or {}
+        name, klasse, self._icon_an, self._icon_aus = EINGANG_BILD.get(
+            key, (str(e.get("name") or key), None, "mdi:electric-switch-closed", "mdi:electric-switch")
+        )
+        self._attr_name = name
+        self._attr_device_class = klasse
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.eingang(self.key) is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        e = self.coordinator.eingang(self.key)
+        return bool(e.get("an")) if e else None
+
+    @property
+    def icon(self) -> str:
+        return self._icon_an if self.is_on else self._icon_aus
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        e = self.coordinator.eingang(self.key) or {}
+        return {"gpio": e.get("gpio"), "pegel": e.get("pegel"), "zaehler": e.get("zaehler")}
+
+
+class BoxEreignisstrom(BoxEntity, BinarySensorEntity):
+    _attr_name = "Ereignisstrom"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "ereignisstrom")
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.events_verbunden
+
+
+class BoxLed(BoxEntity, SwitchEntity):
+    """Eine LED der Box: Dauerlicht an oder aus."""
+
+    _attr_device_class = SwitchDeviceClass.SWITCH
+
+    def __init__(self, coordinator: BoxCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"led_{key}")
+        self.key = key
+        self._attr_name = LED_NAME.get(key, f"LED {key}")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.led(self.key) is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        l = self.coordinator.led(self.key)
+        return bool(l.get("an")) if l else None
+
+    @property
+    def icon(self) -> str:
+        return "mdi:led-on" if self.is_on else "mdi:led-off"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        l = self.coordinator.led(self.key) or {}
+        return {"gpio": l.get("gpio"), "leuchtet_jetzt": bool(l.get("live")), "takt_ms": l.get("takt_ms")}
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._stellen(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._stellen(False)
+
+    async def _stellen(self, an: bool) -> None:
+        try:
+            await self.coordinator.async_led(self.key, an)
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+
+class BoxLedBlinkt(BoxEntity, SwitchEntity):
+    """Dieselbe LED im Takt der Zahl "Blinktakt". Aus heisst aus."""
+
+    _attr_device_class = SwitchDeviceClass.SWITCH
+
+    def __init__(self, coordinator: BoxCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"led_{key}_blinkt")
+        self.key = key
+        self._attr_name = f"{LED_NAME.get(key, f'LED {key}')} blinkt"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.led(self.key) is not None
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.blinkt(self.key)
+
+    @property
+    def icon(self) -> str:
+        return "mdi:led-on" if self.is_on else "mdi:led-outline"
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        try:
+            await self.coordinator.async_led(self.key, True, blinken=True)
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        try:
+            await self.coordinator.async_led(self.key, False)
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+
+class BoxBlinktakt(BoxEntity, RestoreNumber):
+    """Die Blinkperiode einer LED in Millisekunden (halb an, halb aus)."""
+
+    _attr_native_min_value = BOX_TAKT_MIN_MS
+    _attr_native_max_value = BLINK_TAKT_MAX_MS
+    _attr_native_step = 100
+    _attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
+    _attr_mode = NumberMode.SLIDER
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:metronome"
+
+    def __init__(self, coordinator: BoxCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"led_{key}_blinktakt")
+        self.key = key
+        self._attr_name = f"{LED_NAME.get(key, f'LED {key}')} Blinktakt"
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        alt = await self.async_get_last_number_data()
+        if alt is not None and alt.native_value is not None:
+            self.coordinator.blink_takt[self.key] = int(alt.native_value)
+
+    @property
+    def native_value(self) -> float:
+        return float(self.coordinator.blink_takt.get(self.key) or BLINK_TAKT_STANDARD_MS)
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.coordinator.blink_takt[self.key] = int(value)
+        self.async_write_ha_state()
+        if self.coordinator.last_update_success and self.coordinator.blinkt(self.key):
+            try:
+                await self.coordinator.async_led(self.key, True, blinken=True)
+            except Exception as err:  # noqa: BLE001
+                raise HomeAssistantError(str(err)) from err
+
+
+class BoxZahl(BoxEntity, SensorEntity):
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: BoxCoordinator, key: str, name: str, klasse, einheit) -> None:
+        super().__init__(coordinator, key)
+        self._feld = key
+        self._attr_name = name
+        self._attr_device_class = klasse
+        self._attr_native_unit_of_measurement = einheit
+        self._attr_state_class = (
+            SensorStateClass.TOTAL_INCREASING if key == "uptime_s" else SensorStateClass.MEASUREMENT
+        )
+
+    @property
+    def native_value(self) -> int | float | None:
+        wert = (self.coordinator.data or {}).get(self._feld)
+        return wert if isinstance(wert, (int, float)) else None
+
+
+class BoxNeustart(BoxEntity, ButtonEntity):
+    _attr_name = "Neustart"
+    _attr_device_class = ButtonDeviceClass.RESTART
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "neustart")
+
+    async def async_press(self) -> None:
+        try:
+            await self.coordinator.async_neustart()
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+
+def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
+    """Die Entitaeten der Box je Plattform - die Plattformdateien rufen nur das."""
+    if plattform == "binary_sensor":
+        return [
+            *[BoxEingang(coordinator, e["key"]) for e in coordinator.eingaenge()],
+            BoxEreignisstrom(coordinator),
+        ]
+    if plattform == "switch":
+        liste: list[Any] = []
+        for l in coordinator.leds():
+            liste += [BoxLed(coordinator, l["key"]), BoxLedBlinkt(coordinator, l["key"])]
+        return liste
+    if plattform == "number":
+        return [BoxBlinktakt(coordinator, l["key"]) for l in coordinator.leds()]
+    if plattform == "sensor":
+        return [
+            BoxZahl(coordinator, "rssi", "WLAN-Signal", SensorDeviceClass.SIGNAL_STRENGTH,
+                    SIGNAL_STRENGTH_DECIBELS_MILLIWATT),
+            BoxZahl(coordinator, "uptime_s", "Laufzeit", SensorDeviceClass.DURATION, UnitOfTime.SECONDS),
+        ]
+    if plattform == "button":
+        return [BoxNeustart(coordinator)]
+    return []

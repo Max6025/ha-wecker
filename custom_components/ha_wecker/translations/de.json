@@ -6,7 +6,8 @@
         "menu_options": {
           "wecker": "Wecker (Android-App)",
           "saeule": "Signalsäule (Arduino UNO R4 WiFi)",
-          "garage": "Garage (ESP32 an der Lichtschranke)"
+          "garage": "Garage (ESP32 an der Lichtschranke)",
+          "box": "Schaltbox (ESP32-S3: Hauptschalter, Starttaster, Not-Aus)"
         }
       },
       "wecker": {
@@ -31,19 +32,29 @@
           "name": "Name",
           "host": "Adresse"
         }
+      },
+      "box": {
+        "title": "Schaltbox einrichten",
+        "description": "Adresse der Schaltbox im Netz, z. B. schaltbox.local oder 192.168.1.61. Normalerweise ist dieser Schritt nicht nötig: die Box meldet sich selbst an, sobald sie Home Assistant erreicht, und hält ihre Adresse selbst aktuell.",
+        "data": {
+          "name": "Name",
+          "host": "Adresse"
+        }
       }
     },
     "error": {
       "host_fehlt": "Bitte eine Adresse eingeben.",
       "nicht_erreichbar": "Unter dieser Adresse antwortet keine Signalsäule.",
       "keine_saeule": "Unter dieser Adresse antwortet keine Signalsäule.",
-      "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP."
+      "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP.",
+      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox."
     },
     "abort": {
       "already_configured": "Dieses Gerät ist bereits eingerichtet.",
       "nicht_erreichbar": "Die gefundene Signalsäule antwortet nicht.",
       "keine_saeule": "Die gefundene Signalsäule antwortet nicht.",
-      "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP."
+      "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP.",
+      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox."
     },
     "flow_title": "{name}"
   },
@@ -74,6 +85,13 @@
         "data": {
           "host": "Adresse"
         }
+      },
+      "box": {
+        "title": "Schaltbox",
+        "description": "Derzeit: {url}\n\nDie Schaltbox meldet Hauptschalter, Starttaster und Not-Aus und schaltet die LEDs in Starttaster und Not-Aus (an, aus, im Takt). Solange der Not-Aus gedrückt ist, blinkt seine LED von selbst. Die Adresse zieht die Box bei einem Wechsel selbst nach.",
+        "data": {
+          "host": "Adresse"
+        }
       }
     },
     "error": {
@@ -82,7 +100,8 @@
       "keine_saeule": "Unter dieser Adresse antwortet keine Signalsäule.",
       "ablauf_fehler": "Die Ablaufdatei ist nicht in Ordnung – siehe Beschreibung oben.",
       "stromplan_fehler": "Der Stromplan ist nicht in Ordnung – siehe Beschreibung oben.",
-      "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP."
+      "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP.",
+      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox."
     }
   },
   "entity": {

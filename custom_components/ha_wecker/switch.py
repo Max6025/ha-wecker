@@ -23,6 +23,13 @@ async def async_setup_entry(
     if getattr(obj, "ablauf", None) is not None:
         async_add_entities([WeckablaufSwitch(obj)])
         return
+    # Die Schaltbox bringt ihre Entitaeten selbst mit (box.py). Vor der Garage
+    # pruefen: ihr Coordinator erbt von deren.
+    from .box import BoxCoordinator, entitaeten as box_entitaeten
+
+    if isinstance(obj, BoxCoordinator):
+        async_add_entities(box_entitaeten(obj, "switch"))
+        return
     if isinstance(obj, SaeuleCoordinator):
         saeule: list[SwitchEntity] = [
             LeuchteSwitch(obj, r["nr"]) for r in obj.leuchten(ROLLE_STUFE)

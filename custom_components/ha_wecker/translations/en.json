@@ -6,7 +6,8 @@
         "menu_options": {
           "wecker": "Alarm clock (Android app)",
           "saeule": "Signal tower (Arduino UNO R4 WiFi)",
-          "garage": "Garage (ESP32 at the light barrier)"
+          "garage": "Garage (ESP32 at the light barrier)",
+          "box": "Switch box (ESP32-S3)"
         }
       },
       "wecker": {
@@ -31,19 +32,29 @@
           "name": "Name",
           "host": "Address"
         }
+      },
+      "box": {
+        "title": "Set up switch box",
+        "description": "Address of the switch box, e.g. schaltbox.local. Normally not needed: the box registers itself.",
+        "data": {
+          "name": "Name",
+          "host": "Address"
+        }
       }
     },
     "error": {
       "host_fehlt": "Please enter an address.",
       "nicht_erreichbar": "No relay box answers at this address.",
       "keine_saeule": "No signal tower answers at this address.",
-      "keine_garage": "No garage ESP answers at this address."
+      "keine_garage": "No garage ESP answers at this address.",
+      "keine_box": "No switch box answers at this address."
     },
     "abort": {
       "already_configured": "This device is already configured.",
       "nicht_erreichbar": "The discovered relay box does not answer.",
       "keine_saeule": "The signal tower found does not answer.",
-      "keine_garage": "No garage ESP answers at this address."
+      "keine_garage": "No garage ESP answers at this address.",
+      "keine_box": "No switch box answers at this address."
     },
     "flow_title": "{name}"
   },
@@ -74,6 +85,13 @@
         "data": {
           "host": "Address"
         }
+      },
+      "box": {
+        "title": "Switch box",
+        "description": "Currently: {url}",
+        "data": {
+          "host": "Address"
+        }
       }
     },
     "error": {
@@ -82,7 +100,8 @@
       "keine_saeule": "No signal tower answers at this address.",
       "ablauf_fehler": "The sequence file is invalid.",
       "stromplan_fehler": "Der Stromplan ist nicht in Ordnung – siehe Beschreibung oben.",
-      "keine_garage": "No garage ESP answers at this address."
+      "keine_garage": "No garage ESP answers at this address.",
+      "keine_box": "No switch box answers at this address."
     }
   },
   "entity": {

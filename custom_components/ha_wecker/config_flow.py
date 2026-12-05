@@ -41,10 +41,12 @@ from .const import (
     CONF_TASTER_MODUS,
     CONF_TYP,
     DOMAIN,
+    TYP_BOX,
     TYP_GARAGE,
     TYP_SAEULE,
     TYP_WECKER,
 )
+from .box import box_abfragen
 from .garage import garage_abfragen
 from .strom import stromplan_lesen
 from .saeule import host_zu_url, saeule_abfragen
@@ -52,6 +54,7 @@ from .saeule import host_zu_url, saeule_abfragen
 DEFAULT_NAME_WECKER = "HA Wecker"
 DEFAULT_NAME_SAEULE = "Signalsäule"
 DEFAULT_NAME_GARAGE = "Garage"
+DEFAULT_NAME_BOX = "Schaltbox"
 
 
 
@@ -84,7 +87,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="user", menu_options=["wecker", "saeule", "garage"])
+        return self.async_show_menu(step_id="user", menu_options=["wecker", "saeule", "garage", "box"])
 
     # --- Wecker (Android-App) -------------------------------------------
 
@@ -179,10 +182,54 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return self.async_show_form(step_id="garage", data_schema=schema, errors=errors)
 
+    # --- Schaltbox (ESP32-S3: Hauptschalter, Starttaster, Not-Aus) --------
+    #
+    # Wie bei der Garage ruft die Box diesen Schritt selbst ueber REST auf
+    # (next_step_id "box", dann name und host). Feldnamen nicht aendern, ohne
+    # die Firmware mitzuziehen.
+
+    async def async_step_box(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            host = (user_input.get(CONF_HOST) or "").strip()
+            daten = None
+            if host:
+                try:
+                    daten = await box_abfragen(self.hass, host)
+                except Exception:  # noqa: BLE001
+                    daten = None
+            if not host:
+                errors[CONF_HOST] = "host_fehlt"
+            elif daten is None:
+                errors[CONF_HOST] = "keine_box"
+            else:
+                mac = str(daten.get("mac") or host).lower()
+                await self.async_set_unique_id(mac)
+                self._wartenden_wecken(mac)
+                self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+                name = (user_input.get(CONF_NAME) or DEFAULT_NAME_BOX).strip() or DEFAULT_NAME_BOX
+                return self.async_create_entry(
+                    title=name,
+                    data={CONF_TYP: TYP_BOX, CONF_NAME: name, CONF_HOST: host},
+                )
+
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_NAME, default=DEFAULT_NAME_BOX): str,
+                vol.Required(CONF_HOST, default="schaltbox.local"): str,
+            }
+        )
+        return self.async_show_form(step_id="box", data_schema=schema, errors=errors)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         typ = config_entry.data.get(CONF_TYP, TYP_WECKER)
+        if typ == TYP_BOX:
+            return BoxOptionsFlow(config_entry)
         if typ == TYP_SAEULE:
             return SaeuleOptionsFlow(config_entry)
         if typ == TYP_GARAGE:
@@ -354,6 +401,45 @@ class GarageOptionsFlow(OptionsFlow):
 
         return self.async_show_form(
             step_id="garage",
+            data_schema=vol.Schema({vol.Required(CONF_HOST, default=current): str}),
+            errors=errors,
+            description_placeholders={"url": host_zu_url(current)},
+        )
+
+
+
+class BoxOptionsFlow(OptionsFlow):
+    """Adresse der Schaltbox. Normalerweise haelt sie sie selbst aktuell."""
+
+    def __init__(self, config_entry: ConfigEntry) -> None:
+        self._entry = config_entry
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self.async_step_box(user_input)
+
+    async def async_step_box(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        opt = self._entry.options
+        current = opt.get(CONF_HOST, self._entry.data.get(CONF_HOST, ""))
+
+        if user_input is not None:
+            host = (user_input.get(CONF_HOST) or "").strip()
+            if not host:
+                errors[CONF_HOST] = "host_fehlt"
+            else:
+                try:
+                    await box_abfragen(self.hass, host)
+                except Exception:  # noqa: BLE001
+                    errors[CONF_HOST] = "keine_box"
+                else:
+                    return self.async_create_entry(title="", data={CONF_HOST: host})
+
+        return self.async_show_form(
+            step_id="box",
             data_schema=vol.Schema({vol.Required(CONF_HOST, default=current): str}),
             errors=errors,
             description_placeholders={"url": host_zu_url(current)},

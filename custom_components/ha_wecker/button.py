@@ -24,6 +24,13 @@ async def async_setup_entry(
     if isinstance(obj, SaeuleCoordinator):
         async_add_entities([DiagnoseButton(obj), AllesAusButton(obj)])
         return
+    # Die Schaltbox bringt ihre Entitaeten selbst mit (box.py). Vor der Garage
+    # pruefen: ihr Coordinator erbt von deren.
+    from .box import BoxCoordinator, entitaeten as box_entitaeten
+
+    if isinstance(obj, BoxCoordinator):
+        async_add_entities(box_entitaeten(obj, "button"))
+        return
     if isinstance(obj, GarageCoordinator):
         async_add_entities([GarageLampeTestButton(obj), GarageNeustartButton(obj)])
         return

@@ -39,6 +39,7 @@ from .const import (
     SIGNAL_UPDATE,
     SIGNAL_WECKER_ALLE,
     STORAGE_VERSION,
+    TYP_BOX,
     TYP_GARAGE,
     TYP_SAEULE,
     TYP_WECKER,
@@ -46,6 +47,7 @@ from .const import (
 from .ablauf import Weckablauf
 from .ampel import Ampelmodus
 from .drucker import Druckermodus
+from .box import BoxCoordinator
 from .garage import GarageCoordinator
 from .saeule import SaeuleCoordinator
 from .strom import Stromplan
@@ -73,6 +75,15 @@ PLATFORMS_GARAGE: list[Platform] = [
 ]
 
 
+PLATFORMS_BOX: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.SWITCH,
+    Platform.NUMBER,
+    Platform.SENSOR,
+    Platform.BUTTON,
+]
+
+
 def entry_typ(entry: ConfigEntry) -> str:
     """Geraetetyp eines Eintrags; alte Eintraege ohne Feld sind Wecker."""
     return entry.data.get(CONF_TYP, TYP_WECKER)
@@ -84,6 +95,8 @@ def platforms_fuer(entry: ConfigEntry) -> list[Platform]:
         return PLATFORMS_SAEULE
     if typ == TYP_GARAGE:
         return PLATFORMS_GARAGE
+    if typ == TYP_BOX:
+        return PLATFORMS_BOX
     return PLATFORMS_WECKER
 
 
@@ -221,6 +234,14 @@ async def _setup_garage(hass: HomeAssistant, entry: ConfigEntry) -> None:
             obj.ampel.async_garage_neu()
 
 
+async def _setup_box(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    coordinator = BoxCoordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    hass.data[DOMAIN][entry.entry_id] = coordinator
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_BOX)
+    coordinator.async_start_events()
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Eintrag einrichten."""
     hass.data.setdefault(DOMAIN, {})
@@ -229,6 +250,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await _setup_saeule(hass, entry)
     elif typ == TYP_GARAGE:
         await _setup_garage(hass, entry)
+    elif typ == TYP_BOX:
+        await _setup_box(hass, entry)
     else:
         await _setup_wecker(hass, entry)
 

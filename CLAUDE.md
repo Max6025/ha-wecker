@@ -620,6 +620,23 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   entfernt. Nach einem Firmware-Wechsel den Saeulen-Eintrag neu laden, sonst
   fehlen die neuen Entitaeten.
 
+- **Schaltbox** (`box.py`, Firmware `firmware/schaltbox`, 2.21.0, Max am
+  5.12.2026): ESP32-S3 (N16R8) am eingebauten USB, komplett neue Firmware.
+  Eingaenge Schliesser nach GND mit Pull-up: GPIO 1 Hauptschalter, GPIO 2
+  Starttaster, GPIO 42 Not-Aus. Ausgaenge HIGH = an: GPIO 41 LED Starttaster,
+  GPIO 40 LED Not-Aus. `/api/state` mit `"typ":"box"`, `eingaenge[]`,
+  `leds[]`; `POST /api/led/<start|nothalt>?an=1&blinken=<ms>`; Ereignisstrom
+  auf 8081. Solange der Not-Aus gedrueckt ist, blinkt seine LED - im Geraet.
+  Selbstanmeldung ueber den Schritt `box` (Feldnamen `name`, `host` stabil
+  halten). `BoxCoordinator` erbt vom Garagen-Coordinator (`TYP`); in den
+  Plattformdateien steht die Box-Pruefung **vor** der Garage, weil
+  `isinstance(obj, GarageCoordinator)` sonst auch fuer die Box wahr ist. Die
+  Entitaeten stehen alle in box.py (`entitaeten(coordinator, plattform)`).
+  Bauen: `pio run -t upload` in firmware/schaltbox, Zugangsdaten in
+  `secrets.ini` (WLAN, HA-Host, HA-Token; nicht im Repo). Beim allerersten
+  Start nach dem Flashen kam mehrmals "WLAN getrennt, Grund 15", nach einem
+  Neustart sofort verbunden - beobachten.
+
 ## Pruefen
 
 ```bash
