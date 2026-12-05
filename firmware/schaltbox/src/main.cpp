@@ -49,6 +49,10 @@
 
   Seriell (USB, 115200): state | scan | wifi <ssid> <kennwort> | neustart
 */
+#ifdef BROWNOUT_AUS
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+#endif
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -244,6 +248,9 @@ static void wifiVerbinden() {
   WiFi.setHostname(HOSTNAME);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
+#ifdef SENDELEISTUNG_KLEIN
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);            // schwache Versorgung: weniger Stromspitzen
+#endif
   if (wifiSsid.isEmpty()) {
     Serial.println("Kein WLAN-Zugang gespeichert");
     apStarten();
@@ -594,6 +601,9 @@ static void seriellPflegen() {
 // ----------------------------------------------------------------- Start
 
 void setup() {
+#ifdef BROWNOUT_AUS
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);     // nur zur Diagnose: Unterspannungswaechter aus
+#endif
   for (size_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     digitalWrite(LEUCHTEN[i].gpio, LOW);
     pinMode(LEUCHTEN[i].gpio, OUTPUT);
