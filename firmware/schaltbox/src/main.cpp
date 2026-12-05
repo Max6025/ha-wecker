@@ -19,6 +19,19 @@
   Die blaue LED kann keine Farben: sie brennt, solange ein Eingang anliegt,
   und blinkt, solange das WLAN gesucht wird.
 
+  Auf einem Raspberry Pi Pico W (env "schaltbox-pico", seit 1.4.0, Kern
+  arduino-pico):
+
+    GP2 (Stift 4)   Hauptschalter     GP6 (Stift 9)    LED im Starttaster
+    GP3 (Stift 5)   Starttaster       GP7 (Stift 10)   LED im Not-Aus
+    GP4 (Stift 6)   Not-Aus           GND an Stift 3 und 8 gleich daneben
+
+  Die gruene LED auf dem Pico zeigt dasselbe wie die blaue am ESP32. Der Pico
+  oeffnet kein Einrichtungs-WLAN: der Zugang kommt aus dem Bau (secrets.ini)
+  oder seriell mit "wifi <ssid> <kennwort>". Einstellungen liegen im LittleFS.
+  Die Anmeldung bei Home Assistant laeuft dort ohne eigene Aufgabe, Schritt
+  fuer Schritt aus loop() - der Webserver antwortet dazwischen weiter.
+
   Die Eingaenge haben den internen Pull-up: offen = HIGH = aus, geschlossen =
   LOW = an. Entprellt wird ueber ENTPRELL_MS. Der Rohpegel steht zusaetzlich in
   /api/state ("pegel"), damit sich die Verdrahtung am Geraet pruefen laesst.
@@ -56,10 +69,40 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#ifdef ARDUINO_ARCH_RP2040
+#define PICO 1
+#include <LEAmDNS.h>
+#include <LittleFS.h>
+// Ersatz fuer "Preferences" des ESP32: je Schluessel eine kleine Datei
+class Preferences {
+ public:
+  bool begin(const char*, bool) { return LittleFS.begin(); }
+  String getString(const char* k, const char* d) {
+    File f = LittleFS.open(String("/") + k, "r");
+    if (!f) return d;
+    String s = f.readString();
+    f.close();
+    return s;
+  }
+  void putString(const char* k, const String& v) {
+    File f = LittleFS.open(String("/") + k, "w");
+    if (!f) return;
+    f.print(v);
+    f.close();
+  }
+  uint32_t getUInt(const char* k, uint32_t d) {
+    String s = getString(k, "");
+    return s.length() ? strtoul(s.c_str(), nullptr, 10) : d;
+  }
+  void putUInt(const char* k, uint32_t v) { putString(k, String(v)); }
+};
+#else
+#define PICO 0
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <esp_system.h>
+#endif
 
 #ifndef WIFI_SSID
 #define WIFI_SSID ""
@@ -77,14 +120,18 @@
 #define HA_TOKEN ""
 #endif
 
-static const char* VERSION  = "1.3.0";
+static const char* VERSION  = "1.4.0";
 static const char* HOSTNAME = "schaltbox";
 static const char* NAME     = "Schaltbox";
 static const uint16_t SSE_PORT = 8081;
 static const uint32_t ENTPRELL_MS = 30;
 static const uint16_t TAKT_MIN_MS = 100;
 static const uint16_t TAKT_MAX_MS = 60000;
-#if CONFIG_IDF_TARGET_ESP32S3
+#if PICO
+static const int PIN_RGB = LED_BUILTIN;          // gruene LED (haengt am Funkchip), nur an/aus
+static const int PIN_HAUPT = 2, PIN_START = 3, PIN_NOTHALT = 4;
+static const int PIN_LED_START = 6, PIN_LED_NOTHALT = 7;
+#elif CONFIG_IDF_TARGET_ESP32S3
 static const int PIN_RGB = 48;                   // Zustands-LED auf dem DevKit (RGB)
 static const int PIN_HAUPT = 1, PIN_START = 2, PIN_NOTHALT = 42;
 static const int PIN_LED_START = 41, PIN_LED_NOTHALT = 40;
@@ -175,6 +222,17 @@ static void eingaengeLesen() {
 static uint32_t startZaehler = 0;
 static const char* startGrund = "unbekannt";
 
+#if PICO
+static const char* resetGrundText(RP2040::resetReason_t r) {
+  switch (r) {
+    case RP2040::PWRON_RESET:   return "Einschalten";
+    case RP2040::RUN_PIN_RESET: return "Reset-Taste";
+    case RP2040::SOFT_RESET:    return "Software";
+    case RP2040::WDT_RESET:     return "Watchdog";
+    default:                    return "unbekannt";
+  }
+}
+#else
 static const char* resetGrundText(esp_reset_reason_t r) {
   switch (r) {
     case ESP_RST_POWERON:   return "Einschalten";
@@ -188,6 +246,7 @@ static const char* resetGrundText(esp_reset_reason_t r) {
     default:                return "unbekannt";
   }
 }
+#endif
 
 // ------------------------------------------------------------------ WLAN
 
@@ -201,7 +260,7 @@ static uint32_t verbundenSeit = 0;        // 0 = nicht verbunden
 static uint16_t wifiVerbindungen = 0;
 static int wifiLetzterGrund = 0;
 
-#if CONFIG_IDF_TARGET_ESP32S3
+#if !PICO && CONFIG_IDF_TARGET_ESP32S3
 static void rgb(uint8_t r, uint8_t g, uint8_t b) { neopixelWrite(PIN_RGB, r, g, b); }
 #else
 // eine Farbe: an bei allem, was auf dem S3 hell leuchtet (Eingang, Einrichtung, Suche)
@@ -224,6 +283,21 @@ static void wifiLaden() {
   }
 }
 
+#if PICO
+static void apStarten() {}          // kein Einrichtungs-WLAN auf dem Pico, siehe Kopf
+
+static void wifiVerbinden() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(HOSTNAME);
+  if (wifiSsid.isEmpty()) {
+    Serial.println("Kein WLAN-Zugang gespeichert - seriell: wifi <ssid> <kennwort>");
+    return;
+  }
+  Serial.printf("WLAN %s ...\n", wifiSsid.c_str());
+  WiFi.beginNoBlock(wifiSsid.c_str(), wifiPass.c_str());
+  wifiVersuchSeit = millis();
+}
+#else
 static void apStarten() {
   // Ohne erreichbares WLAN oeffnet die Box ein eigenes zum Einrichten. Daneben
   // wird weiter versucht, ins Heimnetz zu kommen (AP+STA) - ein Router, der
@@ -260,12 +334,13 @@ static void wifiVerbinden() {
   WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
   wifiVersuchSeit = millis();
 }
+#endif
 
 static void wifiScan() {
   int n = WiFi.scanNetworks();
   Serial.printf("WLAN-Scan: %d Netze\n", n);
   for (int i = 0; i < n && i < 20; i++)
-    Serial.printf("  %-24s %4d dBm  Kanal %2d\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i));
+    Serial.printf("  %-24s %4d dBm  Kanal %2d\n", String(WiFi.SSID(i)).c_str(), (int)WiFi.RSSI(i), WiFi.channel(i));
   WiFi.scanDelete();
 }
 
@@ -277,6 +352,87 @@ static uint32_t anmeldungNaechste = 0;     // millis(), 0 = sofort
 static String angemeldeteIp;
 static bool anmeldungWunsch = false;
 
+static String jsonWert(const String& quelle, const char* name) {
+  String such = String("\"") + name + "\":\"";
+  int p = quelle.indexOf(such);
+  if (p < 0) return "";
+  p += such.length();
+  int e = quelle.indexOf('"', p);
+  return e < 0 ? "" : quelle.substring(p, e);
+}
+
+#if PICO
+// Ohne eigene Aufgabe: jede der drei Anfragen wird abgeschickt, und loop()
+// sammelt die Antwort ein, waehrend der Webserver weiter bedient wird - Home
+// Assistant fragt die Box mitten in der Anmeldung selbst ab.
+static WiFiClient haKlient;
+static int haSchritt = 0;                  // 0 = ruht, 1..3 = wartet auf Antwort
+static String haAntwort, haFlow, haIp;
+static uint32_t haSeit = 0;
+
+static void haFertig(bool ok, const String& text) {
+  haKlient.stop();
+  haSchritt = 0;
+  anmeldungOk = ok;
+  anmeldungText = text;
+  if (ok) angemeldeteIp = haIp;
+  Serial.printf("Anmeldung: %s\n", anmeldungText.c_str());
+  anmeldungNaechste = millis() + (ok ? 24UL * 3600UL * 1000UL : 60000UL);
+  geaendert = true;
+}
+
+static void haSenden(int schritt, const String& pfad, const String& rumpf) {
+  haKlient.stop();
+  haKlient.setTimeout(3000);
+  if (!haKlient.connect(HA_HOST, HA_PORT)) return haFertig(false, "Home Assistant nicht erreichbar (0)");
+  haKlient.print("POST " + pfad + " HTTP/1.1\r\nHost: " + String(HA_HOST) + "\r\nAuthorization: Bearer "
+                 + String(HA_TOKEN) + "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                 + String(rumpf.length()) + "\r\n\r\n" + rumpf);
+  haAntwort = "";
+  haSeit = millis();
+  haSchritt = schritt;
+}
+
+static void anmeldungPflegen() {
+  if (haSchritt == 0) {
+    static uint32_t zuletzt = 0;
+    if (millis() - zuletzt < 500) return;
+    zuletzt = millis();
+    if (WiFi.status() != WL_CONNECTED) return;
+    const bool faellig = anmeldungWunsch
+        || (!anmeldungOk && (long)(millis() - anmeldungNaechste) >= 0)
+        || (anmeldungOk && angemeldeteIp != WiFi.localIP().toString())
+        || (anmeldungOk && (long)(millis() - anmeldungNaechste) >= 0);
+    if (!faellig) return;
+    anmeldungWunsch = false;
+    if (!strlen(HA_HOST) || !strlen(HA_TOKEN)) return haFertig(false, "kein Home Assistant eingetragen");
+    haIp = WiFi.localIP().toString();
+    haSenden(1, "/api/config/config_entries/flow", "{\"handler\":\"ha_wecker\"}");
+    return;
+  }
+  while (haKlient.available() && haAntwort.length() < 6000) haAntwort += (char)haKlient.read();
+  if (haKlient.connected() && haAntwort.length() < 6000) {
+    if (millis() - haSeit > 12000) haFertig(false, "Home Assistant antwortet nicht (Schritt " + String(haSchritt) + ")");
+    return;
+  }
+  const int code = haAntwort.startsWith("HTTP/1.") ? haAntwort.substring(9, 12).toInt() : 0;
+  if (haSchritt == 1) {
+    if (code != 200) return haFertig(false, code == 401 ? "Token abgelehnt (401)" : "Home Assistant nicht erreichbar (" + String(code) + ")");
+    haFlow = jsonWert(haAntwort, "flow_id");
+    if (haFlow.isEmpty()) return haFertig(false, "keine flow_id in der Antwort");
+    haSenden(2, "/api/config/config_entries/flow/" + haFlow, "{\"next_step_id\":\"box\"}");
+  } else if (haSchritt == 2) {
+    if (code != 200 || haAntwort.indexOf("\"step_id\":\"box\"") < 0)
+      return haFertig(false, "HA Wecker kennt keine Schaltbox (Antwort " + String(code) + ") - Integration aktualisieren");
+    haSenden(3, "/api/config/config_entries/flow/" + haFlow, "{\"name\":\"Schaltbox\",\"host\":\"" + haIp + "\"}");
+  } else {
+    const bool neu = haAntwort.indexOf("\"type\":\"create_entry\"") >= 0;
+    const bool schon = haAntwort.indexOf("already_configured") >= 0;
+    if (code == 200 && (neu || schon)) haFertig(true, haIp + (neu ? " - Geraet neu angelegt" : " - Adresse steht"));
+    else haFertig(false, "abgelehnt (" + String(code) + ")");
+  }
+}
+#else
 static bool haPost(HTTPClient& http, const String& pfad, const String& rumpf, String& antwort, int& code) {
   String url = String("http://") + HA_HOST + ":" + String(HA_PORT) + pfad;
   http.setConnectTimeout(4000);
@@ -290,14 +446,6 @@ static bool haPost(HTTPClient& http, const String& pfad, const String& rumpf, St
   return code == 200;
 }
 
-static String jsonWert(const String& quelle, const char* name) {
-  String such = String("\"") + name + "\":\"";
-  int p = quelle.indexOf(such);
-  if (p < 0) return "";
-  p += such.length();
-  int e = quelle.indexOf('"', p);
-  return e < 0 ? "" : quelle.substring(p, e);
-}
 
 // Drei Schritte: Ablauf starten, Geraetetyp "box" waehlen, Name und Adresse
 // schicken. Kennt Home Assistant die Box schon, zieht es nur die Adresse nach.
@@ -355,6 +503,7 @@ static void anmeldeAufgabe(void*) {
     geaendert = true;
   }
 }
+#endif
 
 // ------------------------------------------------------------------- JSON
 
@@ -543,11 +692,13 @@ static void wifiPflegen() {
       MDNS.addService("ha-wecker", "tcp", 80);
       MDNS.addServiceTxt("ha-wecker", "tcp", "typ", "box");
     }
+#if !PICO
     if (apModus) {              // das Heimnetz ist da: Einrichtungs-WLAN schliessen
       apModus = false;
       WiFi.softAPdisconnect(true);
       WiFi.mode(WIFI_STA);
     }
+#endif
     anmeldungNaechste = millis() + 3000;     // kurz warten, dann anmelden
     geaendert = true;
   }
@@ -555,8 +706,18 @@ static void wifiPflegen() {
     verbundenSeit = 0;
     wifiVersuchSeit = millis();
   }
+#if PICO
+  // der Pico verbindet sich nicht von selbst neu: alle 20 s wieder anstossen
+  if (!verbunden && !wifiSsid.isEmpty() && millis() - wifiVersuchSeit > 20000) {
+    WiFi.disconnect();
+    WiFi.beginNoBlock(wifiSsid.c_str(), wifiPass.c_str());
+    wifiVersuchSeit = millis();
+  }
+  MDNS.update();
+#else
   // 45 s ohne Heimnetz: zusaetzlich das Einrichtungs-WLAN oeffnen
   if (!verbunden && !apModus && millis() - wifiVersuchSeit > 45000) apStarten();
+#endif
 }
 
 // Die LED auf dem ESP zeigt zuerst die Eingaenge - sofort und unabhaengig von
@@ -627,14 +788,20 @@ void setup() {
 
   rgb(0, 0, 30);
   wifiLaden();
+#if PICO
+  startGrund = resetGrundText(rp2040.getResetReason());
+#else
   startGrund = resetGrundText(esp_reset_reason());
+#endif
   startZaehler = prefs.getUInt("starts", 0) + 1;
   prefs.putUInt("starts", startZaehler);
   Serial.printf("Start %lu, Grund: %s\n", (unsigned long)startZaehler, startGrund);
 
   wifiVerbinden();
   httpStarten();
+#if !PICO
   xTaskCreate(anmeldeAufgabe, "anmelden", 8192, nullptr, 1, nullptr);
+#endif
 }
 
 void loop() {
@@ -645,6 +812,11 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED) ssePflegen();
   rgbPflegen();
   seriellPflegen();
+#if PICO
+  anmeldungPflegen();
+  if (neustartWunsch) { delay(300); rp2040.reboot(); }
+#else
   if (neustartWunsch) { delay(300); ESP.restart(); }
+#endif
   delay(2);
 }
