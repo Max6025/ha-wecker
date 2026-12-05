@@ -682,3 +682,12 @@ mit 115200 Baud. Grund 15 beim WLAN heisst falsches Kennwort.
 Die Portrechte sind seit dem 14.11.2026 geregelt: `/etc/udev/rules.d/99-arduino.rules`
 gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
 `sudo chgrp` mehr vor jedem Upload.
+- **Saeule: "Hinweis halten" ist eine Zugabe, kein Bild** (2.22.0, Max am
+  5.12.2026: die Garage soll sich an der Saeule melden, und die Saeule soll
+  dabei weiterarbeiten). `coordinator.hinweis_halten` legt die Hinweisleuchte
+  als Dauerlicht ueber jedes Bild aus `async_stufen_stellen()`; die Betriebsart
+  endet nicht. Gemerkt wird das Bild **ohne** die Zugabe (`_bild_gewollt`),
+  sonst bliebe die Leuchte nach dem Ausschalten stehen. Steht die Saeule auf
+  Auto (eigener Status), wird nur gemerkt und nichts geschickt - ein
+  Stufenbefehl wuerde sie auf Manuell stellen. Der Schalter "Hinweis" daneben
+  stellt weiter von Hand und beendet die Betriebsart.
