@@ -13,6 +13,9 @@
   LOW = an. Entprellt wird ueber ENTPRELL_MS. Der Rohpegel steht zusaetzlich in
   /api/state ("pegel"), damit sich die Verdrahtung am Geraet pruefen laesst.
 
+  Die LED auf dem ESP selbst (GPIO 48) zeigt die Eingaenge sofort, auch ohne
+  Netz: Not-Aus rot, Starttaster gruen, Hauptschalter orange.
+
   Die Box entscheidet nichts ueber andere Geraete - sie meldet, und Home
   Assistant (Integration "HA Wecker", Geraetetyp "box") macht daraus, was
   passieren soll. Eine Sache tut sie selbst, auch ohne Netz: solange der
@@ -60,7 +63,7 @@
 #define HA_TOKEN ""
 #endif
 
-static const char* VERSION  = "1.0.0";
+static const char* VERSION  = "1.1.0";
 static const char* HOSTNAME = "schaltbox";
 static const char* NAME     = "Schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -529,16 +532,23 @@ static void wifiPflegen() {
   if (!verbunden && !apModus && millis() - wifiVersuchSeit > 45000) apStarten();
 }
 
+// Die LED auf dem ESP zeigt zuerst die Eingaenge - sofort und unabhaengig von
+// WLAN und Home Assistant (Max, 5.12.2026): Not-Aus rot, Starttaster gruen,
+// Hauptschalter orange. Liegt nichts an, zeigt sie leise den Netzzustand.
 static void rgbPflegen() {
   static uint32_t zuletzt = 0;
   static bool phase = false;
-  if (millis() - zuletzt < 500) return;
-  zuletzt = millis();
-  phase = !phase;
-  if (EINGAENGE[IDX_NOTHALT].an)           rgb(phase ? 40 : 0, 0, 0);         // rot blinkend: Not-Aus
-  else if (WiFi.status() == WL_CONNECTED)  rgb(0, anmeldungOk ? 6 : 0, anmeldungOk ? 0 : 6);  // gruen: alles gut, blau: HA fehlt
-  else if (apModus)                        rgb(phase ? 20 : 0, 0, phase ? 0 : 30);            // Einrichtung
-  else                                     rgb(0, 0, phase ? 30 : 0);                         // sucht
+  static uint32_t farbeAlt = 0xFFFFFFFF;
+  if (millis() - zuletzt >= 500) { zuletzt = millis(); phase = !phase; }
+  uint8_t r = 0, g = 0, b = 0;
+  if (EINGAENGE[IDX_NOTHALT].an)        { r = 60; }                    // Not-Aus: rot
+  else if (EINGAENGE[1].an)             { g = 60; }                    // Starttaster: gruen
+  else if (EINGAENGE[0].an)             { r = 60; g = 22; }            // Hauptschalter: orange
+  else if (WiFi.status() == WL_CONNECTED) { if (anmeldungOk) g = 3; else b = 6; }  // leise: alles gut / HA fehlt
+  else if (apModus)                     { if (phase) r = 20; else b = 30; }        // Einrichtung
+  else                                  { b = phase ? 30 : 0; }                    // sucht das WLAN
+  const uint32_t farbe = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+  if (farbe != farbeAlt) { farbeAlt = farbe; rgb(r, g, b); }
 }
 
 static void seriellPflegen() {
