@@ -9,7 +9,10 @@
     Pins     der Reihe nach an der Stiftleiste (Max' Verdrahtung, 6.12.2026):
              Stift 1 GP0 gruen, Stift 2 GP1 orange, Stift 3 GND, Stift 4 GP2
              rot, Stift 5 GP3 Hinweis, Stift 6 GP4 frei (frueher Ausgang 5),
-             Stift 7 GP5 Ton. Der Pico schaltet mit 3,3 V statt 5 V.
+             Stift 7 GP5 Ton. Der Pico schaltet mit 3,3 V statt 5 V - zu
+             wenig fuer die Module der Saeule. Darum gehen dieselben fuenf
+             Ausgaenge zusaetzlich seriell ueber Stift 6 (GP4) an einen
+             Arduino Mega, der sie mit 5 V schaltet (siehe fernSenden).
     Matrix   gibt es nicht. Die LED auf dem Pico blinkt, solange die Saeule
              ohne Netz und ohne Uhrzeit lebt (vorher: Punkt unten links), und
              ist sonst aus - sie steht in einem Schlafzimmer.
@@ -130,10 +133,12 @@
 #include <HTTPUpdate.h>
 #include "pico/time.h"
 #include "hardware/watchdog.h"
+#include "hardware/uart.h"
+#include "hardware/gpio.h"
 #include "arduino_secrets.h"
 #include "seite.h"
 
-static const char* VERSION  = "2.0.3";
+static const char* VERSION  = "2.1.0";
 static const char* BOARD    = "Raspberry Pi Pico W";
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -454,7 +459,7 @@ static Leuchte LEUCHTEN[] = {
   // Blitz-Warnleuchte, in 1.26.0 die LED im Not-Halt-Taster - der sitzt jetzt
   // an der Schaltbox. Wer die Zeile zurueckholt, setzt IDX_WARN wieder auf 4
   // und IDX_TON auf 5. Der Ton bleibt Nummer 6.
-  // {5, 4, "Not-Halt",    R_NOTHALT, "nothalt"},     (GP4, Stift 6 - frei)
+  // {5, 4, "Not-Halt",    R_NOTHALT, "nothalt"},     (GP4 ist jetzt die serielle Leitung zum Mega)
   {6, 5, "Ton",         R_TON,   "ton"    },
 };
 static const uint8_t ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
@@ -1036,7 +1041,37 @@ static void taktISR() {
   lampenStellen();
 }
 
+// ------------------------------------------------- Ausgaenge ueber zwei Draehte
+//
+// Der Pico schaltet mit 3,3 V, und damit ziehen die MOSFET-Module und das
+// Ton-Relais der Saeule nicht durch (Max, 6.12.2026). Darum gehen die fuenf
+// Ausgaenge zusaetzlich als ein Byte ueber eine serielle Leitung hinaus:
+// Stift 6 (GP4, UART1 TX) und GND - dahinter sitzt ein Arduino Mega, der sie
+// mit 5 V ausgibt (firmware/signalsaeule/mega-ausgaenge). Hundert Mal in der
+// Sekunde aus dem Zeitgeber, also im selben Takt wie die Pins selbst.
+//
+// Das Byte: 101x xxxx - oben die feste Kennung, unten Bit 0 gruen, 1 orange,
+// 2 rot, 3 Hinweis, 4 Ton. Ein gestoertes Byte faellt an der Kennung auf, und
+// bleibt die Leitung still, schaltet der Mega nach einer halben Sekunde alles
+// aus: fehlt die Steuerung, ist die Saeule dunkel - wie bisher.
+static const uint8_t FERN_PIN = 4;
+static const uint32_t FERN_BAUD = 115200;
+
+static void fernStarten() {
+  uart_init(uart1, FERN_BAUD);
+  gpio_set_function(FERN_PIN, GPIO_FUNC_UART);
+}
+
+static inline void fernSenden() {
+  uint8_t b = 0xA0;
+  for (uint8_t i = 0; i < STUFEN; i++) if (istAn[i]) b |= (uint8_t)(1 << i);
+  if (istAn[IDX_TON]) b |= 0x10;
+  // nie warten: ist der Sendepuffer voll, faellt dieses Byte eben aus
+  if (uart_is_writable(uart1)) uart_get_hw(uart1)->dr = b;
+}
+
 static bool taktRueckruf(struct repeating_timer*) {
+  fernSenden();
   taktISR();
   return true;                 // weiterlaufen
 }
@@ -2167,6 +2202,7 @@ void setup() {
   }
 
   Serial.begin(115200);
+  fernStarten();
   startGrundLesen();
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
