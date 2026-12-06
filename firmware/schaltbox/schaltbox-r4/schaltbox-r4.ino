@@ -9,11 +9,13 @@
 
   Verdrahtung
 
-    D2   Hauptschalter        Eingang, Schliesser nach GND
-    D3   Starttaster          Eingang, Schliesser nach GND
+  (Max' Belegung, 6.12.2026)
+
+    D1   LED im Starttaster   Ausgang, HIGH (5 V) = an
+    D2   Starttaster          Eingang, Schliesser nach GND
+    D3   Hauptschalter        Eingang, Schliesser nach GND
     D4   Not-Aus              Eingang, Schliesser nach GND
-    D5   LED im Starttaster   Ausgang, HIGH (5 V) = an
-    D6   LED im Not-Aus       Ausgang, HIGH (5 V) = an
+    D7   LED im Not-Aus       Ausgang, HIGH (5 V) = an
 
   Die Eingaenge haben den internen Pull-up: offen = HIGH = aus, geschlossen =
   LOW = an, entprellt ueber ENTPRELL_MS. Eingaenge und LEDs sind getrennt:
@@ -48,7 +50,7 @@
 #include "FspTimer.h"
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.5.0";
+static const char* VERSION  = "1.5.1";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -79,15 +81,15 @@ struct Leuchte {
 };
 
 static Eingang EINGAENGE[] = {
-  {"hauptschalter", "Hauptschalter", 2, false, false, 0, 0, 0},
-  {"start",         "Starttaster",   3, false, false, 0, 0, 0},
+  {"hauptschalter", "Hauptschalter", 3, false, false, 0, 0, 0},
+  {"start",         "Starttaster",   2, false, false, 0, 0, 0},
   {"nothalt",       "Not-Aus",       4, false, false, 0, 0, 0},
 };
 static const uint8_t EINGANG_ANZAHL = sizeof(EINGAENGE) / sizeof(EINGAENGE[0]);
 
 static Leuchte LEUCHTEN[] = {
-  {"start",   "LED Starttaster", 5, false, 0, 0, false},
-  {"nothalt", "LED Not-Aus",     6, false, 0, 0, false},
+  {"start",   "LED Starttaster", 1, false, 0, 0, false},
+  {"nothalt", "LED Not-Aus",     7, false, 0, 0, false},
 };
 static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 
