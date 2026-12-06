@@ -37,6 +37,10 @@
     POST /api/led/<start|nothalt>?an=1|0[&blinken=<ms>]
     POST /api/anmelden        sich sofort bei Home Assistant anmelden
     POST /api/neustart        neu starten (Antwort zuerst)
+    POST /api/update?url=http://...   Update ueber Funk (seit 1.5.2): der
+                              WLAN-Prozessor laedt eine .ota-Datei, prueft sie
+                              und spielt sie auf. Werkzeug:
+                              ../../signalsaeule/funkupdate.py --schaltbox
 
   Zugangsdaten: arduino_secrets.h (wie bei der Saeule, nicht im Repo).
   Die Netzteile dieses Sketches (WLAN-Aufbau, Server, Anmeldung, Wachhund)
@@ -48,9 +52,10 @@
 #include "Arduino_LED_Matrix.h"
 #include <WiFiS3.h>
 #include "FspTimer.h"
+#include <OTAUpdate.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.5.1";
+static const char* VERSION  = "1.5.2";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -118,6 +123,21 @@ static void startGrundLesen() {
   Serial.print("Start: ");
   Serial.println(startGrund);
 }
+
+// ------------------------------------------------------- Update ueber Funk
+//
+// Wie bei der Saeule (dort stehen die Gruende): Antwort zuerst, Arbeit danach;
+// waehrend des Ladens ist der Wachhund aus und beide LEDs sind aus. Scheitert
+// ein Schritt, laeuft die alte Fassung weiter, und Schritt und Zahl stehen in
+// /api/state unter "update".
+static OTAUpdate ota;
+static const char UPDATE_DATEI[] = "/update.bin";
+static char updateUrl[161] = "";
+static bool updateWunsch = false;
+static uint32_t updateAb = 0;
+static const char* updateStand = "bereit";   // bereit, laeuft, fehler
+static const char* updateSchritt = "";
+static int updateCode = 0;
 
 // ------------------------------------------------- Zeitgeber: lesen und stellen
 
@@ -314,6 +334,8 @@ static String stateJson() {
   s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
   s += ",\"wlan_versuche\":" + String(wlanVersuche);
   s += ",\"stille_neustarts\":" + String(stilleNeustarts);
+  s += ",\"update\":{\"stand\":\"" + String(updateStand) + "\",\"schritt\":\"" + String(updateSchritt)
+       + "\",\"code\":" + String(updateCode) + "}";
   s += ",\"ha_anmeldung\":{\"ok\":" + String(anmeldungOk ? "true" : "false");
   s += ",\"text\":" + jsonText(anmeldungText.c_str()) + "}";
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
@@ -673,6 +695,23 @@ static void httpBedienen() {
     anmeldungFruehestens = 0;
     haAnmelden();
     sendeJson(c, 200, stateJson());
+  } else if (pfad == "/api/update") {
+    const String url = argWert(ziel, "url");
+    if (!url.startsWith("http://") || url.length() >= sizeof(updateUrl)) {
+      sendeJson(c, 400, "{\"ok\":false,\"fehler\":\"url\"}");
+    } else if (updateWunsch) {
+      sendeJson(c, 400, "{\"ok\":false,\"fehler\":\"laeuft\"}");
+    } else {
+      url.toCharArray(updateUrl, sizeof(updateUrl));
+      updateWunsch = true;
+      updateAb = millis();
+      updateStand = "laeuft";
+      updateSchritt = "";
+      updateCode = 0;
+      Serial.print("Update ueber Funk: ");
+      Serial.println(updateUrl);
+      sendeJson(c, 200, "{\"ok\":true,\"update\":true}");
+    }
   } else if (pfad == "/api/neustart") {
     neustartWunsch = true;
     neustartAb = millis();
@@ -682,6 +721,43 @@ static void httpBedienen() {
   }
   c.flush();
   c.stop();
+}
+
+// ------------------------------------------------------- Update ausfuehren
+
+static bool updateOk(const char* schritt, int code, bool groesse = false) {
+  Serial.print("  ");
+  Serial.print(schritt);
+  Serial.print(": ");
+  Serial.println(code);
+  if (groesse ? code > 0 : code == OTAUpdate::OTA_ERROR_NONE) return true;
+  updateStand = "fehler";
+  updateSchritt = schritt;
+  updateCode = code;
+  return false;
+}
+
+static void updateFahren() {
+  updateWunsch = false;
+  const bool wdWar = wdScharf;
+  wdScharf = false;                    // das Laden blockiert
+  noInterrupts();
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = false; LEUCHTEN[i].takt = 0; }
+  interrupts();
+  if (updateOk("begin", ota.begin(UPDATE_DATEI))
+      && updateOk("laden", ota.download(updateUrl, UPDATE_DATEI), true)
+      && updateOk("pruefen", ota.verify())
+      && updateOk("aufspielen", ota.update(UPDATE_DATEI))) {
+    Serial.println("  aufgespielt, warte auf den Neustart");
+    Serial.flush();
+    delay(15000);
+    NVIC_SystemReset();
+  }
+  Serial.print("Update gescheitert bei ");
+  Serial.println(updateSchritt);
+  geaendert = true;
+  wdFrisch();
+  wdScharf = wdWar;
 }
 
 // ------------------------------------------------------------------ Wachen
@@ -774,6 +850,8 @@ void loop() {
     }
   }
   matrixZeigen();
+
+  if (updateWunsch && millis() - updateAb > 500) updateFahren();
 
   if (neustartWunsch && millis() - neustartAb > 500) {
     Serial.flush();

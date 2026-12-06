@@ -5,6 +5,8 @@
     ./funkupdate.py 192.168.1.81    # andere Adresse
     ./funkupdate.py --nur-bauen     # nur die .ota-Datei erzeugen
     ./funkupdate.py --vom-rechner   # Datei von diesem Rechner statt von HA anbieten
+    ./funkupdate.py --schaltbox     # statt der Saeule die Schaltbox auf dem UNO R4
+                                    # (firmware/schaltbox/schaltbox-r4, 192.168.1.81)
 
 Ablauf: Sketch uebersetzen, die .bin ins OTA-Format von Arduino packen
 (LZSS + Kopf mit Pruefsumme), die Datei nach Home Assistant legen
@@ -38,6 +40,13 @@ HA_DATEI = "signalsaeule.ota"
 HIER = pathlib.Path(__file__).resolve().parent
 SKETCH = HIER / "signalsaeule"
 BAU = HIER / "build"
+NAME = "Säule"
+if "--schaltbox" in sys.argv:
+    # dieselbe Hardware, derselbe Weg - nur ein anderer Sketch
+    SKETCH = HIER.parent / "schaltbox" / "schaltbox-r4"
+    BAU = HIER.parent / "schaltbox" / "build-r4"
+    HA_DATEI = "schaltbox-r4.ota"
+    NAME = "Schaltbox"
 FQBN = "arduino:renesas_uno:unor4wifi"
 MAGIC_UNOR4WIFI = 0x23411002          # USB-Kennung 2341:1002, prueft der WLAN-Prozessor
 
@@ -117,7 +126,7 @@ def ota_bauen(binaer: bytes) -> bytes:
 
 
 def fassung_im_sketch() -> str:
-    text = (SKETCH / "signalsaeule.ino").read_text(encoding="utf-8")
+    text = (SKETCH / f"{SKETCH.name}.ino").read_text(encoding="utf-8")
     alle = re.findall(r'VERSION\s*=\s*"([^"]+)"', text)
     return next(v for v in alle if not v.endswith("-test"))
 
@@ -142,9 +151,9 @@ def main() -> int:
     if bau.returncode:
         print(bau.stdout[-2000:], bau.stderr[-2000:])
         return 1
-    binaer = (BAU / "signalsaeule.ino.bin").read_bytes()
+    binaer = (BAU / f"{SKETCH.name}.ino.bin").read_bytes()
     ota = ota_bauen(binaer)
-    datei = BAU / "signalsaeule.ota"
+    datei = BAU / HA_DATEI
     datei.write_bytes(ota)
     soll = fassung_im_sketch()
     print(f"Fassung {soll}: {len(binaer)} Byte, als .ota {len(ota)} Byte")
@@ -154,11 +163,11 @@ def main() -> int:
 
     vorher = zustand(host)
     if not vorher:
-        print(f"Die Säule antwortet nicht unter {host}")
+        print(f"{NAME} antwortet nicht unter {host}")
         return 1
-    print(f"Säule hat {vorher.get('version')}")
+    print(f"{NAME} hat {vorher.get('version')}")
     if "update" not in vorher:
-        print("Diese Fassung kann kein Funk-Update (erst ab 1.27.0) - einmal per USB aufspielen")
+        print("Diese Fassung kann kein Funk-Update - einmal per USB aufspielen")
         return 1
 
     geholt = threading.Event()
@@ -225,7 +234,7 @@ def main() -> int:
             if gemeldet and u.get("stand") == "bereit" and z.get("uptime_s", 999) < 200:
                 ist = z.get("version")
                 if ist == soll:
-                    print(f"FERTIG nach {time.time() - start:.0f} s: Säule meldet {ist}, Startgrund {z.get('start_grund')!r}")
+                    print(f"FERTIG nach {time.time() - start:.0f} s: {NAME} meldet {ist}, Startgrund {z.get('start_grund')!r}")
                     return 0
                 print(f"Neu gestartet, aber Fassung {ist} statt {soll}")
                 return 1
