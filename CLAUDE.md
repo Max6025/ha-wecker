@@ -712,3 +712,50 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   Kennung). Den alten Eintrag loeschen und die Entitaeten des neuen auf die
   alten Namen (`og_zimmer_max_schaltbox_*`) umbenennen, sonst zeigen
   Dashboard und Automationen ins Leere.
+- **Die Saeule laeuft seit dem 6.12.2026 auf einem Raspberry Pi Pico W**
+  (Firmware 2.0.x, `firmware/signalsaeule/pico`, PlatformIO, Kern arduino-pico).
+  `pico/src/main.cpp` ist aus dem Sketch 1.27.0 entstanden und tut nach aussen
+  dasselbe; der Sketch fuer den Arduino bleibt liegen, wird aber nicht mehr
+  gepflegt. `arduino_secrets.h` und `seite.h` kommen weiter aus
+  `signalsaeule/` (`-I ../signalsaeule`). Was anders ist:
+  - **Pins GP3-GP7** = dieselben Nummern wie D3-D7 (gruen, orange, rot,
+    Hinweis, Ton), 3,3 V statt 5 V. Die Nummern 1-4 und 6 in `/api/state`
+    bleiben.
+  - **Keine Matrix.** Die LED auf dem Board blinkt nur bei "lebt, kein Netz,
+    keine Uhrzeit"; sie haengt am Funkchip, also nie aus der Unterbrechung
+    stellen (`matrixSpiegeln()` heisst noch so und laeuft in der Schleife).
+  - **Nie `WiFi.mode()` vor `WiFi.begin()`.** Der Kern haelt das fuer die
+    ESP-Schreibweise und laesst `begin()` sofort zurueckkehren; die Verbindung
+    kam dann "von selbst" nach dem Aufgeben, Server und Uhrzeit liefen 10 s
+    zu spaet an und die Saeule kam jedes Mal still hoch (gemessen).
+  - **Der Server gibt die Verbindung heraus, bevor die Anfrage da ist**
+    (`aufAnfrageWarten`), anders als der Koprozessor des R4.
+  - Zeitgeber: `add_repeating_timer_us(-10000, ...)`; Neustart aus der
+    Unterbrechung nur mit `watchdog_reboot`, sonst `rp2040.reboot()`.
+    Startgrund "Software" = Wachhund, /api/neustart oder Update.
+  - **Funk-Update:** `./funkupdate-pico.py [adresse]` - baut, legt die
+    `firmware.bin` nach `/config/www` in Home Assistant, die Saeule laedt sie
+    mit `HTTPUpdate` in den Dateibereich (darum `filesystem_size = 1m`) und
+    startet neu. Am 6.12.2026 dreimal gelungen (25-46 s), einmal mit echtem
+    Fassungswechsel 2.0.0 -> 2.0.1.
+  - **Startverhalten messen:** `werkzeug/starttest.py <adresse> [runden]`.
+    Stand 2.0.2: nach rund 15 s erreichbar, fast immer im zweiten WLAN-Anlauf
+    (der erste laeuft nach einem Warmstart in die 8-s-Frist), einmal 45 s.
+    **Ein Kaltstart an der Steckdose ist nicht gemessen.**
+- **Ersatz-Hardware uebernimmt den Eintrag** (2.24.0, `_ersatz_uebernehmen`
+  im Config-Flow, fuer Saeule, Garage und Box): meldet sich ein Geraet mit
+  neuer MAC und antwortet das einzige vorhandene derselben Art nicht mehr,
+  werden Eintrag, Geraet und Entitaeten (unique_id `MAC_schluessel`) auf die
+  neue MAC umgehaengt - alle Namen, der Verlauf und die Optionen bleiben.
+  Lebt das alte noch, wird ein zweites Geraet angelegt. Die Antwort an die
+  Firmware bleibt `already_configured`.
+- **Dasselbe Board, andere Aufgabe** (`_board_umgewidmet`): der Pico der
+  Schaltbox wurde am 6.12.2026 zur Saeule. Die MAC stand als Kennung am
+  Eintrag der Box; ohne Freigabe haette die Anmeldung der Saeule die Adresse
+  der **Box** ueberschrieben. Der alte Eintrag bekommt die Kennung
+  `<mac>-ehemals-<typ>` und wartet auf ein neues Board seiner Art.
+- **Die Selbstanmeldung geht vor einer Adresse aus dem Optionsdialog**
+  (2.24.1, `_adresse_nachziehen`). `coordinator.host` nimmt die Option vor
+  dem Eintrag; stand dort noch die alte Adresse, hiess es "Adresse steht" und
+  abgefragt wurde weiter die alte. Bei Max stand `http://192.168.1.81` in den
+  Optionen der Saeule.

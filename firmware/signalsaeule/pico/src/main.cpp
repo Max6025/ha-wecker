@@ -132,7 +132,7 @@
 #include "arduino_secrets.h"
 #include "seite.h"
 
-static const char* VERSION  = "2.0.0";
+static const char* VERSION  = "2.0.2";
 static const char* BOARD    = "Raspberry Pi Pico W";
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -1371,16 +1371,17 @@ static void wlanVerbinden() {
   Serial.print(" (Versuch ");
   Serial.print(wlanVersuche);
   Serial.print(") ");
-  WiFi.mode(WIFI_STA);
+  // KEIN WiFi.mode() davor: der Kern haelt das fuer die ESP-Schreibweise, und
+  // dann kehrt begin() sofort zurueck, statt auf die Verbindung zu warten. Am
+  // 6.12.2026 gemessen: "nicht erreichbar" nach 3 s, die Verbindung kam kurz
+  // danach von selbst - Server und Uhrzeit liefen erst 10 s spaeter an, und
+  // die Saeule kam jedes Mal still hoch.
   WiFi.setHostname(HOSTNAME);
-  WiFi.noLowPowerMode();           // sonst antwortet der Funkchip traege
-  // begin() wartet selbst bis zur Verbindung, hoechstens diese Frist. Ohne
-  // Warten (beginNoBlock) kam am Pico nie eine Verbindung zustande
-  // (Schaltbox, 5.12.2026).
-  WiFi.setTimeout(10000);
+  WiFi.setTimeout(4000);           // begin() wartet bis zum Doppelten davon
   WiFi.begin(WLAN_SSID, WLAN_PASS);
+  WiFi.noLowPowerMode();           // sonst antwortet der Funkchip traege
   wdFrisch();
-  for (int i = 0; i < 4 && WiFi.status() != WL_CONNECTED; i++) {
+  for (int i = 0; i < 2 && WiFi.status() != WL_CONNECTED; i++) {
     delay(500);
     Serial.print(".");
     wdFrisch();            // der Aufbau darf zehn Sekunden brauchen
@@ -2322,8 +2323,12 @@ void loop() {
     piepAn = false;
     statusSetzen(RUHE, false);   // Grundstellung ohne Ansage, aber dunkel
 
-    // Das WLAN blockiert hier gut zehn Sekunden; der Zeitgeber laeuft weiter.
-    wlanVerbinden();
+    // Das WLAN blockiert hier einige Sekunden; der Zeitgeber laeuft weiter.
+    // Etwa jeder zweite Warmstart braucht am Pico einen zweiten Anlauf
+    // (6.12.2026, fuenf Neustarts: zweimal 30 s, einmal 42 s bis zur ersten
+    // Antwort). Darum gleich hier bis zu dreimal versuchen, statt erst die
+    // Zeitsuche abzuwarten und dann im Betrieb neu anzufangen.
+    for (uint8_t anlauf = 0; anlauf < 3 && WiFi.status() != WL_CONNECTED; anlauf++) wlanVerbinden();
     // Die Zeit kommt vom WLAN-Koprozessor nicht im selben Augenblick wie die
     // Verbindung. Ein einziger Versuch ging ins Leere, und weil eine
     // unbekannte Zeit als Nachtruhe gilt, blieb die Saeule den ganzen Tag

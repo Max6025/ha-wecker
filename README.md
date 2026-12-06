@@ -309,7 +309,19 @@ Im Normalbetrieb zeigt die App nichts an und hat keine Daueranzeige. Ausnahmen:
 
 ---
 
-## 6. Signalsaeule (Arduino UNO R4 WiFi)
+## 6. Signalsaeule (Raspberry Pi Pico W, frueher Arduino UNO R4 WiFi)
+
+> **Seit dem 6.12.2026 steuert ein Raspberry Pi Pico W die Saeule**
+> (`firmware/signalsaeule/pico`, Firmware 2.0.x). Schnittstelle, Bilder und
+> Verhalten sind dieselben wie unten beschrieben. Unterschiede: die Ausgaenge
+> liegen an **GP3 gruen, GP4 orange, GP5 rot, GP6 Hinweis, GP7 Ton** (Stifte
+> 5, 6, 7, 9, 10; GND an Stift 3 und 8) und schalten mit 3,3 V; die LED-Matrix
+> gibt es nicht mehr - die LED auf dem Pico blinkt, solange die Saeule ohne
+> Netz und Uhrzeit laeuft, und ist sonst aus. Bauen und aufspielen:
+> `cd firmware/signalsaeule/pico && pio run -t upload` (beim ersten Mal BOOTSEL
+> halten), danach ueber Funk mit `firmware/signalsaeule/funkupdate-pico.py`.
+> Was im Folgenden zur Matrix und zum Koprozessor des Arduino steht, gilt nur
+> fuer den alten Sketch in `firmware/signalsaeule/signalsaeule`.
 
 Hardware: Rittal Signalsaeule SZ 2372.02.0 mit vier Leuchtelementen, dazu eine
 Blitz-Warnleuchte. Geschaltet wird ueber MOSFET-Leistungsstufen (F5305S,
