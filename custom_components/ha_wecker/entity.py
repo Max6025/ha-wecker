@@ -51,7 +51,7 @@ class WeckerEntity(Entity):
 
 
 class SaeuleEntity(CoordinatorEntity[SaeuleCoordinator]):
-    """Entitaet des Geraets "Signalsaeule" (Arduino UNO R4 WiFi)."""
+    """Entitaet des Geraets "Signalsaeule" (Raspberry Pi Pico W, bis 5.12.2026 Arduino UNO R4 WiFi)."""
 
     _attr_has_entity_name = True
 
@@ -64,7 +64,9 @@ class SaeuleEntity(CoordinatorEntity[SaeuleCoordinator]):
             identifiers={(DOMAIN, coordinator.mac)},
             name=coordinator.entry.title or "Signalsäule",
             manufacturer="Maximilian Starnberg",
-            model="Signalsäule (Arduino UNO R4 WiFi)",
+            # Die Firmware nennt ihr Board seit dem Umzug auf den Pico W (2.0.0);
+            # nur der alte Sketch fuer den Arduino schweigt dazu.
+            model=f"Signalsäule ({daten.get('board') or 'Arduino UNO R4 WiFi'})",
             sw_version=str(daten.get("version", "")),
             configuration_url=coordinator.url or None,
         )

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from unittest.mock import patch
 
 import re
 
@@ -3304,3 +3305,104 @@ async def test_box_nennt_ihre_hardware(hass: HomeAssistant, aioclient_mock) -> N
     assert hass.states.get("sensor.schaltbox_letzter_start").state == "Einschalten"
     geraet = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
     assert geraet.model == "Schaltbox (Raspberry Pi Pico W)"
+
+
+async def test_saeule_neue_hardware_uebernimmt_den_eintrag(hass: HomeAssistant, aioclient_mock) -> None:
+    """Die Saeule zieht auf ein anderes Board - der Eintrag bleibt, mit allen Namen.
+
+    Max, 6.12.2026: Pico W statt Arduino. Die MAC ist die Kennung; ohne das
+    Uebernehmen entstuende ein zweites Geraet, und das Dashboard zeigte auf
+    das tote alte. Antwortet das alte nicht mehr und meldet sich ein neues
+    derselben Art, werden Eintrag, Geraet und Entitaeten umgehaengt.
+    """
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+    alt = await _setup_saeule(hass, aioclient_mock)
+    reg = er.async_get(hass)
+    vorher = {e.entity_id for e in er.async_entries_for_config_entry(reg, alt.entry_id)}
+    assert "switch.signalsaeule_gruen" in vorher
+
+    # das alte Board ist weg, das neue antwortet unter einer anderen Adresse
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", exc=TimeoutError())
+    neu = saeule_state()
+    neu.update({"mac": "28:CD:C1:11:22:33", "board": "Raspberry Pi Pico W", "version": "2.0.0",
+                "ip": "192.168.1.201", "start_grund": "Strom"})
+    aioclient_mock.get("http://192.168.1.201/api/state", json=neu)
+
+    with patch("custom_components.ha_wecker.saeule.SaeuleCoordinator.async_start_events"):
+        ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"next_step_id": "saeule"}
+        )
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"name": "Signalsaeule", "host": "192.168.1.201"}
+        )
+        await hass.async_block_till_done()
+    assert ergebnis["type"] == "abort" and ergebnis["reason"] == "already_configured"
+
+    eintraege = hass.config_entries.async_entries(DOMAIN)
+    assert len(eintraege) == 1 and eintraege[0].entry_id == alt.entry_id
+    assert alt.unique_id == "28:cd:c1:11:22:33"
+    assert alt.data["host"] == "192.168.1.201"
+    nachher = {e.entity_id for e in er.async_entries_for_config_entry(reg, alt.entry_id)}
+    assert vorher <= nachher                       # kein Name hat sich geaendert
+    assert reg.async_get("switch.signalsaeule_gruen").unique_id.startswith("28:CD:C1:11:22:33_")
+    assert hass.states.get("switch.signalsaeule_gruen").state == "on"
+    assert hass.states.get("sensor.signalsaeule_hardware").state == "Raspberry Pi Pico W"
+    geraete = dr.async_entries_for_config_entry(dr.async_get(hass), alt.entry_id)
+    assert len(geraete) == 1
+    assert geraete[0].model == "Signalsäule (Raspberry Pi Pico W)"
+
+
+async def test_saeule_zweite_bleibt_eine_zweite(hass: HomeAssistant, aioclient_mock) -> None:
+    """Lebt die alte Saeule noch, ist eine neue ein zweites Geraet, kein Ersatz."""
+    await _setup_saeule(hass, aioclient_mock)
+    neu = saeule_state()
+    neu.update({"mac": "28:CD:C1:11:22:33", "ip": "192.168.1.201"})
+    aioclient_mock.get("http://192.168.1.201/api/state", json=neu)
+    with patch("custom_components.ha_wecker.saeule.SaeuleCoordinator.async_start_events"):
+        ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"next_step_id": "saeule"}
+        )
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"name": "Zweite", "host": "192.168.1.201"}
+        )
+        await hass.async_block_till_done()
+    assert ergebnis["type"] == "create_entry"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 2
+
+
+async def test_box_board_wird_zur_saeule(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der Pico der Schaltbox wird zur Saeule: dieselbe MAC, anderes Geraet.
+
+    Die Anmeldung darf nicht als "schon eingerichtet" bei der Schaltbox landen
+    (die bekaeme sonst die Adresse der Saeule), sondern uebernimmt den
+    Saeulen-Eintrag; der Eintrag der Box bleibt ohne Kennung stehen.
+    """
+    saeule = await _setup_saeule(hass, aioclient_mock)
+    box = MockConfigEntry(
+        domain=DOMAIN, title="Schaltbox", unique_id="28:cd:c1:13:5f:b1",
+        data={"typ": "box", "name": "Schaltbox", "host": "192.168.1.200"},
+    )
+    box.add_to_hass(hass)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", exc=TimeoutError())
+    neu = saeule_state()
+    neu.update({"mac": "28:CD:C1:13:5F:B1", "board": "Raspberry Pi Pico W", "ip": "192.168.1.200"})
+    aioclient_mock.get("http://192.168.1.200/api/state", json=neu)
+    with patch("custom_components.ha_wecker.saeule.SaeuleCoordinator.async_start_events"):
+        ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"next_step_id": "saeule"}
+        )
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"name": "Signalsaeule", "host": "192.168.1.200"}
+        )
+        await hass.async_block_till_done()
+    assert ergebnis["type"] == "abort"
+    assert saeule.unique_id == "28:cd:c1:13:5f:b1" and saeule.data["host"] == "192.168.1.200"
+    assert box.unique_id == "28:cd:c1:13:5f:b1-ehemals-box"
+    assert box.data["host"] == "192.168.1.200"      # unveraendert, nicht ueberschrieben
+    assert hass.states.get("switch.signalsaeule_gruen").state == "on"

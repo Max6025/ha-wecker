@@ -4,7 +4,7 @@ Drei Geraetetypen in einer Integration:
 - Wecker: die App meldet ihren Stand per Webhook (kein Dienst im Hintergrund,
           kein lokaler Server, nichts zum Abfragen). An ihm haengt der
           Weckablauf, der Hauptlicht und Saeule steuert - siehe ablauf.py.
-- Saeule: Signalsaeule am Arduino UNO R4 WiFi - Betriebsart Auto/Manuell/
+- Saeule: Signalsaeule am Raspberry Pi Pico W (frueher Arduino UNO R4 WiFi) - Betriebsart Auto/Manuell/
           Ampel/Drucker, Status mit Ansage, einzelne Leuchten, Selbstdiagnose.
           In der Betriebsart "Ampel" zeichnet sie die Garagenampel nach
           (ampel.py), in "Drucker" zeigt sie, wie es dem 3D-Drucker geht

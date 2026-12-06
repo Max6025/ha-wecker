@@ -5,7 +5,7 @@
         "title": "HA Wecker – was soll hinzugefügt werden?",
         "menu_options": {
           "wecker": "Wecker (Android-App)",
-          "saeule": "Signalsäule (Arduino UNO R4 WiFi)",
+          "saeule": "Signalsäule (Raspberry Pi Pico W)",
           "garage": "Garage (ESP32 an der Lichtschranke)",
           "box": "Schaltbox (Hauptschalter, Starttaster, Not-Aus)"
         }
@@ -19,7 +19,7 @@
       },
       "saeule": {
         "title": "Signalsäule einrichten",
-        "description": "Adresse der Signalsäule im Netz, z. B. 192.168.1.70. Die Säule zeigt das letzte Glied ihrer Adresse beim Start auf der LED-Matrix und hat unter dieser Adresse auch ihr eigenes Dashboard.",
+        "description": "Adresse der Signalsäule im Netz, z. B. 192.168.1.70. Normalerweise ist dieser Schritt nicht nötig: die Säule meldet sich selbst an. Unter ihrer Adresse hat sie auch ihr eigenes Dashboard.",
         "data": {
           "name": "Name",
           "host": "Adresse"

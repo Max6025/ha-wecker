@@ -15,3 +15,4 @@ __pycache__/
 firmware/*/*/arduino_secrets.h
 firmware/signalsaeule/build/
 firmware/schaltbox/include/zugang.h
+firmware/signalsaeule/pico/.pio/

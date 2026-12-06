@@ -121,7 +121,7 @@ td.z{width:18px} td.n{width:34%}
       <h2 id="leuchtenkopf">Leuchten einzeln</h2>
       <div class="schalter" id="lampen"></div>
       <div class="hinweis" id="lampenhinweis">Rechts steht der zurückgelesene Pin:
-        so sieht man auch ohne angeschlossenes Modul, ob der Arduino wirklich
+        so sieht man auch ohne angeschlossenes Modul, ob die Steuerung wirklich
         geschaltet hat.</div>
       <div class="warn schalter" style="margin-top:10px" id="warnschalter"></div>
       <div class="hinweis">Die Warnleuchte hat ihren eigenen Schalter und gilt in
@@ -147,7 +147,7 @@ td.z{width:18px} td.n{width:34%}
         <button id="diag" onclick="diagnose()"><span class="led"></span>Selbstdiagnose starten</button>
       </div>
       <table id="diagtab" style="margin-top:10px"></table>
-      <div class="hinweis">Die Diagnose prüft, was der Arduino selbst wissen kann:
+      <div class="hinweis">Die Diagnose prüft, was die Steuerung selbst wissen kann:
         WLAN, Speicher und ob jeder Ausgang seinen Pegel annimmt. Ob eine
         Leuchte wirklich brennt, sieht er nicht. Die Blitzleuchte blitzt dabei kurz, der Tongeber piept kurz.</div>
     </div>

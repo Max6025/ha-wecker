@@ -37,6 +37,9 @@ async def async_setup_entry(
                 SaeuleDiagnoseSensor(obj),
                 RssiSensor(obj),
                 UptimeSensor(obj),
+                SaeuleText(obj, "board", "Hardware", "mdi:chip"),
+                SaeuleText(obj, "version", "Firmware", "mdi:tag-outline"),
+                SaeuleText(obj, "start_grund", "Letzter Start", "mdi:restart"),
             ]
         )
         return
@@ -229,6 +232,38 @@ class UptimeSensor(SaeuleEntity, SensorEntity):
             "ip": self.daten.get("ip"),
             "version": self.daten.get("version"),
             "ereignisstrom": "verbunden" if self.coordinator.events_verbunden else "getrennt (Abfrage alle 10 s)",
+        }
+
+
+class SaeuleText(SaeuleEntity, SensorEntity):
+    """Ein Textwert aus /api/state: Hardware, Firmware, Grund des letzten Starts."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: SaeuleCoordinator, feld: str, name: str, icon: str) -> None:
+        super().__init__(coordinator, f"text_{feld}")
+        self._feld = feld
+        self._attr_name = name
+        self._attr_icon = icon
+
+    @property
+    def native_value(self) -> str | None:
+        wert = self.daten.get(self._feld)
+        if self._feld == "board" and not wert and self.daten:
+            return "Arduino UNO R4 WiFi"      # der alte Sketch nennt sein Board nicht
+        return str(wert) if wert not in (None, "") else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        if self._feld != "board":
+            return {}
+        # Die Belegung gehoert zur Hardware: je Board andere Pins
+        pins = {str(r.get("name")): r.get("gpio") for r in self.daten.get("relais") or []}
+        return {
+            "pins": pins,
+            "ip": self.daten.get("ip"),
+            "mac": self.daten.get("mac"),
+            "adresse_fest": self.daten.get("adresse_fest"),
         }
 
 

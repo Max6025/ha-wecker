@@ -5,7 +5,7 @@
         "title": "HA Wecker – what do you want to add?",
         "menu_options": {
           "wecker": "Alarm clock (Android app)",
-          "saeule": "Signal tower (Arduino UNO R4 WiFi)",
+          "saeule": "Signal tower (Raspberry Pi Pico W)",
           "garage": "Garage (ESP32 at the light barrier)",
           "box": "Switch box (ESP32-S3)"
         }
@@ -19,7 +19,7 @@
       },
       "saeule": {
         "title": "Set up signal tower",
-        "description": "Address of the signal tower on the network, e.g. 192.168.1.70. The tower shows the last part of its address on the LED matrix at start-up and serves its own dashboard there.",
+        "description": "Address of the signal tower on the network, e.g. 192.168.1.70. Usually not needed: the tower registers itself. It serves its own dashboard at this address.",
         "data": {
           "name": "Name",
           "host": "Address"

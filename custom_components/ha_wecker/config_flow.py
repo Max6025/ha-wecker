@@ -1,7 +1,7 @@
 """Einrichtung der HA-Wecker-Integration ueber die Oberflaeche.
 
 Erster Schritt ist ein Menue: Wecker (Android-App), Signalsaeule
-(Arduino UNO R4 WiFi) oder Garage (ESP32 an der Lichtschranke). Eine Relaisbox
+(Raspberry Pi Pico W, frueher Arduino UNO R4 WiFi) oder Garage (ESP32 an der Lichtschranke). Eine Relaisbox
 gab es bis November 2026 daneben; die Weckerlampe haengt seitdem am Wecker,
 siehe ablauf.py.
 
@@ -14,6 +14,8 @@ die Adresse (updates=... beim abort).
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 import voluptuous as vol
@@ -28,6 +30,8 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_NAME, CONF_WEBHOOK_ID
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .ablauf import ablauf_lesen
@@ -59,6 +63,8 @@ DEFAULT_NAME_BOX = "Schaltbox"
 
 
 
+_LOGGER = logging.getLogger(__name__)
+
 class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
     """Menue -> Wecker oder Signalsaeule."""
 
@@ -81,6 +87,80 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
         eintrag = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, mac)
         if eintrag is not None and eintrag.state is ConfigEntryState.SETUP_RETRY:
             self.hass.config_entries.async_schedule_reload(eintrag.entry_id)
+
+    def _board_umgewidmet(self, mac: str, typ: str) -> None:
+        """Dasselbe Board meldet sich als etwas anderes - den alten Eintrag loslassen.
+
+        Ein Pico, der gestern die Schaltbox war und heute die Saeule ist, traegt
+        dieselbe MAC. Ohne das hier hielte Home Assistant die Anmeldung fuer
+        "schon eingerichtet" und schriebe der **Schaltbox** die neue Adresse
+        ein. Der alte Eintrag bleibt stehen (sein Geraet ist weg), verliert
+        aber die Kennung; meldet sich spaeter ein neues Board seiner Art,
+        uebernimmt es ihn (`_ersatz_uebernehmen`).
+        """
+        eintrag = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, mac)
+        if eintrag is None or eintrag.data.get(CONF_TYP, TYP_WECKER) == typ:
+            return
+        _LOGGER.warning(
+            "Das Board %s war \"%s\" und meldet sich jetzt als %s - der alte Eintrag wird freigegeben",
+            mac, eintrag.title, typ,
+        )
+        self.hass.config_entries.async_update_entry(
+            eintrag, unique_id=f"{mac}-ehemals-{eintrag.data.get(CONF_TYP)}"
+        )
+
+    async def _ersatz_uebernehmen(
+        self, typ: str, mac: str, mac_roh: str, host: str, abfragen: Any
+    ) -> ConfigFlowResult | None:
+        """Neue Hardware fuer ein vorhandenes Geraet: den Eintrag uebernehmen.
+
+        Die MAC ist die Kennung. Wird das Board getauscht (Saeule vom Arduino
+        auf den Pico W, 6.12.2026; die Schaltbox einen Tag vorher), kaeme
+        sonst ein zweites Geraet mit neuen Namen - Dashboard, Automationen,
+        Verlauf und die Einstellungen des Eintrags zeigten ins Leere, und das
+        alte stuende fuer immer als "nicht verfuegbar" daneben.
+
+        Ein Ersatz ist es nur, wenn es genau einen Eintrag dieser Art gibt und
+        dessen Geraet unter seiner Adresse nicht mehr antwortet (oder dort
+        jetzt das neue sitzt). Lebt das alte noch, ist das hier ein zweites
+        Geraet und wird ganz normal angelegt.
+        """
+        alte = [e for e in self._async_current_entries() if e.data.get(CONF_TYP) == typ]
+        if len(alte) != 1:
+            return None
+        alt = alte[0]
+        if not alt.unique_id or alt.unique_id == mac:
+            return None
+        alt_host = str(alt.data.get(CONF_HOST) or "")
+        if alt_host and alt_host != host:
+            try:
+                # kurz fragen: das neue Geraet wartet waehrenddessen auf unsere Antwort
+                async with asyncio.timeout(3):
+                    lebt = await abfragen(self.hass, alt_host)
+            except Exception:  # noqa: BLE001 - nicht erreichbar heisst: es ist weg
+                lebt = None
+            if lebt is not None and str(lebt.get("mac") or "").lower() != mac:
+                return None
+        _LOGGER.warning(
+            "%s: neue Hardware %s ersetzt %s - Eintrag \"%s\" wird uebernommen (Adresse %s)",
+            typ, mac, alt.unique_id, alt.title, host,
+        )
+        entitaeten = er.async_get(self.hass)
+        for e in er.async_entries_for_config_entry(entitaeten, alt.entry_id):
+            praefix, _, rest = e.unique_id.partition("_")
+            if ":" in praefix and rest:          # nur was an der MAC haengt
+                entitaeten.async_update_entity(e.entity_id, new_unique_id=f"{mac_roh}_{rest}")
+        geraete = dr.async_get(self.hass)
+        for g in dr.async_entries_for_config_entry(geraete, alt.entry_id):
+            neu = {(d, mac_roh) if d == DOMAIN and ":" in k else (d, k) for d, k in g.identifiers}
+            if neu != g.identifiers:
+                geraete.async_update_device(g.id, new_identifiers=neu)
+        self.hass.config_entries.async_update_entry(
+            alt, unique_id=mac, data={**alt.data, CONF_HOST: host}
+        )
+        self.hass.config_entries.async_schedule_reload(alt.entry_id)
+        # Die Firmware liest "already_configured" als "Adresse steht"
+        return self.async_abort(reason="already_configured")
 
     # --- Menue -----------------------------------------------------------
 
@@ -105,7 +185,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
         schema = vol.Schema({vol.Optional(CONF_NAME, default=DEFAULT_NAME_WECKER): str})
         return self.async_show_form(step_id="wecker", data_schema=schema)
 
-    # --- Signalsaeule (Arduino UNO R4 WiFi) ------------------------------
+    # --- Signalsaeule (Pico W, frueher Arduino UNO R4 WiFi) ------------------------------
 
     async def async_step_saeule(
         self, user_input: dict[str, Any] | None = None
@@ -126,9 +206,15 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_HOST] = "keine_saeule"
             else:
                 mac = str(daten.get("mac") or host).lower()
+                self._board_umgewidmet(mac, TYP_SAEULE)
                 await self.async_set_unique_id(mac)
                 self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+                ersatz = await self._ersatz_uebernehmen(
+                    TYP_SAEULE, mac, str(daten.get("mac") or mac), host, saeule_abfragen
+                )
+                if ersatz is not None:
+                    return ersatz
                 name = (user_input.get(CONF_NAME) or DEFAULT_NAME_SAEULE).strip() or DEFAULT_NAME_SAEULE
                 return self.async_create_entry(
                     title=name,
@@ -164,10 +250,16 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_HOST] = "keine_garage"
             else:
                 mac = str(daten.get("mac") or host).lower()
+                self._board_umgewidmet(mac, TYP_GARAGE)
                 await self.async_set_unique_id(mac)
                 # Meldet sich der ESP mit neuer IP noch einmal, wird nur die Adresse nachgezogen
                 self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+                ersatz = await self._ersatz_uebernehmen(
+                    TYP_GARAGE, mac, str(daten.get("mac") or mac), host, garage_abfragen
+                )
+                if ersatz is not None:
+                    return ersatz
                 name = (user_input.get(CONF_NAME) or DEFAULT_NAME_GARAGE).strip() or DEFAULT_NAME_GARAGE
                 return self.async_create_entry(
                     title=name,
@@ -207,9 +299,15 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_HOST] = "keine_box"
             else:
                 mac = str(daten.get("mac") or host).lower()
+                self._board_umgewidmet(mac, TYP_BOX)
                 await self.async_set_unique_id(mac)
                 self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+                ersatz = await self._ersatz_uebernehmen(
+                    TYP_BOX, mac, str(daten.get("mac") or mac), host, box_abfragen
+                )
+                if ersatz is not None:
+                    return ersatz
                 name = (user_input.get(CONF_NAME) or DEFAULT_NAME_BOX).strip() or DEFAULT_NAME_BOX
                 return self.async_create_entry(
                     title=name,

@@ -1,4 +1,4 @@
-"""Verbindung zur Signalsaeule (Arduino UNO R4 WiFi).
+"""Verbindung zur Signalsaeule (Raspberry Pi Pico W, bis 5.12.2026 Arduino UNO R4 WiFi).
 
 Die Saeule meldet unter /api/state eine Liste "relais" (vier Stufen und die
 Blitz-Warnleuchte), nimmt Befehle als POST entgegen und haelt auf einem

@@ -10,7 +10,7 @@ TYP_GARAGE = "garage"      # Garagen-ESP "VAN206 LS" an der Lichtschranke, siehe
 TYP_BOX = "box"            # Schaltbox (ESP32-S3): Hauptschalter, Starttaster, Not-Aus, siehe box.py
 BOX_ABFRAGE_S = 15
 
-# Signalsaeule (Arduino UNO R4 WiFi). Sie schiebt jede Aenderung ueber den
+# Signalsaeule (Raspberry Pi Pico W, frueher Arduino UNO R4 WiFi). Sie schiebt jede Aenderung ueber den
 # Ereignisstrom, die Abfrage ist nur die Rueckfallebene.
 CONF_HOST = "host"
 SAEULE_ABFRAGE_S = 15
