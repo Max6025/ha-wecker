@@ -760,3 +760,26 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   dem Eintrag; stand dort noch die alte Adresse, hiess es "Adresse steht" und
   abgefragt wurde weiter die alte. Bei Max stand `http://192.168.1.81` in den
   Optionen der Saeule.
+- **Stand 6.12.2026 abends: die Saeule ist ausser Betrieb, die Schaltbox laeuft
+  auf dem UNO R4 WiFi.** Am Pico (3,3 V) schalteten die MOSFET-Module und das
+  Ton-Relais der Saeule nicht; ein Arduino Mega als 5-V-Stufe dahinter
+  (`mega-ausgaenge`, Pico 2.1.0 - beides nie am Geraet gelaufen) war defekt
+  (nimmt keinen Sketch an). Max: Saeule in Home Assistant **deaktiviert**
+  (Eintrag bleibt, `disabled_by: user`) und aus dem Dashboard genommen
+  (aufgehoben in `ha-dashboard-max/aus/saeule-dashboard.yaml`), bis ein neuer
+  UNO R4 kommt - dann wieder der Sketch `signalsaeule/signalsaeule` darauf,
+  Eintrag aktivieren, Dashboard-Bloecke zurueck, den Saeulen-Teil der
+  Automation "KI · Garage" wieder einschalten.
+- **Schaltbox auf dem UNO R4 WiFi** (`firmware/schaltbox/schaltbox-r4`,
+  Firmware 1.5.0, 192.168.1.81 - der R4, der vorher die Saeule war). D2
+  Hauptschalter, D3 Starttaster, D4 Not-Aus (Schliesser nach GND), D5 LED
+  Starttaster, D6 LED Not-Aus (5 V). Gelesen und geschaltet wird im Zeitgeber
+  (100 Hz); Netzteile aus dem Saeulen-Sketch. Bauen:
+  `arduino-cli compile -b arduino:renesas_uno:unor4wifi schaltbox-r4`, dann
+  `upload -p <Port>`; `arduino_secrets.h` liegt daneben (nicht im Repo).
+  Drei Neustarts gemessen: 12-13 s bis erreichbar, je ein WLAN-Versuch.
+- **Kennungen freimachen, wenn ein Board die Aufgabe wechselt**
+  (`_kennung_freimachen`, 2.24.2). Saeule und Box benutzen beide `MAC_rssi`;
+  als der R4 der Saeule zur Box wurde, antwortete Home Assistant mit 500
+  ("Unique id ... already in use"). Entitaeten und Geraet der alten Art
+  bekommen `ehemals-` davor.
