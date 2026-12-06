@@ -3318,6 +3318,9 @@ async def test_saeule_neue_hardware_uebernimmt_den_eintrag(hass: HomeAssistant, 
     from homeassistant.helpers import device_registry as dr, entity_registry as er
 
     alt = await _setup_saeule(hass, aioclient_mock)
+    # eine von Hand eingetragene Adresse des alten Boards darf nicht vorgehen
+    hass.config_entries.async_update_entry(alt, options={"host": "http://192.168.1.70"})
+    await hass.async_block_till_done()
     reg = er.async_get(hass)
     vorher = {e.entity_id for e in er.async_entries_for_config_entry(reg, alt.entry_id)}
     assert "switch.signalsaeule_gruen" in vorher
@@ -3345,6 +3348,7 @@ async def test_saeule_neue_hardware_uebernimmt_den_eintrag(hass: HomeAssistant, 
     assert len(eintraege) == 1 and eintraege[0].entry_id == alt.entry_id
     assert alt.unique_id == "28:cd:c1:11:22:33"
     assert alt.data["host"] == "192.168.1.201"
+    assert "host" not in alt.options
     nachher = {e.entity_id for e in er.async_entries_for_config_entry(reg, alt.entry_id)}
     assert vorher <= nachher                       # kein Name hat sich geaendert
     assert reg.async_get("switch.signalsaeule_gruen").unique_id.startswith("28:CD:C1:11:22:33_")

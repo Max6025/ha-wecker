@@ -88,6 +88,23 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
         if eintrag is not None and eintrag.state is ConfigEntryState.SETUP_RETRY:
             self.hass.config_entries.async_schedule_reload(eintrag.entry_id)
 
+    def _adresse_nachziehen(self, mac: str, host: str) -> None:
+        """Meldet sich ein Geraet selbst, gilt seine Adresse - auch vor einer von Hand.
+
+        Die Adresse aus dem Optionsdialog geht vor der des Eintrags
+        (`coordinator.host`). Stand dort noch eine alte, lief die
+        Selbstanmeldung ins Leere: "Adresse steht", und abgefragt wurde weiter
+        die alte (6.12.2026, Saeule nach dem Umzug auf den Pico).
+        """
+        eintrag = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, mac)
+        if eintrag is None or CONF_HOST not in eintrag.options:
+            return
+        if host_zu_url(str(eintrag.options[CONF_HOST])) == host_zu_url(host):
+            return
+        self.hass.config_entries.async_update_entry(
+            eintrag, options={k: v for k, v in eintrag.options.items() if k != CONF_HOST}
+        )
+
     def _board_umgewidmet(self, mac: str, typ: str) -> None:
         """Dasselbe Board meldet sich als etwas anderes - den alten Eintrag loslassen.
 
@@ -155,8 +172,11 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
             neu = {(d, mac_roh) if d == DOMAIN and ":" in k else (d, k) for d, k in g.identifiers}
             if neu != g.identifiers:
                 geraete.async_update_device(g.id, new_identifiers=neu)
+        # Auch eine von Hand eingetragene Adresse (Optionen) gehoert zum alten
+        # Board - sie ginge sonst vor und der Eintrag fragte weiter ins Leere.
         self.hass.config_entries.async_update_entry(
-            alt, unique_id=mac, data={**alt.data, CONF_HOST: host}
+            alt, unique_id=mac, data={**alt.data, CONF_HOST: host},
+            options={k: v for k, v in alt.options.items() if k != CONF_HOST},
         )
         self.hass.config_entries.async_schedule_reload(alt.entry_id)
         # Die Firmware liest "already_configured" als "Adresse steht"
@@ -208,6 +228,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 mac = str(daten.get("mac") or host).lower()
                 self._board_umgewidmet(mac, TYP_SAEULE)
                 await self.async_set_unique_id(mac)
+                self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort
                 self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
                 ersatz = await self._ersatz_uebernehmen(
@@ -253,6 +274,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._board_umgewidmet(mac, TYP_GARAGE)
                 await self.async_set_unique_id(mac)
                 # Meldet sich der ESP mit neuer IP noch einmal, wird nur die Adresse nachgezogen
+                self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort
                 self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
                 ersatz = await self._ersatz_uebernehmen(
@@ -301,6 +323,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 mac = str(daten.get("mac") or host).lower()
                 self._board_umgewidmet(mac, TYP_BOX)
                 await self.async_set_unique_id(mac)
+                self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort
                 self._wartenden_wecken(mac)
                 self._abort_if_unique_id_configured(updates={CONF_HOST: host})
                 ersatz = await self._ersatz_uebernehmen(
