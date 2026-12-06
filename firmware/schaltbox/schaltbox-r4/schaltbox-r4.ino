@@ -1,0 +1,780 @@
+/*
+  Schaltbox - Arduino UNO R4 WiFi
+  ---------------------------------------------------------------------------
+  Die Box mit Hauptschalter, Starttaster und Not-Aus, seit dem 6.12.2026 auf
+  dem UNO R4 WiFi, der vorher die Signalsaeule gesteuert hat (Max). Der R4
+  schaltet mit 5 V - damit ziehen die Module an den LEDs sicher durch, was
+  am Pico W (3,3 V) nicht ging. Nach aussen dieselbe Schnittstelle wie die
+  Fassungen fuer ESP32 und Pico in ../src/main.cpp ("typ":"box").
+
+  Verdrahtung
+
+    D2   Hauptschalter        Eingang, Schliesser nach GND
+    D3   Starttaster          Eingang, Schliesser nach GND
+    D4   Not-Aus              Eingang, Schliesser nach GND
+    D5   LED im Starttaster   Ausgang, HIGH (5 V) = an
+    D6   LED im Not-Aus       Ausgang, HIGH (5 V) = an
+
+  Die Eingaenge haben den internen Pull-up: offen = HIGH = aus, geschlossen =
+  LOW = an, entprellt ueber ENTPRELL_MS. Eingaenge und LEDs sind getrennt:
+  kein Eingang schaltet von selbst eine LED, das macht Home Assistant.
+
+  Die Matrix zeigt die drei Eingaenge als Balken (links Hauptschalter, Mitte
+  Starttaster, rechts Not-Aus) und unten links einen Punkt, solange das WLAN
+  fehlt.
+
+  Gelesen und geschaltet wird im Zeitgeber, hundert Mal je Sekunde - beim R4
+  haelt jede Anfrage aus dem Netz die Schleife leicht 200 ms auf, und ein
+  Blinktakt oder ein kurzer Tastendruck darf daran nicht haengen.
+
+  HTTP (Port 80)
+    GET  /                    kleine Seite
+    GET  /api/state           Zustand als JSON, "typ":"box"
+    GET  /api/ping            {"ok":true,"typ":"box"}
+    GET  :8081/api/events     Ereignisstrom (SSE), bei jeder Aenderung
+    POST /api/led/<start|nothalt>?an=1|0[&blinken=<ms>]
+    POST /api/anmelden        sich sofort bei Home Assistant anmelden
+    POST /api/neustart        neu starten (Antwort zuerst)
+
+  Zugangsdaten: arduino_secrets.h (wie bei der Saeule, nicht im Repo).
+  Die Netzteile dieses Sketches (WLAN-Aufbau, Server, Anmeldung, Wachhund)
+  stammen aus dem Saeulen-Sketch - die Gruende fuer jede Vorkehrung stehen
+  dort und in CLAUDE.md.
+*/
+
+#include "ArduinoGraphics.h"
+#include "Arduino_LED_Matrix.h"
+#include <WiFiS3.h>
+#include "FspTimer.h"
+#include "arduino_secrets.h"
+
+static const char* VERSION  = "1.5.0";
+static const char* BOARD    = "Arduino UNO R4 WiFi";
+static const char* HOSTNAME = "schaltbox";
+static const uint16_t SSE_PORT = 8081;
+static const uint32_t ENTPRELL_MS = 30;
+static const uint16_t TAKT_MIN_MS = 100;
+static const uint16_t TAKT_MAX_MS = 60000;
+
+// Alle Typen vor der ersten Funktion (arduino-cli setzt seine Prototypen davor)
+struct Eingang {
+  const char* key;
+  const char* name;
+  uint8_t pin;
+  volatile bool an;          // entprellt: Kontakt geschlossen
+  volatile bool roh;
+  volatile uint32_t rohSeit;
+  volatile uint32_t seit;    // millis() der letzten Aenderung
+  volatile uint32_t zaehler; // wie oft "an" seit dem Start
+};
+
+struct Leuchte {
+  const char* key;
+  const char* name;
+  uint8_t pin;
+  volatile bool an;          // gewuenscht (logisch)
+  volatile uint16_t takt;    // Periode in ms, 0 = dauerhaft
+  volatile uint32_t ab;      // ab wann der Takt zaehlt
+  volatile bool live;        // was gerade am Pin steht
+};
+
+static Eingang EINGAENGE[] = {
+  {"hauptschalter", "Hauptschalter", 2, false, false, 0, 0, 0},
+  {"start",         "Starttaster",   3, false, false, 0, 0, 0},
+  {"nothalt",       "Not-Aus",       4, false, false, 0, 0, 0},
+};
+static const uint8_t EINGANG_ANZAHL = sizeof(EINGAENGE) / sizeof(EINGAENGE[0]);
+
+static Leuchte LEUCHTEN[] = {
+  {"start",   "LED Starttaster", 5, false, 0, 0, false},
+  {"nothalt", "LED Not-Aus",     6, false, 0, 0, false},
+};
+static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
+
+ArduinoLEDMatrix matrix;
+WiFiServer server(80);
+WiFiServer sseServer(SSE_PORT);
+
+static volatile bool geaendert = false;     // ein Eingang hat gewechselt
+static uint32_t schleifeBegann = 0;
+
+// ------------------------------------------------------------ Startgrund
+
+static char startGrund[48] = "unbekannt";
+
+static void startGrundLesen() {
+  const uint8_t r0 = R_SYSTEM->RSTSR0;
+  const uint16_t r1 = R_SYSTEM->RSTSR1;
+  const char* t = "Taster oder unbekannt";
+  if (r0 & 0x01) t = "Strom";
+  else if (r0 & 0x0E) t = "Unterspannung";
+  else if (r1 & 0x04) t = "Software";
+  else if (r1 & 0x03) t = "Watchdog";
+  strncpy(startGrund, t, sizeof(startGrund) - 1);
+  if (r0) R_SYSTEM->RSTSR0 = 0;       // sonst erbt der naechste Start die Flags
+  if (r1) R_SYSTEM->RSTSR1 = 0;
+  Serial.print("Start: ");
+  Serial.println(startGrund);
+}
+
+// ------------------------------------------------- Zeitgeber: lesen und stellen
+
+static const uint32_t WD_FRIST_MS = 45000;
+static volatile bool wdScharf = false;
+static void wdFrisch() { schleifeBegann = millis(); }
+
+static bool imTakt(uint16_t takt, uint32_t ab) {
+  if (!takt) return true;
+  return ((millis() - ab) % takt) < (takt / 2u);
+}
+
+FspTimer taktgeber;
+
+static void taktISR(timer_callback_args_t*) {
+  // Haengt die Hauptschleife, startet das Geraet neu (wie die Saeule)
+  if (wdScharf && (uint32_t)(millis() - schleifeBegann) > WD_FRIST_MS) {
+    wdScharf = false;
+    NVIC_SystemReset();
+  }
+  const uint32_t jetzt = millis();
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) {
+    Eingang& e = EINGAENGE[i];
+    const bool roh = digitalRead(e.pin) == LOW;       // Schliesser nach GND
+    if (roh != e.roh) {
+      e.roh = roh;
+      e.rohSeit = jetzt;
+    } else if (roh != e.an && jetzt - e.rohSeit >= ENTPRELL_MS) {
+      e.an = roh;
+      e.seit = jetzt;
+      if (roh) e.zaehler = e.zaehler + 1;
+      geaendert = true;
+    }
+  }
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+    Leuchte& l = LEUCHTEN[i];
+    const bool soll = l.an && imTakt(l.takt, l.ab);
+    if (soll != l.live) {
+      l.live = soll;
+      digitalWrite(l.pin, soll ? HIGH : LOW);
+    }
+  }
+}
+
+static bool taktgeberStarten() {
+  uint8_t typ;
+  int8_t kanal = FspTimer::get_available_timer(typ);
+  if (kanal < 0) {
+    FspTimer::force_use_of_pwm_reserved_timer();
+    kanal = FspTimer::get_available_timer(typ, true);
+  }
+  if (kanal < 0) return false;
+  if (!taktgeber.begin(TIMER_MODE_PERIODIC, typ, (uint8_t)kanal, 100.0f, 0.0f, taktISR, nullptr))
+    return false;
+  if (!taktgeber.setup_overflow_irq()) return false;
+  if (!taktgeber.open()) return false;
+  return taktgeber.start();
+}
+
+// ------------------------------------------------------------------ Matrix
+
+static void matrixZeigen() {
+  static uint8_t zuletzt = 0xFF;
+  uint8_t sig = 0;
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) if (EINGAENGE[i].an) sig |= (uint8_t)(1 << i);
+  if (WiFi.status() != WL_CONNECTED) sig |= 0x80;
+  if (sig == zuletzt) return;
+  zuletzt = sig;
+  matrix.beginDraw();
+  matrix.clear();
+  matrix.noStroke();
+  matrix.fill(0xFFFFFF);
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
+    if (sig & (1 << i)) matrix.rect(1 + i * 4, 1, 2, 5);
+  if (sig & 0x80) matrix.rect(0, 7, 1, 1);          // kein WLAN
+  matrix.endDraw();
+}
+
+// -------------------------------------------------------------------- WLAN
+
+static const unsigned long STILLE_MS = 180000;
+static const unsigned long STILLE_PAUSE_MS = 300000;
+static unsigned long letzteAnfrage = 0;
+static unsigned long stilleZuletzt = 0;
+static uint16_t stilleNeustarts = 0;
+static const uint8_t WLAN_FEHL_BIS_NEUSTART = 3;
+static uint16_t wlanVersuche = 0;
+static uint16_t wlanVerbindungen = 0;
+static uint8_t  wlanFehl = 0;
+static bool serverLaeuft = false;
+static unsigned long verbundenSeit = 0;
+
+static const unsigned long ANMELDUNG_TAG_MS = 86400000UL;
+static const unsigned long ANMELDUNG_PAUSE_MS = 120000UL;
+static const unsigned long ANMELDUNG_SCHONZEIT_MS = 15000;
+static const unsigned long ANMELDUNG_NACHSICHT_MS = 90000;
+static unsigned long anmeldungZuletzt = 0;
+static unsigned long anmeldungFruehestens = 0;
+static unsigned long anmeldungPause = 0;
+static bool anmeldungOk = false;
+static String anmeldungText = "noch nicht versucht";
+static bool anmeldungLaeuft = false;
+
+static bool adresseDa() {
+  return WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] != 0;
+}
+
+// Der Server startet, sobald die Verbindung steht - ohne jede Bedingung.
+static void serverSicherstellen() {
+  if (serverLaeuft || WiFi.status() != WL_CONNECTED) return;
+  server.begin();
+  sseServer.begin();
+  serverLaeuft = true;
+  wlanVerbindungen++;
+  Serial.print("Server laeuft, IP ");
+  Serial.println(WiFi.localIP());
+  anmeldungZuletzt = 0;
+  anmeldungFruehestens = millis() + ANMELDUNG_SCHONZEIT_MS;
+  verbundenSeit = millis();
+}
+
+static void wlanVerbinden() {
+  if (WiFi.status() == WL_CONNECTED) { serverSicherstellen(); return; }
+  wlanVersuche++;
+  Serial.print("WLAN ");
+  Serial.print(WLAN_SSID);
+  Serial.print(" (Versuch ");
+  Serial.print(wlanVersuche);
+  Serial.print(") ");
+  WiFi.setHostname(HOSTNAME);
+  WiFi.begin(WLAN_SSID, WLAN_PASS);
+  for (int i = 0; i < 20 && WiFi.status() != WL_CONNECTED; i++) {
+    delay(500);
+    Serial.print(".");
+    wdFrisch();
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    for (uint8_t i = 0; i < 20 && WiFi.localIP()[0] == 0; i++) { delay(250); wdFrisch(); }
+    Serial.print(" verbunden, RSSI ");
+    Serial.print(WiFi.RSSI());
+    Serial.print(", IP ");
+    Serial.println(WiFi.localIP());
+    wlanFehl = 0;
+    serverSicherstellen();
+  } else {
+    Serial.println(" nicht erreichbar");
+    if (++wlanFehl >= WLAN_FEHL_BIS_NEUSTART) {
+      wlanFehl = 0;
+      Serial.println("WLAN-Koprozessor wird neu gestartet");
+      WiFi.end();
+      serverLaeuft = false;
+      delay(1500);
+      wdFrisch();
+    }
+  }
+}
+
+// -------------------------------------------------------------------- JSON
+
+static String jsonText(const char* s) {
+  String out = "\"";
+  for (const char* p = s; *p; p++) {
+    if (*p == '"' || *p == '\\') { out += '\\'; out += *p; }
+    else if ((unsigned char)*p < 0x20) out += ' ';
+    else out += *p;
+  }
+  out += '"';
+  return out;
+}
+
+extern "C" char* sbrk(int incr);
+static int freierRam() {
+  char oben;
+  return &oben - reinterpret_cast<char*>(sbrk(0));
+}
+
+static String stateJson() {
+  String s;
+  s.reserve(1300);
+  s += "{\"name\":\"Schaltbox\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
+  s += ",\"board\":\"" + String(BOARD) + "\"";
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  char puffer[20];
+  snprintf(puffer, sizeof(puffer), "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]);
+  s += ",\"mac\":\"" + String(puffer) + "\"";
+  s += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
+  s += ",\"rssi\":" + String(WiFi.RSSI());
+  s += ",\"uptime_s\":" + String(millis() / 1000);
+  s += ",\"events_port\":" + String(SSE_PORT);
+  s += ",\"ram_frei\":" + String(freierRam());
+  s += ",\"start_grund\":" + jsonText(startGrund);
+  s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
+  s += ",\"wlan_versuche\":" + String(wlanVersuche);
+  s += ",\"stille_neustarts\":" + String(stilleNeustarts);
+  s += ",\"ha_anmeldung\":{\"ok\":" + String(anmeldungOk ? "true" : "false");
+  s += ",\"text\":" + jsonText(anmeldungText.c_str()) + "}";
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
+    s += ",\"" + String(EINGAENGE[i].key) + "\":" + String(EINGAENGE[i].an ? "true" : "false");
+  s += ",\"eingaenge\":[";
+  const uint32_t jetzt = millis();
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) {
+    const Eingang& e = EINGAENGE[i];
+    if (i) s += ",";
+    s += "{\"key\":\"" + String(e.key) + "\",\"name\":\"" + String(e.name) + "\",\"gpio\":" + String(e.pin);
+    s += ",\"an\":" + String(e.an ? "true" : "false");
+    s += ",\"pegel\":" + String(digitalRead(e.pin));
+    s += ",\"seit_s\":" + String((jetzt - e.seit) / 1000);
+    s += ",\"zaehler\":" + String(e.zaehler) + "}";
+  }
+  s += "],\"leds\":[";
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+    const Leuchte& l = LEUCHTEN[i];
+    if (i) s += ",";
+    s += "{\"key\":\"" + String(l.key) + "\",\"name\":\"" + String(l.name) + "\",\"gpio\":" + String(l.pin);
+    s += ",\"an\":" + String(l.an ? "true" : "false");
+    s += ",\"live\":" + String(l.live ? "true" : "false");
+    s += ",\"takt_ms\":" + String(l.an ? l.takt : 0) + "}";
+  }
+  s += "]}";
+  return s;
+}
+
+// ----------------------------------------------- Anmeldung bei Home Assistant
+
+static void httpBedienen();   // vorab
+
+// Warten, ohne taub zu werden: Home Assistant fragt die Box mitten in der
+// Anmeldung selbst ab.
+static void warten(unsigned long ms) {
+  const unsigned long bis = millis() + ms;
+  while (millis() < bis) {
+    if (WiFi.status() == WL_CONNECTED) httpBedienen();
+    delay(1);
+    wdFrisch();
+  }
+}
+
+static int haSchritt(WiFiClient& c, const String& pfad, const String& body, String& antwort) {
+  antwort = "";
+  if (!c.connected()) return 0;
+  c.print("POST " + pfad + " HTTP/1.1\r\n");
+  c.print("Host: " HA_HOST "\r\n");
+  c.print("Authorization: Bearer " HA_TOKEN "\r\n");
+  c.print("Content-Type: application/json\r\n");
+  c.print("Connection: keep-alive\r\n");
+  c.print("Content-Length: " + String(body.length()) + "\r\n\r\n");
+  c.print(body);
+
+  String kopf;
+  kopf.reserve(400);
+  const unsigned long bis = millis() + 9000;
+  while (millis() < bis && kopf.indexOf("\r\n\r\n") < 0 && kopf.length() < 900) {
+    if (c.available()) kopf += (char)c.read();
+    else warten(2);
+  }
+  int code = 0;
+  const int leer = kopf.indexOf(' ');
+  if (leer > 0) code = kopf.substring(leer + 1, leer + 4).toInt();
+  long laenge = -1;
+  int cl = kopf.indexOf("Content-Length:");
+  if (cl < 0) cl = kopf.indexOf("content-length:");
+  if (cl >= 0) laenge = kopf.substring(cl + 15, kopf.indexOf('\n', cl)).toInt();
+  if (laenge > 0) {
+    antwort.reserve(laenge < 1200 ? laenge + 1 : 1200);
+    while (millis() < bis && (long)antwort.length() < laenge && antwort.length() < 1200) {
+      if (c.available()) antwort += (char)c.read();
+      else warten(2);
+    }
+  } else {
+    unsigned long letzte = millis();
+    while (millis() < bis && antwort.length() < 1200) {
+      if (c.available()) { antwort += (char)c.read(); letzte = millis(); }
+      else if (millis() - letzte > 500) break;
+      else warten(2);
+    }
+  }
+  return code;
+}
+
+static String jsonWert(const String& quelle, const char* name) {
+  String such = String("\"") + name + "\":\"";
+  int p = quelle.indexOf(such);
+  if (p < 0) return "";
+  p += such.length();
+  int e = quelle.indexOf('"', p);
+  return e < 0 ? "" : quelle.substring(p, e);
+}
+
+static void anmeldungMerken(bool ok, const String& text) {
+  anmeldungOk = ok;
+  anmeldungText = text;
+  anmeldungZuletzt = millis() ? millis() : 1;
+  anmeldungPause = ok ? ANMELDUNG_TAG_MS : ANMELDUNG_PAUSE_MS;
+  geaendert = true;
+  Serial.print("Anmeldung: ");
+  Serial.println(text);
+}
+
+static bool anmeldungZuFrueh() {
+  return verbundenSeit && millis() - verbundenSeit < ANMELDUNG_NACHSICHT_MS;
+}
+
+// Ein Fehlschlag kurz nach dem Verbinden ist kein Befund: still neu versuchen.
+static bool spaeterNochmal(int code) {
+  if (code || !anmeldungZuFrueh()) return false;
+  anmeldungFruehestens = millis() + ANMELDUNG_SCHONZEIT_MS;
+  Serial.println("Anmeldung: noch kein Kontakt, Verbindung ist jung - neuer Versuch");
+  return true;
+}
+
+static void haAnmelden() {
+  if (!adresseDa() || anmeldungLaeuft) return;
+  if (anmeldungFruehestens && (long)(millis() - anmeldungFruehestens) < 0) return;
+  if (anmeldungZuletzt != 0 && millis() - anmeldungZuletzt < anmeldungPause) return;
+  anmeldungLaeuft = true;
+
+  WiFiClient c;
+  c.setConnectionTimeout(5000);
+  if (!c.connect(HA_HOST, HA_PORT)) {
+    anmeldungLaeuft = false;
+    if (!spaeterNochmal(0)) anmeldungMerken(false, "Home Assistant nicht erreichbar");
+    return;
+  }
+  String antwort;
+  int code = haSchritt(c, "/api/config/config_entries/flow", "{\"handler\":\"ha_wecker\"}", antwort);
+  if (code != 200) {
+    c.stop();
+    anmeldungLaeuft = false;
+    if (code == 401) anmeldungMerken(false, "Token abgelehnt (401)");
+    else if (!spaeterNochmal(code)) anmeldungMerken(false, "Antwort " + String(code) + " auf den Einrichtungsablauf");
+    return;
+  }
+  const String flow = jsonWert(antwort, "flow_id");
+  if (!flow.length()) { c.stop(); anmeldungLaeuft = false; anmeldungMerken(false, "keine flow_id in der Antwort"); return; }
+  const String pfad = "/api/config/config_entries/flow/" + flow;
+
+  code = haSchritt(c, pfad, "{\"next_step_id\":\"box\"}", antwort);
+  if (code != 200 || antwort.indexOf("\"step_id\":\"box\"") < 0) {
+    c.stop();
+    anmeldungLaeuft = false;
+    if (!spaeterNochmal(code)) anmeldungMerken(false, "HA Wecker kennt keine Schaltbox (Antwort " + String(code) + ")");
+    return;
+  }
+  const String ip = WiFi.localIP().toString();
+  code = haSchritt(c, pfad, "{\"name\":\"Schaltbox\",\"host\":\"" + ip + "\"}", antwort);
+  c.stop();
+  anmeldungLaeuft = false;
+  const bool neu = antwort.indexOf("\"type\":\"create_entry\"") >= 0;
+  const bool schon = antwort.indexOf("already_configured") >= 0;
+  if (code == 200 && (neu || schon)) {
+    anmeldungMerken(true, ip + (neu ? " - Geraet neu angelegt" : " - Adresse steht"));
+    return;
+  }
+  if (!spaeterNochmal(code)) anmeldungMerken(false, "abgelehnt (" + String(code) + "): " + antwort.substring(0, 60));
+}
+
+// ----------------------------------------------------------- Ereignisstrom
+
+static const uint8_t SSE_MAX = 3;
+static WiFiClient sseKlienten[SSE_MAX];
+static unsigned long sseLeben = 0;
+static uint32_t letzteSignatur = 0xFFFFFFFFu;
+
+static void sseSenden() {
+  uint8_t offen = 0;
+  for (uint8_t i = 0; i < SSE_MAX; i++)
+    if (sseKlienten[i] && sseKlienten[i].connected()) offen++;
+  if (!offen) return;
+  const String daten = stateJson();
+  for (uint8_t i = 0; i < SSE_MAX; i++) {
+    if (sseKlienten[i] && sseKlienten[i].connected()) {
+      sseKlienten[i].print("data: ");
+      sseKlienten[i].print(daten);
+      sseKlienten[i].print("\n\n");
+    }
+  }
+}
+
+// Der logische Zustand - Blinken selbst loest nichts aus.
+static uint32_t signatur() {
+  uint32_t s = anmeldungOk ? 1u : 0u;
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) s = (s << 1) | (EINGAENGE[i].an ? 1u : 0u);
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+    s = (s << 1) | (LEUCHTEN[i].an ? 1u : 0u);
+    s = (s << 1) | (LEUCHTEN[i].takt ? 1u : 0u);
+  }
+  return s;
+}
+
+static void sseAnnehmen() {
+  WiFiClient neu = sseServer.available();
+  if (!neu) return;
+  neu.setTimeout(40);
+  while (neu.available()) {
+    String zeile = neu.readStringUntil('\n');
+    if (zeile.length() <= 1) break;
+  }
+  neu.print("HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/event-stream\r\n"
+            "Cache-Control: no-store\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Connection: keep-alive\r\n\r\n"
+            "retry: 3000\n\n"
+            "data: ");
+  neu.print(stateJson());
+  neu.print("\n\n");
+  for (uint8_t i = 0; i < SSE_MAX; i++) {
+    if (!sseKlienten[i] || !sseKlienten[i].connected()) {
+      sseKlienten[i].stop();
+      sseKlienten[i] = neu;
+      return;
+    }
+  }
+  neu.stop();
+}
+
+static void ssePflegen() {
+  // Neue Zuhoerer nur alle 250 ms annehmen - eine Aenderung aber sofort senden:
+  // ein Tastendruck soll in Home Assistant nicht erst nach einer Viertelsekunde
+  // ankommen.
+  static uint32_t letzteAnnahme = 0;
+  if (millis() - letzteAnnahme > 250) {
+    letzteAnnahme = millis();
+    sseAnnehmen();
+  }
+  for (uint8_t i = 0; i < SSE_MAX; i++)
+    if (sseKlienten[i] && sseKlienten[i].connected()) { letzteAnfrage = millis(); break; }
+  const uint32_t jetzt = signatur();
+  if (jetzt != letzteSignatur || geaendert) {
+    geaendert = false;
+    letzteSignatur = jetzt;
+    sseSenden();
+  }
+  if (millis() - sseLeben > 15000) {
+    sseLeben = millis();
+    for (uint8_t i = 0; i < SSE_MAX; i++)
+      if (sseKlienten[i] && sseKlienten[i].connected()) sseKlienten[i].print(": ping\n\n");
+  }
+}
+
+// -------------------------------------------------------------------- HTTP
+
+static String argWert(const String& ziel, const char* name) {
+  String such = String(name) + "=";
+  int p = ziel.indexOf("?" + such);
+  if (p < 0) p = ziel.indexOf("&" + such);
+  if (p < 0) return "";
+  p += such.length() + 1;
+  int ende = ziel.indexOf('&', p);
+  return ende < 0 ? ziel.substring(p) : ziel.substring(p, ende);
+}
+
+static bool wahr(const String& v) {
+  return v == "1" || v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on") || v.equalsIgnoreCase("an");
+}
+
+// Kopf und Rumpf nacheinander und je in einem Stueck schreiben (siehe Saeule)
+static void sende(WiFiClient& c, int code, const char* typ, const String& body) {
+  String k;
+  k.reserve(200);
+  k += "HTTP/1.1 ";
+  k += code;
+  k += (code == 200 ? " OK" : (code == 404 ? " Not Found" : " Bad Request"));
+  k += "\r\nContent-Type: ";
+  k += typ;
+  k += "\r\nContent-Length: ";
+  k += body.length();
+  k += "\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+  c.write((const uint8_t*)k.c_str(), k.length());
+  c.write((const uint8_t*)body.c_str(), body.length());
+}
+
+static void sendeJson(WiFiClient& c, int code, const String& body) {
+  sende(c, code, "application/json; charset=utf-8", body);
+}
+
+static String seite() {
+  String h;
+  h.reserve(1700);
+  h += "<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+       "<title>Schaltbox</title><style>body{font-family:sans-serif;background:#0b0e13;color:#eee;margin:2em}"
+       "h1{font-weight:300;color:#5eead4}td{padding:.4em 1em;border-bottom:1px solid #333}"
+       "button{background:#5eead4;border:0;padding:.4em 1em;border-radius:4px;margin:.2em}</style>";
+  h += "<h1>Schaltbox</h1><p>" + String(BOARD) + " &middot; Version " + String(VERSION) + " &middot; "
+       + WiFi.localIP().toString() + " &middot; " + String(WiFi.RSSI()) + " dBm &middot; HA: " + anmeldungText + "</p><table>";
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
+    h += "<tr><td>" + String(EINGAENGE[i].name) + "</td><td>D" + String(EINGAENGE[i].pin)
+         + "</td><td><b>" + String(EINGAENGE[i].an ? "AN" : "aus") + "</b></td></tr>";
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+    const String k = LEUCHTEN[i].key;
+    h += "<tr><td>" + String(LEUCHTEN[i].name) + "</td><td>D" + String(LEUCHTEN[i].pin) + "</td><td>"
+         + String(LEUCHTEN[i].an ? (LEUCHTEN[i].takt ? "blinkt" : "an") : "aus")
+         + " <button onclick=\"f('/api/led/" + k + "?an=1')\">an</button>"
+           "<button onclick=\"f('/api/led/" + k + "?an=1&blinken=600')\">blinken</button>"
+           "<button onclick=\"f('/api/led/" + k + "?an=0')\">aus</button></td></tr>";
+  }
+  h += "</table><script>function f(u){fetch(u,{method:'POST'}).then(()=>location.reload())}</script></html>";
+  return h;
+}
+
+static bool neustartWunsch = false;
+static uint32_t neustartAb = 0;
+
+static void httpBedienen() {
+  WiFiClient c = server.available();
+  if (!c) return;
+  letzteAnfrage = millis();
+  c.setTimeout(40);
+  String zeile1 = c.readStringUntil('\n');
+  while (c.available()) {
+    String z = c.readStringUntil('\n');
+    if (z.length() <= 1) break;
+  }
+  zeile1.trim();
+  int l1 = zeile1.indexOf(' ');
+  int l2 = zeile1.indexOf(' ', l1 + 1);
+  if (l1 < 0 || l2 < 0) { c.stop(); return; }
+  String methode = zeile1.substring(0, l1);
+  String ziel = zeile1.substring(l1 + 1, l2);
+  String pfad = ziel;
+  int fz = pfad.indexOf('?');
+  if (fz >= 0) pfad = pfad.substring(0, fz);
+
+  if (pfad == "/" || pfad == "/index.html") {
+    sende(c, 200, "text/html; charset=utf-8", seite());
+  } else if (pfad == "/api/state") {
+    sendeJson(c, 200, stateJson());
+  } else if (pfad == "/api/ping") {
+    sendeJson(c, 200, "{\"ok\":true,\"typ\":\"box\"}");
+  } else if (pfad.startsWith("/api/led/") && methode == "POST") {
+    const String key = pfad.substring(9);
+    int8_t treffer = -1;
+    for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) if (key == LEUCHTEN[i].key) treffer = (int8_t)i;
+    if (treffer < 0) {
+      sendeJson(c, 404, "{\"ok\":false,\"fehler\":\"led\"}");
+    } else {
+      // erst lesen, dann unter der Sperre setzen (keine Strings bei gesperrten Unterbrechungen)
+      const bool an = wahr(argWert(ziel, "an"));
+      long p = argWert(ziel, "blinken").toInt();
+      if (p > 1 && p < TAKT_MIN_MS) p = TAKT_MIN_MS;
+      if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+      noInterrupts();
+      LEUCHTEN[treffer].an = an;
+      LEUCHTEN[treffer].takt = (an && p > 1) ? (uint16_t)p : 0;
+      LEUCHTEN[treffer].ab = millis();
+      interrupts();
+      sendeJson(c, 200, stateJson());
+    }
+  } else if (pfad == "/api/anmelden") {
+    anmeldungZuletzt = 0;
+    anmeldungFruehestens = 0;
+    haAnmelden();
+    sendeJson(c, 200, stateJson());
+  } else if (pfad == "/api/neustart") {
+    neustartWunsch = true;
+    neustartAb = millis();
+    sendeJson(c, 200, "{\"ok\":true,\"neustart\":true}");
+  } else {
+    sendeJson(c, 404, "{\"ok\":false,\"fehler\":\"unbekannt\"}");
+  }
+  c.flush();
+  c.stop();
+}
+
+// ------------------------------------------------------------------ Wachen
+
+// Verbunden ist nicht erreichbar: fragt drei Minuten niemand etwas, wird die
+// Verbindung neu gemacht (Home Assistant fragt regelmaessig und haelt den
+// Ereignisstrom offen).
+static void stillePruefen() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!letzteAnfrage) { letzteAnfrage = millis(); return; }
+  if (millis() - letzteAnfrage < STILLE_MS) return;
+  if (stilleZuletzt && millis() - stilleZuletzt < STILLE_PAUSE_MS) return;
+  stilleZuletzt = millis();
+  stilleNeustarts++;
+  Serial.println("Niemand fragt mehr - Verbindung wird neu gemacht");
+  WiFi.end();
+  serverLaeuft = false;
+  delay(1500);
+  wdFrisch();
+  letzteAnfrage = millis();
+  wlanVerbinden();
+}
+
+// Verbunden, aber nach einer halben Minute keine Adresse: neu verbinden.
+static void adressePruefen() {
+  static unsigned long ohneAdresse = 0;
+  if (WiFi.status() != WL_CONNECTED || adresseDa()) { ohneAdresse = 0; return; }
+  if (!ohneAdresse) { ohneAdresse = millis(); return; }
+  if (millis() - ohneAdresse < 30000) return;
+  ohneAdresse = 0;
+  Serial.println("Verbunden, aber keine Adresse - Verbindung wird neu gemacht");
+  WiFi.end();
+  serverLaeuft = false;
+  delay(1500);
+  wdFrisch();
+  wlanVerbinden();
+}
+
+// ------------------------------------------------------------------ Ablauf
+
+void setup() {
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+    digitalWrite(LEUCHTEN[i].pin, LOW);
+    pinMode(LEUCHTEN[i].pin, OUTPUT);
+    digitalWrite(LEUCHTEN[i].pin, LOW);
+  }
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
+
+  Serial.begin(115200);
+  delay(300);
+  Serial.print("\nSchaltbox ");
+  Serial.print(VERSION);
+  Serial.println(" (UNO R4 WiFi)");
+  startGrundLesen();
+  matrix.begin();
+
+  // Den Stand beim Einschalten uebernehmen, ohne Ereignis: ein Hauptschalter,
+  // der schon an ist, ist kein Druck.
+  delay(20);
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) {
+    Eingang& e = EINGAENGE[i];
+    e.an = e.roh = digitalRead(e.pin) == LOW;
+    e.rohSeit = e.seit = millis();
+    Serial.print("  ");
+    Serial.print(e.name);
+    Serial.print(" D");
+    Serial.print(e.pin);
+    Serial.println(e.an ? ": AN" : ": aus");
+  }
+  if (!taktgeberStarten()) Serial.println("Taktgeber laesst sich nicht starten");
+  schleifeBegann = millis();
+}
+
+void loop() {
+  schleifeBegann = millis();
+  wdScharf = true;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    serverSicherstellen();
+    haAnmelden();
+    httpBedienen();
+    ssePflegen();
+    adressePruefen();
+    stillePruefen();
+  } else {
+    static unsigned long letzterVersuch = 0;
+    if (!letzterVersuch || millis() - letzterVersuch > 20000) {
+      wlanVerbinden();
+      letzterVersuch = millis();
+    }
+  }
+  matrixZeigen();
+
+  if (neustartWunsch && millis() - neustartAb > 500) {
+    Serial.flush();
+    NVIC_SystemReset();
+  }
+}

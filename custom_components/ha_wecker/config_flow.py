@@ -126,6 +126,40 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
             eintrag, unique_id=f"{mac}-ehemals-{eintrag.data.get(CONF_TYP)}"
         )
 
+    def _kennung_freimachen(self, mac: str, typ: str) -> None:
+        """Entitaeten und Geraete anderer Art loslassen, die noch an dieser MAC haengen.
+
+        Die Kennung einer Entitaet ist `MAC_schluessel`, und mehrere Arten
+        benutzen dieselben Schluessel (`rssi`). Wechselt ein Board die Aufgabe,
+        stiessen die Kennungen des neuen Geraets auf die des alten - am
+        6.12.2026 scheiterte daran die Anmeldung der Schaltbox auf dem R4, der
+        vorher die Saeule war (Fehler 500, "Unique id ... already in use"), und
+        beide Geraete haetten sich in der Registry ein Geraet geteilt. Das
+        alte bekommt darum `ehemals-` davor; uebernimmt es spaeter ein neues
+        Board seiner Art, wird das wieder ersetzt (`_ersatz_uebernehmen`).
+        """
+        arten = {
+            e.entry_id: e.data.get(CONF_TYP, TYP_WECKER)
+            for e in self.hass.config_entries.async_entries(DOMAIN)
+        }
+        anfang = mac.lower() + "_"
+        entitaeten = er.async_get(self.hass)
+        for e in list(entitaeten.entities.values()):
+            if e.platform != DOMAIN or arten.get(e.config_entry_id, typ) == typ:
+                continue
+            if e.unique_id.lower().startswith(anfang):
+                entitaeten.async_update_entity(e.entity_id, new_unique_id=f"ehemals-{e.unique_id}")
+        geraete = dr.async_get(self.hass)
+        for g in list(geraete.devices.values()):
+            if not any(arten.get(c, typ) != typ for c in g.config_entries):
+                continue
+            neu = {
+                (d, f"ehemals-{k}") if d == DOMAIN and k.lower() == mac.lower() else (d, k)
+                for d, k in g.identifiers
+            }
+            if neu != g.identifiers:
+                geraete.async_update_device(g.id, new_identifiers=neu)
+
     async def _ersatz_uebernehmen(
         self, typ: str, mac: str, mac_roh: str, host: str, abfragen: Any
     ) -> ConfigFlowResult | None:
@@ -227,6 +261,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 mac = str(daten.get("mac") or host).lower()
                 self._board_umgewidmet(mac, TYP_SAEULE)
+                self._kennung_freimachen(mac, TYP_SAEULE)
                 await self.async_set_unique_id(mac)
                 self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort
                 self._wartenden_wecken(mac)
@@ -272,6 +307,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 mac = str(daten.get("mac") or host).lower()
                 self._board_umgewidmet(mac, TYP_GARAGE)
+                self._kennung_freimachen(mac, TYP_GARAGE)
                 await self.async_set_unique_id(mac)
                 # Meldet sich der ESP mit neuer IP noch einmal, wird nur die Adresse nachgezogen
                 self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort
@@ -322,6 +358,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 mac = str(daten.get("mac") or host).lower()
                 self._board_umgewidmet(mac, TYP_BOX)
+                self._kennung_freimachen(mac, TYP_BOX)
                 await self.async_set_unique_id(mac)
                 self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort
                 self._wartenden_wecken(mac)

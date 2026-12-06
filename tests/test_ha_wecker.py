@@ -3410,3 +3410,38 @@ async def test_box_board_wird_zur_saeule(hass: HomeAssistant, aioclient_mock) ->
     assert box.unique_id == "28:cd:c1:13:5f:b1-ehemals-box"
     assert box.data["host"] == "192.168.1.200"      # unveraendert, nicht ueberschrieben
     assert hass.states.get("switch.signalsaeule_gruen").state == "on"
+
+
+async def test_saeulen_board_wird_zur_box(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der R4 der Saeule wird zur Schaltbox - die Kennungen duerfen nicht zusammenstossen.
+
+    Saeule und Box benutzen beide `MAC_rssi`. Am 6.12.2026 antwortete Home
+    Assistant der Box darum mit einem Fehler 500. Die Entitaeten der Saeule
+    bekommen `ehemals-` davor, ihr Geraet auch, und die Box bekommt ein eigenes.
+    """
+    from homeassistant.helpers import device_registry as dr
+
+    saeule = await _setup_saeule(hass, aioclient_mock)
+    reg = er.async_get(hass)
+    # der RSSI-Sensor der Saeule ist ab Werk abgeschaltet, aber registriert
+    alt_rssi = next(e for e in er.async_entries_for_config_entry(reg, saeule.entry_id) if e.unique_id.endswith("_rssi"))
+    aioclient_mock.clear_requests()
+    box = box_state()
+    box.update({"mac": "34:85:18:AA:BB:CC", "ip": "192.168.1.70", "board": "Arduino UNO R4 WiFi"})
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", json=box)
+    with patch_box_events():
+        ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+        ergebnis = await hass.config_entries.flow.async_configure(ergebnis["flow_id"], {"next_step_id": "box"})
+        ergebnis = await hass.config_entries.flow.async_configure(
+            ergebnis["flow_id"], {"name": "Schaltbox", "host": "192.168.1.70"}
+        )
+        await hass.async_block_till_done()
+    assert ergebnis["type"] == "create_entry"
+    assert saeule.unique_id == "34:85:18:aa:bb:cc-ehemals-saeule"
+    assert reg.async_get(alt_rssi.entity_id).unique_id.startswith("ehemals-")
+    assert hass.states.get("binary_sensor.schaltbox_not_aus").state == "off"
+    geraete = dr.async_get(hass)
+    assert len(dr.async_entries_for_config_entry(geraete, saeule.entry_id)) == 1
+    neue = dr.async_entries_for_config_entry(geraete, ergebnis["result"].entry_id)
+    assert len(neue) == 1 and neue[0].model == "Schaltbox (Arduino UNO R4 WiFi)"
+    assert neue[0].id != dr.async_entries_for_config_entry(geraete, saeule.entry_id)[0].id
