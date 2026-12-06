@@ -718,9 +718,10 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   dasselbe; der Sketch fuer den Arduino bleibt liegen, wird aber nicht mehr
   gepflegt. `arduino_secrets.h` und `seite.h` kommen weiter aus
   `signalsaeule/` (`-I ../signalsaeule`). Was anders ist:
-  - **Pins GP3-GP7** = dieselben Nummern wie D3-D7 (gruen, orange, rot,
-    Hinweis, Ton), 3,3 V statt 5 V. Die Nummern 1-4 und 6 in `/api/state`
-    bleiben.
+  - **Pins der Reihe nach an der Stiftleiste** (Max' Verdrahtung, 2.0.3):
+    Stift 1 GP0 gruen, Stift 2 GP1 orange, Stift 3 GND, Stift 4 GP2 rot,
+    Stift 5 GP3 Hinweis, Stift 6 GP4 frei, Stift 7 GP5 Ton. 3,3 V statt 5 V.
+    Die Nummern 1-4 und 6 in `/api/state` bleiben.
   - **Keine Matrix.** Die LED auf dem Board blinkt nur bei "lebt, kein Netz,
     keine Uhrzeit"; sie haengt am Funkchip, also nie aus der Unterbrechung
     stellen (`matrixSpiegeln()` heisst noch so und laeuft in der Schleife).
@@ -739,7 +740,7 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
     startet neu. Am 6.12.2026 dreimal gelungen (25-46 s), einmal mit echtem
     Fassungswechsel 2.0.0 -> 2.0.1.
   - **Startverhalten messen:** `werkzeug/starttest.py <adresse> [runden]`.
-    Stand 2.0.2: nach rund 15 s erreichbar, fast immer im zweiten WLAN-Anlauf
+    Stand 2.0.2/2.0.3: nach rund 15 s erreichbar, fast immer im zweiten WLAN-Anlauf
     (der erste laeuft nach einem Warmstart in die 8-s-Frist), einmal 45 s.
     **Ein Kaltstart an der Steckdose ist nicht gemessen.**
 - **Ersatz-Hardware uebernimmt den Eintrag** (2.24.0, `_ersatz_uebernehmen`

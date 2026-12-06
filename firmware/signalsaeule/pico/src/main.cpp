@@ -6,9 +6,10 @@
   aussen dasselbe: gleiche Ausgaenge, gleiche Schnittstelle, gleiche Bilder.
   Was anders ist:
 
-    Pins     GP3 gruen, GP4 orange, GP5 rot, GP6 Hinweis, GP7 Ton - dieselben
-             Nummern wie D3..D7 am Arduino (Stifte 5, 6, 7, 9, 10; GND an
-             Stift 3 und 8). Der Pico schaltet mit 3,3 V statt 5 V.
+    Pins     der Reihe nach an der Stiftleiste (Max' Verdrahtung, 6.12.2026):
+             Stift 1 GP0 gruen, Stift 2 GP1 orange, Stift 3 GND, Stift 4 GP2
+             rot, Stift 5 GP3 Hinweis, Stift 6 GP4 frei (frueher Ausgang 5),
+             Stift 7 GP5 Ton. Der Pico schaltet mit 3,3 V statt 5 V.
     Matrix   gibt es nicht. Die LED auf dem Pico blinkt, solange die Saeule
              ohne Netz und ohne Uhrzeit lebt (vorher: Punkt unten links), und
              ist sonst aus - sie steht in einem Schlafzimmer.
@@ -132,7 +133,7 @@
 #include "arduino_secrets.h"
 #include "seite.h"
 
-static const char* VERSION  = "2.0.2";
+static const char* VERSION  = "2.0.3";
 static const char* BOARD    = "Raspberry Pi Pico W";
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -443,16 +444,18 @@ WiFiServer sseServer(SSE_PORT);
 // an der Verdrahtung etwas aendert - die Entitaeten in Home Assistant haengen
 // daran.
 static Leuchte LEUCHTEN[] = {
-  {1, 3, "Gruen",       R_STUFE, "gruen"  },
-  {2, 4, "Orange",      R_STUFE, "orange" },
-  {3, 5, "Rot",         R_STUFE, "rot"    },
-  {4, 6, "Hinweis",     R_STUFE, "hinweis"},
+  // Am Pico der Reihe nach an den Stiften 1, 2, 4, 5, (6 frei), 7 - Stift 3
+  // ist GND (Max' Verdrahtung, 6.12.2026). Die zweite Zahl ist der GPIO.
+  {1, 0, "Gruen",       R_STUFE, "gruen"  },
+  {2, 1, "Orange",      R_STUFE, "orange" },
+  {3, 2, "Rot",         R_STUFE, "rot"    },
+  {4, 3, "Hinweis",     R_STUFE, "hinweis"},
   // Nummer 5 (D2) ist seit 1.27.0 auskommentiert: bis 1.25.0 die
   // Blitz-Warnleuchte, in 1.26.0 die LED im Not-Halt-Taster - der sitzt jetzt
   // an der Schaltbox. Wer die Zeile zurueckholt, setzt IDX_WARN wieder auf 4
   // und IDX_TON auf 5. Der Ton bleibt Nummer 6.
-  // {5, 2, "Not-Halt",    R_NOTHALT, "nothalt"},
-  {6, 7, "Ton",         R_TON,   "ton"    },
+  // {5, 4, "Not-Halt",    R_NOTHALT, "nothalt"},     (GP4, Stift 6 - frei)
+  {6, 5, "Ton",         R_TON,   "ton"    },
 };
 static const uint8_t ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 static const uint8_t STUFEN = 4;        // Index 0..3 sind die Stufen der Saeule

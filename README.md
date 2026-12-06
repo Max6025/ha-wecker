@@ -314,8 +314,9 @@ Im Normalbetrieb zeigt die App nichts an und hat keine Daueranzeige. Ausnahmen:
 > **Seit dem 6.12.2026 steuert ein Raspberry Pi Pico W die Saeule**
 > (`firmware/signalsaeule/pico`, Firmware 2.0.x). Schnittstelle, Bilder und
 > Verhalten sind dieselben wie unten beschrieben. Unterschiede: die Ausgaenge
-> liegen an **GP3 gruen, GP4 orange, GP5 rot, GP6 Hinweis, GP7 Ton** (Stifte
-> 5, 6, 7, 9, 10; GND an Stift 3 und 8) und schalten mit 3,3 V; die LED-Matrix
+> liegen der Reihe nach an der Stiftleiste - **Stift 1 (GP0) gruen, Stift 2
+> (GP1) orange, Stift 3 GND, Stift 4 (GP2) rot, Stift 5 (GP3) Hinweis, Stift 6
+> frei, Stift 7 (GP5) Ton** - und schalten mit 3,3 V; die LED-Matrix
 > gibt es nicht mehr - die LED auf dem Pico blinkt, solange die Saeule ohne
 > Netz und Uhrzeit laeuft, und ist sonst aus. Bauen und aufspielen:
 > `cd firmware/signalsaeule/pico && pio run -t upload` (beim ersten Mal BOOTSEL
