@@ -780,7 +780,7 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   Eintrag aktivieren, Dashboard-Bloecke zurueck, den Saeulen-Teil der
   Automation "KI · Garage" wieder einschalten.
 - **Schaltbox auf dem UNO R4 WiFi** (`firmware/schaltbox/schaltbox-r4`,
-  Firmware 1.5.4, 192.168.1.81 - der R4, der vorher die Saeule war). Max'
+  Firmware 1.6.0, 192.168.1.81 - der R4, der vorher die Saeule war). Max'
   Belegung (LEDs am 7.12. getauscht): D1 LED Not-Aus, D2 Starttaster, D3
   Hauptschalter, D4 Not-Aus (Schliesser nach GND), D7 LED Starttaster (5 V). **Update ueber Funk:**
   `firmware/signalsaeule/funkupdate.py --schaltbox` (24 s; am 7.12.2026 mit
@@ -802,3 +802,34 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   "Alle LEDs blinken" und die Zahl "Alle LEDs Blinktakt" an (`KEY_ALLE`).
   Im Dashboard die Kachel "Beide blinken". Die ESP32/Pico-Fassung
   (`src/main.cpp`, 1.4.2) kann es auch, ist aber auf keinem Geraet.
+- **Schaltbox: melden und am Starttaster quittieren** (`quittung.py`, 2.26.0,
+  R4-Firmware 1.6.0, Max am 7.12.2026). Automationen legen Meldungen an die
+  Box (Stoerung, Not-Halt), jede will **einzeln** quittiert werden, und nach
+  der letzten gibt es ein Zeichen fuer Automationen.
+  - **Aktionen** (`ha_wecker.schaltbox_…`, `services.yaml`, Texte in den
+    Uebersetzungen unter `services`): `stoerung` (text, kennung, anzahl,
+    warten, timeout), `nothalt`, `quittieren` (alle), `zuruecksetzen`,
+    `blinken` (led, an, takt, dauer, wechsel), `animation` (dauer).
+    `warten: true` haelt die Aktion an, bis quittiert ist, und antwortet mit
+    `quittiert`. Eine Box muss nur genannt werden, wenn es mehrere gibt.
+  - **Zeichen:** Busereignis `ha_wecker_schaltbox` (`ereignis`: gemeldet,
+    quittiert, alle_quittiert, zurueckgesetzt; dazu art, text, kennung,
+    offen), dasselbe als Ereignis-Entitaet "Quittierung"; Sensor "Offene
+    Meldungen" (Liste als Attribut), Binaersensor "Meldung offen".
+  - **LEDs:** offen = Not-Aus-LED blinkt 1000 ms, Start-LED aus; quittiert
+    und noch etwas offen = Start-LED blitzt 250 ms; alles quittiert = beide
+    3 s im Wechsel (300 ms), dann aus. Blitz und Bestaetigung laufen in der
+    Box: `&dauer=<ms>` (geht von selbst aus) und bei `alle` `&wechsel=1`;
+    die Firmware meldet `"led_dauer": true`, sonst lehnen die Aktionen ab.
+  - **Gezaehlt wird am `zaehler` des Starttasters**, nicht am Zustand: zwei
+    schnelle Druecke zwischen zwei Abfragen sind zwei. Ein kleinerer Zaehler
+    oder eine kleinere Laufzeit heisst "Box neu gestartet" - neu aufsetzen und
+    die Anzeige nachziehen.
+  - **Die offenen Meldungen liegen im Store** und werden beim Abbau sofort
+    gesichert (`async_stop` ist darum async); die verzoegerte Speicherung
+    allein verlor sie bei einem Neuladen innerhalb einer Sekunde.
+  - **Im Test nie `async_block_till_done()`, waehrend eine Aktion mit
+    `warten` laeuft** - sie wartet absichtlich, und der Test haengt fuer immer
+    (der ganze Lauf stand am 7.12. ueber sechs Minuten).
+  - Die Automation "KI · Schaltbox: LEDs" und die Quittierung stellen dieselben
+    LEDs; solange etwas offen ist, zieht die Quittierung ihr Bild nach.
