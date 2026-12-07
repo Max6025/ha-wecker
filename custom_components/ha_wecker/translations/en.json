@@ -149,6 +149,139 @@
         "doppelblitz": "Double flash (fire alarm style)",
         "sos": "SOS"
       }
+    },
+    "schaltbox_led": {
+      "options": {
+        "start": "Start LED",
+        "nothalt": "Emergency-stop LED",
+        "alle": "Both"
+      }
+    }
+  },
+  "services": {
+    "schaltbox_stoerung": {
+      "name": "Switch box: report fault",
+      "description": "Adds a fault to the switch box. The emergency-stop LED blinks slowly, the start LED is off. Each fault must be acknowledged with the start button; after the last one both LEDs alternate briefly and go off.",
+      "fields": {
+        "device_id": {
+          "name": "Switch box",
+          "description": "Which box. Leave empty if there is only one."
+        },
+        "text": {
+          "name": "Text",
+          "description": "What is wrong."
+        },
+        "kennung": {
+          "name": "Identifier",
+          "description": "Free identifier for automations."
+        },
+        "warten": {
+          "name": "Wait until acknowledged",
+          "description": "The action blocks until this message has been acknowledged."
+        },
+        "timeout": {
+          "name": "Wait at most",
+          "description": "Seconds; empty = no limit."
+        },
+        "anzahl": {
+          "name": "Count",
+          "description": "Number of faults to add."
+        }
+      }
+    },
+    "schaltbox_nothalt": {
+      "name": "Switch box: report emergency stop",
+      "description": "Reports an emergency stop; acknowledged with the start button.",
+      "fields": {
+        "device_id": {
+          "name": "Switch box",
+          "description": "Which box."
+        },
+        "text": {
+          "name": "Text",
+          "description": "What is wrong."
+        },
+        "kennung": {
+          "name": "Identifier",
+          "description": "Free identifier."
+        },
+        "warten": {
+          "name": "Wait until acknowledged",
+          "description": "Block until acknowledged."
+        },
+        "timeout": {
+          "name": "Wait at most",
+          "description": "Seconds; empty = no limit."
+        }
+      }
+    },
+    "schaltbox_quittieren": {
+      "name": "Switch box: acknowledge",
+      "description": "Acknowledges the oldest open message, like pressing the start button.",
+      "fields": {
+        "device_id": {
+          "name": "Switch box",
+          "description": "Which box."
+        },
+        "alle": {
+          "name": "All",
+          "description": "Acknowledge everything at once."
+        }
+      }
+    },
+    "schaltbox_zuruecksetzen": {
+      "name": "Switch box: discard messages",
+      "description": "Discards all open messages and switches both LEDs off.",
+      "fields": {
+        "device_id": {
+          "name": "Switch box",
+          "description": "Which box."
+        }
+      }
+    },
+    "schaltbox_blinken": {
+      "name": "Switch box: blink LED",
+      "description": "Switches one LED or both: steady or blinking, optionally for a limited time.",
+      "fields": {
+        "device_id": {
+          "name": "Switch box",
+          "description": "Which box."
+        },
+        "led": {
+          "name": "LED",
+          "description": "Start LED, emergency-stop LED or both."
+        },
+        "an": {
+          "name": "On",
+          "description": "Off switches the LED off."
+        },
+        "takt": {
+          "name": "Period",
+          "description": "Blink period in ms; 0 = steady."
+        },
+        "dauer": {
+          "name": "Duration",
+          "description": "Seconds until it goes off by itself; 0 = stays on."
+        },
+        "wechsel": {
+          "name": "Alternating",
+          "description": "Both LEDs alternate instead of blinking together."
+        }
+      }
+    },
+    "schaltbox_animation": {
+      "name": "Switch box: show confirmation",
+      "description": "Both LEDs alternate briefly and go off.",
+      "fields": {
+        "device_id": {
+          "name": "Switch box",
+          "description": "Which box."
+        },
+        "dauer": {
+          "name": "Duration",
+          "description": "Seconds."
+        }
+      }
     }
   }
 }

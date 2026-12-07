@@ -1,6 +1,7 @@
 """Durchlauf der HA-Wecker-Integration in einem echten Home-Assistant-Testkern."""
 from __future__ import annotations
 
+import asyncio
 import copy
 from unittest.mock import patch
 
@@ -3480,3 +3481,182 @@ async def test_box_alle_leds_blinken(hass: HomeAssistant, aioclient_mock) -> Non
     assert _postpfade(aioclient_mock)[-1] in ("/api/led/alle?an=1&blinken=600", "/api/led/alle?blinken=600&an=1")
     assert hass.states.get("switch.schaltbox_alle_leds_blinken").state == "on"
     assert hass.states.get("switch.schaltbox_start_led_blinkt").state == "on"
+
+
+# ---------------------------------------------------------------------------
+# Schaltbox: Meldungen melden und am Starttaster quittieren (2.26.0)
+# ---------------------------------------------------------------------------
+
+def _box_mit_taster(druecke: int = 0, **kw):
+    """Zustand einer Box mit Firmware 1.6.0; `druecke` ist der Zaehler des Starttasters."""
+    state = box_state(**kw)
+    state.update({"led_alle": True, "led_dauer": True, "version": "1.6.0", "uptime_s": 120 + druecke})
+    for e in state["eingaenge"]:
+        if e["key"] == "start":
+            e["zaehler"] = druecke
+    return state
+
+
+async def _box_quittung(hass, aioclient_mock):
+    entry = await _setup_box(hass, aioclient_mock, _box_mit_taster())
+    for led in ("start", "nothalt", "alle"):
+        aioclient_mock.post(f"{BOX_URL}/api/led/{led}", json={"ok": True})
+    ereignisse: list[dict] = []
+    hass.bus.async_listen("ha_wecker_schaltbox", lambda e: ereignisse.append(dict(e.data)))
+    return entry, hass.data[DOMAIN][entry.entry_id], ereignisse
+
+
+def _led_befehle(aioclient_mock, ab: int = 0) -> list[str]:
+    return [p for p in _postpfade(aioclient_mock)[ab:] if p.startswith("/api/led/")]
+
+
+async def test_box_stoerungen_einzeln_quittieren(hass: HomeAssistant, aioclient_mock) -> None:
+    """Drei Stoerungen wollen drei Druecke - erst nach dem letzten kommt die Bestaetigung.
+
+    Max, 7.12.2026: "wenn es zehn Mal Stoerungen gibt, dann muss ich zehn Mal
+    quittieren", und danach ein Zeichen, das eine Automation aufgreifen kann.
+    """
+    _, box, ereignisse = await _box_quittung(hass, aioclient_mock)
+    antwort = await hass.services.async_call(
+        DOMAIN, "schaltbox_stoerung", {"text": "Filament fehlt", "anzahl": 3},
+        blocking=True, return_response=True,
+    )
+    await hass.async_block_till_done()
+    assert antwort["gemeldet"] == 3 and antwort["offen"] == 3
+    assert hass.states.get("sensor.schaltbox_offene_meldungen").state == "3"
+    assert hass.states.get("binary_sensor.schaltbox_meldung_offen").state == "on"
+    # das stehende Bild: Start-LED aus, Not-Aus-LED blinkt ruhig
+    befehle = _led_befehle(aioclient_mock)
+    assert "/api/led/start?an=0" in befehle
+    assert any(b.startswith("/api/led/nothalt?") and "blinken=1000" in b for b in befehle)
+    assert [e["ereignis"] for e in ereignisse] == ["gemeldet"] * 3
+
+    # erster und zweiter Druck: je eine weg, die Start-LED blitzt, noch keine Bestaetigung
+    for druck, rest in ((1, 2), (2, 1)):
+        vorher = len(_postpfade(aioclient_mock))
+        box.async_set_updated_data(_box_mit_taster(druck, leds={"nothalt": 1000}))
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.schaltbox_offene_meldungen").state == str(rest)
+        neu = _led_befehle(aioclient_mock, vorher)
+        assert len(neu) == 1 and neu[0].startswith("/api/led/start?") and "dauer=250" in neu[0]
+    assert "alle_quittiert" not in [e["ereignis"] for e in ereignisse]
+
+    # dritter Druck: alles quittiert - Bestaetigung im Wechsel, dann von selbst aus
+    vorher = len(_postpfade(aioclient_mock))
+    box.async_set_updated_data(_box_mit_taster(3, leds={"nothalt": 1000}))
+    await hass.async_block_till_done()
+    neu = _led_befehle(aioclient_mock, vorher)
+    assert len(neu) == 1 and neu[0].startswith("/api/led/alle?")
+    assert "wechsel=1" in neu[0] and "dauer=3000" in neu[0]
+    assert hass.states.get("binary_sensor.schaltbox_meldung_offen").state == "off"
+    arten = [e["ereignis"] for e in ereignisse]
+    assert arten.count("quittiert") == 3 and arten[-1] == "alle_quittiert"
+    assert ereignisse[-1]["offen"] == 0 and ereignisse[-2]["text"] == "Filament fehlt"
+    ereignis = hass.states.get("event.schaltbox_quittierung")
+    assert ereignis.attributes["event_type"] == "alle_quittiert"
+
+    # ein weiterer Druck ohne offene Meldung tut nichts
+    vorher = len(_postpfade(aioclient_mock))
+    box.async_set_updated_data(_box_mit_taster(4))
+    await hass.async_block_till_done()
+    assert not _led_befehle(aioclient_mock, vorher)
+
+
+async def test_box_zwei_schnelle_druecke_zaehlen_doppelt(hass: HomeAssistant, aioclient_mock) -> None:
+    """Gezaehlt wird am Zaehler des Tasters, nicht am Zustand: zwei Druecke zwischen zwei Abfragen sind zwei."""
+    _, box, _ = await _box_quittung(hass, aioclient_mock)
+    await hass.services.async_call(DOMAIN, "schaltbox_stoerung", {"anzahl": 3}, blocking=True)
+    box.async_set_updated_data(_box_mit_taster(2, leds={"nothalt": 1000}))
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.schaltbox_offene_meldungen").state == "1"
+
+
+async def test_box_nothalt_warten_bis_quittiert(hass: HomeAssistant, aioclient_mock) -> None:
+    """`warten: true` haelt die Aktion an, bis am Starttaster quittiert ist - das "Okay"."""
+    _, box, ereignisse = await _box_quittung(hass, aioclient_mock)
+    aufgabe = hass.async_create_task(
+        hass.services.async_call(
+            DOMAIN, "schaltbox_nothalt", {"text": "Not-Halt Drucker", "warten": True},
+            blocking=True, return_response=True,
+        )
+    )
+    # nicht async_block_till_done: die Aktion wartet ja absichtlich weiter
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if hass.states.get("sensor.schaltbox_offene_meldungen").state == "1":
+            break
+    assert not aufgabe.done()
+    assert hass.states.get("sensor.schaltbox_offene_meldungen").attributes["meldungen"][0]["art"] == "nothalt"
+
+    box.async_set_updated_data(_box_mit_taster(1, leds={"nothalt": 1000}))
+    antwort = await asyncio.wait_for(aufgabe, 5)
+    assert antwort["quittiert"] is True and antwort["offen"] == 0
+    assert ereignisse[-1]["ereignis"] == "alle_quittiert" and ereignisse[-1]["art"] == "nothalt"
+
+
+async def test_box_warten_mit_frist(hass: HomeAssistant, aioclient_mock) -> None:
+    """Laeuft die Frist ab, geht es ohne Quittung weiter - die Meldung bleibt offen."""
+    await _box_quittung(hass, aioclient_mock)
+    antwort = await hass.services.async_call(
+        DOMAIN, "schaltbox_stoerung", {"warten": True, "timeout": 1},
+        blocking=True, return_response=True,
+    )
+    assert antwort["quittiert"] is False and antwort["offen"] == 1
+
+
+async def test_box_quittieren_und_verwerfen_per_aktion(hass: HomeAssistant, aioclient_mock) -> None:
+    _, _, ereignisse = await _box_quittung(hass, aioclient_mock)
+    await hass.services.async_call(DOMAIN, "schaltbox_stoerung", {"anzahl": 4}, blocking=True)
+    antwort = await hass.services.async_call(
+        DOMAIN, "schaltbox_quittieren", {}, blocking=True, return_response=True
+    )
+    assert antwort == {"quittiert": 1, "offen": 3}
+    vorher = len(_postpfade(aioclient_mock))
+    antwort = await hass.services.async_call(
+        DOMAIN, "schaltbox_zuruecksetzen", {}, blocking=True, return_response=True
+    )
+    assert antwort == {"verworfen": 3}
+    assert _led_befehle(aioclient_mock, vorher) == ["/api/led/alle?an=0"]
+    assert ereignisse[-1]["ereignis"] == "zurueckgesetzt"
+    assert hass.states.get("sensor.schaltbox_offene_meldungen").state == "0"
+    # alle auf einmal
+    await hass.services.async_call(DOMAIN, "schaltbox_stoerung", {"anzahl": 2}, blocking=True)
+    antwort = await hass.services.async_call(
+        DOMAIN, "schaltbox_quittieren", {"alle": True}, blocking=True, return_response=True
+    )
+    assert antwort == {"quittiert": 2, "offen": 0}
+    assert ereignisse[-1]["ereignis"] == "alle_quittiert" and ereignisse[-1]["quittiert"] == 2
+
+
+async def test_box_meldungen_brauchen_neue_firmware(hass: HomeAssistant, aioclient_mock) -> None:
+    """Ohne Firmware 1.6.0 gibt es eine klare Absage statt einer halben Anzeige."""
+    await _setup_box(hass, aioclient_mock)
+    with pytest.raises(Exception, match="1.6.0"):
+        await hass.services.async_call(DOMAIN, "schaltbox_stoerung", {}, blocking=True)
+
+
+async def test_box_blinken_und_animation(hass: HomeAssistant, aioclient_mock) -> None:
+    await _box_quittung(hass, aioclient_mock)
+    await hass.services.async_call(
+        DOMAIN, "schaltbox_blinken", {"led": "alle", "takt": 400, "dauer": 5, "wechsel": True}, blocking=True
+    )
+    letzter = _led_befehle(aioclient_mock)[-1]
+    assert letzter.startswith("/api/led/alle?") and all(t in letzter for t in ("an=1", "blinken=400", "dauer=5000", "wechsel=1"))
+    await hass.services.async_call(DOMAIN, "schaltbox_blinken", {"led": "start", "an": False}, blocking=True)
+    assert _led_befehle(aioclient_mock)[-1] == "/api/led/start?an=0"
+    await hass.services.async_call(DOMAIN, "schaltbox_animation", {"dauer": 2}, blocking=True)
+    letzter = _led_befehle(aioclient_mock)[-1]
+    assert "wechsel=1" in letzter and "dauer=2000" in letzter
+
+
+async def test_box_meldungen_ueberstehen_neustart(hass: HomeAssistant, aioclient_mock, hass_storage) -> None:
+    """Offene Meldungen liegen im Store: nach dem Neuladen sind sie noch da, und die Anzeige wird nachgezogen."""
+    entry, _, _ = await _box_quittung(hass, aioclient_mock)
+    await hass.services.async_call(DOMAIN, "schaltbox_stoerung", {"text": "bleibt", "anzahl": 2}, blocking=True)
+    with patch_box_events():
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert hass.states.get("sensor.schaltbox_offene_meldungen").state == "2"
+    assert hass.states.get("sensor.schaltbox_offene_meldungen").attributes["naechste"] == "bleibt"
+    befehle = _led_befehle(aioclient_mock)
+    assert sum(1 for b in befehle if b.startswith("/api/led/nothalt?")) >= 2      # beim Melden und nach dem Neuladen

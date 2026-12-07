@@ -149,6 +149,139 @@
         "doppelblitz": "Doppelblitz (wie Brandmeldezentrale)",
         "sos": "SOS"
       }
+    },
+    "schaltbox_led": {
+      "options": {
+        "start": "Start-LED",
+        "nothalt": "Not-Aus-LED",
+        "alle": "Beide"
+      }
+    }
+  },
+  "services": {
+    "schaltbox_stoerung": {
+      "name": "Schaltbox: Störung melden",
+      "description": "Legt eine Störung an die Schaltbox. Die Not-Aus-LED blinkt ruhig, die Start-LED ist aus. Jede Störung will einzeln am Starttaster quittiert werden; nach der letzten blinken beide LEDs kurz im Wechsel und gehen aus.",
+      "fields": {
+        "device_id": {
+          "name": "Schaltbox",
+          "description": "Welche Schaltbox. Leer lassen, wenn es nur eine gibt."
+        },
+        "text": {
+          "name": "Text",
+          "description": "Was los ist – steht in der Liste der offenen Meldungen und im Ereignis."
+        },
+        "kennung": {
+          "name": "Kennung",
+          "description": "Frei wählbares Kürzel, an dem eine Automation die Meldung wiedererkennt."
+        },
+        "warten": {
+          "name": "Warten, bis quittiert",
+          "description": "Die Aktion bleibt stehen, bis diese Meldung am Starttaster quittiert ist. So geht eine Automation erst danach weiter."
+        },
+        "timeout": {
+          "name": "Längstens warten",
+          "description": "Nach so vielen Sekunden geht es auch ohne Quittung weiter (Antwort: quittiert = falsch). Leer = unbegrenzt."
+        },
+        "anzahl": {
+          "name": "Anzahl",
+          "description": "So viele Störungen auf einmal melden – jede braucht einen eigenen Druck."
+        }
+      }
+    },
+    "schaltbox_nothalt": {
+      "name": "Schaltbox: Not-Halt melden",
+      "description": "Meldet einen Not-Halt an die Schaltbox: Not-Aus-LED blinkt ruhig, Start-LED aus. Quittiert wird am Starttaster, danach kommt die Bestätigung und beide LEDs gehen aus.",
+      "fields": {
+        "device_id": {
+          "name": "Schaltbox",
+          "description": "Welche Schaltbox. Leer lassen, wenn es nur eine gibt."
+        },
+        "text": {
+          "name": "Text",
+          "description": "Was los ist – steht in der Liste der offenen Meldungen und im Ereignis."
+        },
+        "kennung": {
+          "name": "Kennung",
+          "description": "Frei wählbares Kürzel, an dem eine Automation die Meldung wiedererkennt."
+        },
+        "warten": {
+          "name": "Warten, bis quittiert",
+          "description": "Die Aktion bleibt stehen, bis diese Meldung am Starttaster quittiert ist. So geht eine Automation erst danach weiter."
+        },
+        "timeout": {
+          "name": "Längstens warten",
+          "description": "Nach so vielen Sekunden geht es auch ohne Quittung weiter (Antwort: quittiert = falsch). Leer = unbegrenzt."
+        }
+      }
+    },
+    "schaltbox_quittieren": {
+      "name": "Schaltbox: Quittieren",
+      "description": "Quittiert die älteste offene Meldung – wie ein Druck auf den Starttaster.",
+      "fields": {
+        "device_id": {
+          "name": "Schaltbox",
+          "description": "Welche Schaltbox. Leer lassen, wenn es nur eine gibt."
+        },
+        "alle": {
+          "name": "Alle",
+          "description": "Alle offenen Meldungen auf einmal quittieren."
+        }
+      }
+    },
+    "schaltbox_zuruecksetzen": {
+      "name": "Schaltbox: Meldungen verwerfen",
+      "description": "Verwirft alle offenen Meldungen ohne Bestätigung und schaltet beide LEDs aus.",
+      "fields": {
+        "device_id": {
+          "name": "Schaltbox",
+          "description": "Welche Schaltbox. Leer lassen, wenn es nur eine gibt."
+        }
+      }
+    },
+    "schaltbox_blinken": {
+      "name": "Schaltbox: LED blinken lassen",
+      "description": "Schaltet eine LED oder beide: Dauerlicht oder im Takt, auf Wunsch nur für eine Zeit. Getaktet wird in der Box.",
+      "fields": {
+        "device_id": {
+          "name": "Schaltbox",
+          "description": "Welche Schaltbox. Leer lassen, wenn es nur eine gibt."
+        },
+        "led": {
+          "name": "LED",
+          "description": "Start-LED, Not-Aus-LED oder beide."
+        },
+        "an": {
+          "name": "An",
+          "description": "Aus schaltet die LED ab."
+        },
+        "takt": {
+          "name": "Takt",
+          "description": "Blinkperiode in Millisekunden (halb an, halb aus). 0 = Dauerlicht."
+        },
+        "dauer": {
+          "name": "Dauer",
+          "description": "Nach so vielen Sekunden geht die LED von selbst aus. 0 = bleibt an."
+        },
+        "wechsel": {
+          "name": "Im Wechsel",
+          "description": "Bei beiden LEDs: abwechselnd statt gleichzeitig blinken."
+        }
+      }
+    },
+    "schaltbox_animation": {
+      "name": "Schaltbox: Bestätigung zeigen",
+      "description": "Beide LEDs blinken kurz im Wechsel und gehen dann aus – dieselbe Bestätigung wie nach der letzten Quittung.",
+      "fields": {
+        "device_id": {
+          "name": "Schaltbox",
+          "description": "Welche Schaltbox. Leer lassen, wenn es nur eine gibt."
+        },
+        "dauer": {
+          "name": "Dauer",
+          "description": "Wie lange, in Sekunden."
+        }
+      }
     }
   }
 }

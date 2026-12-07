@@ -28,6 +28,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
+from homeassistant.components.event import EventEntity
 from homeassistant.components.number import NumberMode, RestoreNumber
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -37,7 +38,7 @@ from homeassistant.components.sensor import (
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import SIGNAL_STRENGTH_DECIBELS_MILLIWATT, EntityCategory, UnitOfTime
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -54,6 +55,7 @@ from .const import (
     DOMAIN,
 )
 from .garage import ZEIT, GarageCoordinator
+from .quittung import EREIGNIS_ARTEN
 from .saeule import host_zu_url
 
 _LOGGER = logging.getLogger(__name__)
@@ -96,6 +98,8 @@ class BoxCoordinator(GarageCoordinator):
         self.events_verbunden = False
         # Blinktakt je LED (Schluessel -> Periode in ms), eine Einstellung aus HA
         self.blink_takt: dict[str, int] = {}
+        # Meldungen zum Quittieren (quittung.py); __init__.py haengt sie ein
+        self.quittung: Any = None
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -441,6 +445,78 @@ class BoxText(BoxEntity, SensorEntity):
         return {"pins": pins, "ip": d.get("ip"), "mac": d.get("mac"), "starts": d.get("starts")}
 
 
+class BoxMeldungen(BoxEntity, SensorEntity):
+    """Wie viele Meldungen noch am Starttaster quittiert werden wollen."""
+
+    _attr_name = "Offene Meldungen"
+    _attr_icon = "mdi:bell-alert-outline"
+    _attr_native_unit_of_measurement = "Meldungen"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "meldungen_offen")
+
+    @property
+    def available(self) -> bool:
+        return True          # die Meldungen liegen in Home Assistant, nicht in der Box
+
+    @property
+    def native_value(self) -> int:
+        return self.coordinator.quittung.anzahl if self.coordinator.quittung else 0
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self.coordinator.quittung.attribute() if self.coordinator.quittung else {}
+
+
+class BoxMeldungOffen(BoxEntity, BinarySensorEntity):
+    """An, solange etwas zu quittieren ist - zum Warten in Automationen."""
+
+    _attr_name = "Meldung offen"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "meldung_offen")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.quittung and self.coordinator.quittung.anzahl)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        q = self.coordinator.quittung
+        return {"offen": q.anzahl, "naechste": q.attribute()["naechste"]} if q else {}
+
+
+class BoxQuittierung(BoxEntity, EventEntity):
+    """Was an der Box gemeldet und quittiert wird - als Ausloeser fuer Automationen."""
+
+    _attr_name = "Quittierung"
+    _attr_icon = "mdi:gesture-tap-button"
+    _attr_event_types = EREIGNIS_ARTEN
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "quittierung")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.coordinator.quittung is not None:
+            self.async_on_remove(self.coordinator.quittung.zuhoeren(self._ereignis))
+
+    @callback
+    def _ereignis(self, art: str, daten: dict[str, Any]) -> None:
+        self._trigger_event(art, {k: v for k, v in daten.items() if k not in ("ereignis", "entry_id")})
+        self.async_write_ha_state()
+
+
 class BoxNeustart(BoxEntity, ButtonEntity):
     _attr_name = "Neustart"
     _attr_device_class = ButtonDeviceClass.RESTART
@@ -462,7 +538,10 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
         return [
             *[BoxEingang(coordinator, e["key"]) for e in coordinator.eingaenge()],
             BoxEreignisstrom(coordinator),
+            BoxMeldungOffen(coordinator),
         ]
+    if plattform == "event":
+        return [BoxQuittierung(coordinator)]
     if plattform == "switch":
         liste: list[Any] = []
         for l in coordinator.leds():
@@ -483,6 +562,7 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
             BoxText(coordinator, "board", "Hardware", "mdi:chip"),
             BoxText(coordinator, "version", "Firmware", "mdi:tag-outline"),
             BoxText(coordinator, "start_grund", "Letzter Start", "mdi:restart"),
+            BoxMeldungen(coordinator),
         ]
     if plattform == "button":
         return [BoxNeustart(coordinator)]

@@ -1,0 +1,130 @@
+# Aktionen der Schaltbox (quittung.py). Namen und Beschreibungen stehen in den Uebersetzungen.
+schaltbox_stoerung:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: ha_wecker
+    text:
+      example: Filament fehlt
+      selector:
+        text: {}
+    kennung:
+      example: drucker_filament
+      selector:
+        text: {}
+    warten:
+      default: false
+      selector:
+        boolean: {}
+    timeout:
+      selector:
+        number:
+          min: 1
+          max: 86400
+          unit_of_measurement: s
+          mode: box
+    anzahl:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+schaltbox_nothalt:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: ha_wecker
+    text:
+      example: Filament fehlt
+      selector:
+        text: {}
+    kennung:
+      example: drucker_filament
+      selector:
+        text: {}
+    warten:
+      default: false
+      selector:
+        boolean: {}
+    timeout:
+      selector:
+        number:
+          min: 1
+          max: 86400
+          unit_of_measurement: s
+          mode: box
+schaltbox_quittieren:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: ha_wecker
+    alle:
+      default: false
+      selector:
+        boolean: {}
+schaltbox_zuruecksetzen:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: ha_wecker
+schaltbox_blinken:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: ha_wecker
+    led:
+      default: alle
+      selector:
+        select:
+          options:
+          - start
+          - nothalt
+          - alle
+          translation_key: schaltbox_led
+    an:
+      default: true
+      selector:
+        boolean: {}
+    takt:
+      default: 1000
+      selector:
+        number:
+          min: 0
+          max: 60000
+          step: 100
+          unit_of_measurement: ms
+          mode: box
+    dauer:
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 600
+          step: 0.5
+          unit_of_measurement: s
+          mode: box
+    wechsel:
+      default: false
+      selector:
+        boolean: {}
+schaltbox_animation:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: ha_wecker
+    dauer:
+      default: 3
+      selector:
+        number:
+          min: 0.5
+          max: 60
+          step: 0.5
+          unit_of_measurement: s
+          mode: box

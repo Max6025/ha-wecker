@@ -37,6 +37,11 @@
     POST /api/led/<start|nothalt>?an=1|0[&blinken=<ms>]
     POST /api/led/alle?an=1|0[&blinken=<ms>]   beide LEDs in einem Zug, im
                               selben Takt und im Gleichschritt (seit 1.5.4)
+    Seit 1.6.0 dazu bei beiden: &dauer=<ms> - die LED geht danach von selbst
+    aus (ein Blitz, eine Animation von drei Sekunden), und bei "alle"
+    &wechsel=1 - die LEDs blinken im Wechsel statt zusammen. Beides laeuft im
+    Geraet: eine Animation, die Home Assistant mit Einzelbefehlen taktete,
+    waere ein Zufallstakt.
     POST /api/anmelden        sich sofort bei Home Assistant anmelden
     POST /api/neustart        neu starten (Antwort zuerst)
     POST /api/update?url=http://...   Update ueber Funk (seit 1.5.2): der
@@ -57,7 +62,7 @@
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.5.4";
+static const char* VERSION  = "1.6.0";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -85,6 +90,9 @@ struct Leuchte {
   volatile uint16_t takt;    // Periode in ms, 0 = dauerhaft
   volatile uint32_t ab;      // ab wann der Takt zaehlt
   volatile bool live;        // was gerade am Pin steht
+  volatile uint16_t versatz; // Verschiebung im Takt (halbe Periode = im Wechsel)
+  volatile uint32_t bis;     // geht dann von selbst aus (millis), 0 = bleibt
+  volatile bool befristet;   // "bis" gilt
 };
 
 static Eingang EINGAENGE[] = {
@@ -147,9 +155,9 @@ static const uint32_t WD_FRIST_MS = 45000;
 static volatile bool wdScharf = false;
 static void wdFrisch() { schleifeBegann = millis(); }
 
-static bool imTakt(uint16_t takt, uint32_t ab) {
+static bool imTakt(uint16_t takt, uint32_t ab, uint16_t versatz) {
   if (!takt) return true;
-  return ((millis() - ab) % takt) < (takt / 2u);
+  return ((millis() - ab + versatz) % takt) < (takt / 2u);
 }
 
 FspTimer taktgeber;
@@ -176,7 +184,13 @@ static void taktISR(timer_callback_args_t*) {
   }
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     Leuchte& l = LEUCHTEN[i];
-    const bool soll = l.an && imTakt(l.takt, l.ab);
+    if (l.an && l.befristet && (int32_t)(jetzt - l.bis) >= 0) {
+      l.an = false;                    // die Frist ist um: von selbst aus
+      l.takt = 0;
+      l.befristet = false;
+      geaendert = true;
+    }
+    const bool soll = l.an && imTakt(l.takt, l.ab, l.versatz);
     if (soll != l.live) {
       l.live = soll;
       digitalWrite(l.pin, soll ? HIGH : LOW);
@@ -332,6 +346,7 @@ static String stateJson() {
   s += ",\"uptime_s\":" + String(millis() / 1000);
   s += ",\"events_port\":" + String(SSE_PORT);
   s += ",\"led_alle\":true";               // diese Fassung kann /api/led/alle
+  s += ",\"led_dauer\":true";              // ... und dauer= / wechsel=
   s += ",\"ram_frei\":" + String(freierRam());
   s += ",\"start_grund\":" + jsonText(startGrund);
   s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
@@ -361,7 +376,8 @@ static String stateJson() {
     s += "{\"key\":\"" + String(l.key) + "\",\"name\":\"" + String(l.name) + "\",\"gpio\":" + String(l.pin);
     s += ",\"an\":" + String(l.an ? "true" : "false");
     s += ",\"live\":" + String(l.live ? "true" : "false");
-    s += ",\"takt_ms\":" + String(l.an ? l.takt : 0) + "}";
+    s += ",\"takt_ms\":" + String(l.an ? l.takt : 0);
+    s += ",\"befristet\":" + String(l.an && l.befristet ? "true" : "false") + "}";
   }
   s += "]}";
   return s;
@@ -648,6 +664,31 @@ static String seite() {
 static bool neustartWunsch = false;
 static uint32_t neustartAb = 0;
 
+// Eine LED stellen. Nur Zuweisungen - gerufen unter gesperrten Unterbrechungen.
+static void ledStellen(uint8_t i, bool an, long takt, long dauer, uint32_t ab, uint16_t versatz) {
+  Leuchte& l = LEUCHTEN[i];
+  l.an = an;
+  l.takt = (an && takt > 1) ? (uint16_t)takt : 0;
+  l.ab = ab;
+  l.versatz = l.takt ? versatz : 0;
+  l.befristet = an && dauer > 0;
+  l.bis = ab + (uint32_t)(dauer > 0 ? dauer : 0);
+}
+
+static long taktLesen(const String& ziel) {
+  long p = argWert(ziel, "blinken").toInt();
+  if (p > 1 && p < TAKT_MIN_MS) p = TAKT_MIN_MS;
+  if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+  return p;
+}
+
+static long dauerLesen(const String& ziel) {
+  long d = argWert(ziel, "dauer").toInt();
+  if (d < 0) d = 0;
+  if (d > 600000L) d = 600000L;          // hoechstens zehn Minuten
+  return d;
+}
+
 static void httpBedienen() {
   WiFiClient c = server.available();
   if (!c) return;
@@ -681,18 +722,15 @@ static void httpBedienen() {
     if (key == "alle") {
       // Beide in einem Zug: derselbe Takt und derselbe Nullpunkt. Zwei
       // einzelne Befehle laegen um die Laufzeit einer Anfrage auseinander,
-      // und dann blinken sie sichtbar versetzt.
+      // und dann blinken sie sichtbar versetzt. Erst lesen, dann stellen.
       const bool an = wahr(argWert(ziel, "an"));
-      long p = argWert(ziel, "blinken").toInt();
-      if (p > 1 && p < TAKT_MIN_MS) p = TAKT_MIN_MS;
-      if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+      const long p = taktLesen(ziel);
+      const long d = dauerLesen(ziel);
+      const bool wechsel = wahr(argWert(ziel, "wechsel"));
       noInterrupts();
       const uint32_t ab = millis();
-      for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
-        LEUCHTEN[i].an = an;
-        LEUCHTEN[i].takt = (an && p > 1) ? (uint16_t)p : 0;
-        LEUCHTEN[i].ab = ab;
-      }
+      for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
+        ledStellen(i, an, p, d, ab, (wechsel && (i & 1) && p > 1) ? (uint16_t)(p / 2) : 0);
       interrupts();
       sendeJson(c, 200, stateJson());
     } else if (treffer < 0) {
@@ -700,13 +738,10 @@ static void httpBedienen() {
     } else {
       // erst lesen, dann unter der Sperre setzen (keine Strings bei gesperrten Unterbrechungen)
       const bool an = wahr(argWert(ziel, "an"));
-      long p = argWert(ziel, "blinken").toInt();
-      if (p > 1 && p < TAKT_MIN_MS) p = TAKT_MIN_MS;
-      if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+      const long p = taktLesen(ziel);
+      const long d = dauerLesen(ziel);
       noInterrupts();
-      LEUCHTEN[treffer].an = an;
-      LEUCHTEN[treffer].takt = (an && p > 1) ? (uint16_t)p : 0;
-      LEUCHTEN[treffer].ab = millis();
+      ledStellen((uint8_t)treffer, an, p, d, millis(), 0);
       interrupts();
       sendeJson(c, 200, stateJson());
     }

@@ -48,6 +48,7 @@ from .ablauf import Weckablauf
 from .ampel import Ampelmodus
 from .drucker import Druckermodus
 from .box import BoxCoordinator
+from .quittung import Quittierung, dienste_einrichten
 from .garage import GarageCoordinator
 from .saeule import SaeuleCoordinator
 from .strom import Stromplan
@@ -76,6 +77,7 @@ PLATFORMS_GARAGE: list[Platform] = [
 
 
 PLATFORMS_BOX: list[Platform] = [
+    Platform.EVENT,
     Platform.BINARY_SENSOR,
     Platform.SWITCH,
     Platform.NUMBER,
@@ -238,6 +240,11 @@ async def _setup_box(hass: HomeAssistant, entry: ConfigEntry) -> None:
     coordinator = BoxCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     hass.data[DOMAIN][entry.entry_id] = coordinator
+    # Meldungen, die am Starttaster quittiert werden (quittung.py) - und die
+    # Aktionen dazu, einmal fuer alle Boxen.
+    coordinator.quittung = Quittierung(hass, coordinator)
+    await coordinator.quittung.async_start()
+    dienste_einrichten(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_BOX)
     coordinator.async_start_events()
 
@@ -268,6 +275,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     obj = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     if isinstance(obj, (SaeuleCoordinator, GarageCoordinator)):
         await obj.async_stop_events()
+    if getattr(obj, "quittung", None) is not None:
+        await obj.quittung.async_stop()
     if isinstance(obj, WeckerData):
         webhook.async_unregister(hass, obj.webhook_id)
         # Sonst geht ein Push verloren, der kurz vor einem Neuladen ankam
