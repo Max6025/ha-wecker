@@ -2,7 +2,6 @@ package de.starnberg.hawecker
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -53,10 +52,11 @@ class RingActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         if (Build.VERSION.SDK_INT >= 27) {
+            // Nur ueber der Sperre zeigen, nie um Entsperren bitten: mit
+            // requestDismissKeyguard legt Android bei PIN-Sperre die
+            // PIN-Eingabe ueber die Weckruf-Seite.
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager)
-                .requestDismissKeyguard(this, null)
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(

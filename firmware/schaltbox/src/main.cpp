@@ -124,7 +124,7 @@ class Preferences {
 #define HA_TOKEN ""
 #endif
 
-static const char* VERSION  = "1.4.1";
+static const char* VERSION  = "1.4.2";
 static const char* HOSTNAME = "schaltbox";
 static const char* NAME     = "Schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -532,6 +532,7 @@ static String stateJson() {
   s += ",\"rssi\":" + String(WiFi.RSSI());
   s += ",\"uptime_s\":" + String(millis() / 1000);
   s += ",\"events_port\":" + String(SSE_PORT);
+  s += ",\"led_alle\":true";
   s += ",\"start_grund\":\"" + String(startGrund) + "\",\"starts\":" + String(startZaehler);
   s += ",\"wlan_verbindungen\":" + String(wifiVerbindungen);
   s += ",\"wlan_grund\":" + String(wifiLetzterGrund);
@@ -575,6 +576,22 @@ static bool wahr(const String& v) {
 
 static void handleLed() {
   const String key = server.uri().substring(String("/api/led/").length());
+  if (key == "alle") {
+    // beide in einem Zug: derselbe Takt, derselbe Nullpunkt (wie am R4, 1.5.4)
+    const bool an = wahr(server.arg("an"));
+    long p = server.arg("blinken").toInt();
+    if (p > 1 && p < TAKT_MIN_MS) p = TAKT_MIN_MS;
+    if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+    const uint32_t ab = millis();
+    for (size_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+      LEUCHTEN[i].an = an;
+      LEUCHTEN[i].takt = (an && p > 1) ? (uint16_t)p : 0;
+      LEUCHTEN[i].ab = ab;
+    }
+    geaendert = true;
+    leuchtenStellen();
+    return sendeJson(200, stateJson());
+  }
   for (size_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     Leuchte& l = LEUCHTEN[i];
     if (key != l.key) continue;

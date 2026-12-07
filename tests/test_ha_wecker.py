@@ -3445,3 +3445,38 @@ async def test_saeulen_board_wird_zur_box(hass: HomeAssistant, aioclient_mock) -
     neue = dr.async_entries_for_config_entry(geraete, ergebnis["result"].entry_id)
     assert len(neue) == 1 and neue[0].model == "Schaltbox (Arduino UNO R4 WiFi)"
     assert neue[0].id != dr.async_entries_for_config_entry(geraete, saeule.entry_id)[0].id
+
+
+async def test_box_alle_leds_blinken(hass: HomeAssistant, aioclient_mock) -> None:
+    """Ein Schalter laesst beide LEDs im Gleichschritt blinken - mit einem Befehl.
+
+    Max, 7.12.2026: ein Knopf im Dashboard, beide blinken gleichzeitig. Zwei
+    einzelne Befehle laegen um eine Anfrage auseinander, darum stellt die Box
+    beide selbst (/api/led/alle). Nur Firmware, die das meldet, bekommt den
+    Schalter.
+    """
+    await _setup_box(hass, aioclient_mock)
+    assert hass.states.get("switch.schaltbox_alle_leds_blinken") is None      # alte Firmware
+
+    for e in list(hass.config_entries.async_entries(DOMAIN)):
+        await hass.config_entries.async_remove(e.entry_id)
+    await hass.async_block_till_done()
+    aioclient_mock.clear_requests()
+    state = box_state()
+    state["led_alle"] = True
+    await _setup_box(hass, aioclient_mock, state)
+    assert hass.states.get("switch.schaltbox_alle_leds_blinken").state == "off"
+    assert hass.states.get("number.schaltbox_alle_leds_blinktakt") is not None
+
+    blinkt = box_state(leds={"start": 600, "nothalt": 600})
+    blinkt["led_alle"] = True
+    aioclient_mock.post(f"{BOX_URL}/api/led/alle", json=blinkt)
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": "number.schaltbox_alle_leds_blinktakt", "value": 600}, blocking=True
+    )
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.schaltbox_alle_leds_blinken"}, blocking=True
+    )
+    assert _postpfade(aioclient_mock)[-1] in ("/api/led/alle?an=1&blinken=600", "/api/led/alle?blinken=600&an=1")
+    assert hass.states.get("switch.schaltbox_alle_leds_blinken").state == "on"
+    assert hass.states.get("switch.schaltbox_start_led_blinkt").state == "on"

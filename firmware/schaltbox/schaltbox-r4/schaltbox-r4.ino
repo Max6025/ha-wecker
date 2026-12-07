@@ -35,6 +35,8 @@
     GET  /api/ping            {"ok":true,"typ":"box"}
     GET  :8081/api/events     Ereignisstrom (SSE), bei jeder Aenderung
     POST /api/led/<start|nothalt>?an=1|0[&blinken=<ms>]
+    POST /api/led/alle?an=1|0[&blinken=<ms>]   beide LEDs in einem Zug, im
+                              selben Takt und im Gleichschritt (seit 1.5.4)
     POST /api/anmelden        sich sofort bei Home Assistant anmelden
     POST /api/neustart        neu starten (Antwort zuerst)
     POST /api/update?url=http://...   Update ueber Funk (seit 1.5.2): der
@@ -55,7 +57,7 @@
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.5.3";
+static const char* VERSION  = "1.5.4";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -329,6 +331,7 @@ static String stateJson() {
   s += ",\"rssi\":" + String(WiFi.RSSI());
   s += ",\"uptime_s\":" + String(millis() / 1000);
   s += ",\"events_port\":" + String(SSE_PORT);
+  s += ",\"led_alle\":true";               // diese Fassung kann /api/led/alle
   s += ",\"ram_frei\":" + String(freierRam());
   s += ",\"start_grund\":" + jsonText(startGrund);
   s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
@@ -675,7 +678,24 @@ static void httpBedienen() {
     const String key = pfad.substring(9);
     int8_t treffer = -1;
     for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) if (key == LEUCHTEN[i].key) treffer = (int8_t)i;
-    if (treffer < 0) {
+    if (key == "alle") {
+      // Beide in einem Zug: derselbe Takt und derselbe Nullpunkt. Zwei
+      // einzelne Befehle laegen um die Laufzeit einer Anfrage auseinander,
+      // und dann blinken sie sichtbar versetzt.
+      const bool an = wahr(argWert(ziel, "an"));
+      long p = argWert(ziel, "blinken").toInt();
+      if (p > 1 && p < TAKT_MIN_MS) p = TAKT_MIN_MS;
+      if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+      noInterrupts();
+      const uint32_t ab = millis();
+      for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+        LEUCHTEN[i].an = an;
+        LEUCHTEN[i].takt = (an && p > 1) ? (uint16_t)p : 0;
+        LEUCHTEN[i].ab = ab;
+      }
+      interrupts();
+      sendeJson(c, 200, stateJson());
+    } else if (treffer < 0) {
       sendeJson(c, 404, "{\"ok\":false,\"fehler\":\"led\"}");
     } else {
       // erst lesen, dann unter der Sperre setzen (keine Strings bei gesperrten Unterbrechungen)

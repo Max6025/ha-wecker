@@ -364,7 +364,8 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   Die Integration richtet die Plattform `switch` selbst ein, deren echter
   Dienst ueberschreibt den Mock und die Aufrufe landen nirgends. Stattdessen
   `EVENT_CALL_SERVICE` am Bus mitschneiden (`_schaltrufe` in den Tests).
-- **Weckruf:** Im Empfaenger nur PARTIAL_WAKE_LOCK. Schaltet man den Bildschirm
+- **Weckruf:** In `RingActivity` nie `requestDismissKeyguard` (bei PIN-Sperre
+  liegt sonst die PIN-Eingabe ueber der Weckruf-Seite). Im Empfaenger nur PARTIAL_WAKE_LOCK. Schaltet man den Bildschirm
   vorher selbst ein, zeigt Android (ohne Sperre) statt der Weckruf-Seite nur den
   Hinweis oben. Bei eingeschaltetem, entsperrtem Handy kommt die Seite nur ueber
   den direkten startActivity aus `RingService`, und den laesst Android nur mit

@@ -74,6 +74,9 @@ async def box_abfragen(hass: HomeAssistant, host: str) -> dict[str, Any]:
     return data
 
 
+# "alle" ist kein eigener Ausgang, sondern der Befehl fuer alle LEDs zusammen
+KEY_ALLE = "alle"
+
 class BoxCoordinator(GarageCoordinator):
     """Fragt die Schaltbox ab und schaltet ihre LEDs."""
 
@@ -128,7 +131,30 @@ class BoxCoordinator(GarageCoordinator):
         l = self.led(key) or {}
         return bool(l.get("an")) and int(l.get("takt_ms") or 0) > 1
 
+    @property
+    def kann_alle(self) -> bool:
+        """Kann die Firmware beide LEDs in einem Zug stellen? (R4 ab 1.5.4)"""
+        return bool((self.data or {}).get("led_alle"))
+
+    def alle_blinken(self) -> bool:
+        """Blinken gerade alle LEDs, und zwar im selben Takt?"""
+        leds = self.leds()
+        takte = {int(l.get("takt_ms") or 0) for l in leds}
+        return bool(leds) and all(l.get("an") for l in leds) and len(takte) == 1 and takte.pop() > 1
+
     # --- Befehle ------------------------------------------------------
+
+    async def async_led_alle(self, an: bool) -> None:
+        """Alle LEDs zusammen blinken lassen oder ausschalten - ein Befehl.
+
+        Zwei einzelne Befehle laegen um die Laufzeit einer Anfrage auseinander;
+        in der Box bekommen beide denselben Nullpunkt und laufen im
+        Gleichschritt (Max, 7.12.2026: ein Knopf, beide blinken gleichzeitig).
+        """
+        params: dict[str, Any] = {"an": 1 if an else 0}
+        if an:
+            params["blinken"] = self.takt_fuer(KEY_ALLE)
+        await self._post(f"/api/led/{KEY_ALLE}", params)
 
     async def async_led(self, key: str, an: bool, blinken: bool = False) -> None:
         """Eine LED an, aus oder im Takt. Getaktet wird in der Box."""
@@ -168,7 +194,7 @@ EINGANG_BILD: dict[str, tuple[str, BinarySensorDeviceClass | None, str, str]] = 
     "start": ("Starttaster", None, "mdi:play-circle", "mdi:play-circle-outline"),
     "nothalt": ("Not-Aus", BinarySensorDeviceClass.SAFETY, "mdi:alert-octagon", "mdi:octagon-outline"),
 }
-LED_NAME: dict[str, str] = {"start": "Start-LED", "nothalt": "Not-Aus-LED"}
+LED_NAME: dict[str, str] = {"start": "Start-LED", "nothalt": "Not-Aus-LED", KEY_ALLE: "Alle LEDs"}
 
 
 class BoxEingang(BoxEntity, BinarySensorEntity):
@@ -292,6 +318,36 @@ class BoxLedBlinkt(BoxEntity, SwitchEntity):
             raise HomeAssistantError(str(err)) from err
 
 
+class BoxAlleBlinken(BoxEntity, SwitchEntity):
+    """Ein Schalter fuer alle LEDs zusammen: im Gleichschritt blinken, oder aus."""
+
+    _attr_device_class = SwitchDeviceClass.SWITCH
+    _attr_name = "Alle LEDs blinken"
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "led_alle_blinkt")
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.alle_blinken()
+
+    @property
+    def icon(self) -> str:
+        return "mdi:alarm-light" if self.is_on else "mdi:alarm-light-outline"
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._stellen(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._stellen(False)
+
+    async def _stellen(self, an: bool) -> None:
+        try:
+            await self.coordinator.async_led_alle(an)
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+
 class BoxBlinktakt(BoxEntity, RestoreNumber):
     """Die Blinkperiode einer LED in Millisekunden (halb an, halb aus)."""
 
@@ -325,6 +381,13 @@ class BoxBlinktakt(BoxEntity, RestoreNumber):
     async def async_set_native_value(self, value: float) -> None:
         self.coordinator.blink_takt[self.key] = int(value)
         self.async_write_ha_state()
+        if self.key == KEY_ALLE:
+            if self.coordinator.last_update_success and self.coordinator.alle_blinken():
+                try:
+                    await self.coordinator.async_led_alle(True)
+                except Exception as err:  # noqa: BLE001
+                    raise HomeAssistantError(str(err)) from err
+            return
         if self.coordinator.last_update_success and self.coordinator.blinkt(self.key):
             try:
                 await self.coordinator.async_led(self.key, True, blinken=True)
@@ -404,9 +467,14 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
         liste: list[Any] = []
         for l in coordinator.leds():
             liste += [BoxLed(coordinator, l["key"]), BoxLedBlinkt(coordinator, l["key"])]
+        if coordinator.kann_alle:
+            liste.append(BoxAlleBlinken(coordinator))
         return liste
     if plattform == "number":
-        return [BoxBlinktakt(coordinator, l["key"]) for l in coordinator.leds()]
+        zahlen = [BoxBlinktakt(coordinator, l["key"]) for l in coordinator.leds()]
+        if coordinator.kann_alle:
+            zahlen.append(BoxBlinktakt(coordinator, KEY_ALLE))
+        return zahlen
     if plattform == "sensor":
         return [
             BoxZahl(coordinator, "rssi", "WLAN-Signal", SensorDeviceClass.SIGNAL_STRENGTH,
