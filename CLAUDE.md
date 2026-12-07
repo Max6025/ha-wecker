@@ -771,11 +771,11 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   Eintrag aktivieren, Dashboard-Bloecke zurueck, den Saeulen-Teil der
   Automation "KI · Garage" wieder einschalten.
 - **Schaltbox auf dem UNO R4 WiFi** (`firmware/schaltbox/schaltbox-r4`,
-  Firmware 1.5.2, 192.168.1.81 - der R4, der vorher die Saeule war). Max'
-  Belegung: D1 LED Starttaster, D2 Starttaster, D3 Hauptschalter, D4 Not-Aus
-  (Schliesser nach GND), D7 LED Not-Aus (5 V). **Update ueber Funk:**
-  `firmware/signalsaeule/funkupdate.py --schaltbox` (am 6.12.2026 gelungen,
-  24 s). Gelesen und geschaltet wird im Zeitgeber
+  Firmware 1.5.3, 192.168.1.81 - der R4, der vorher die Saeule war). Max'
+  Belegung (LEDs am 7.12. getauscht): D1 LED Not-Aus, D2 Starttaster, D3
+  Hauptschalter, D4 Not-Aus (Schliesser nach GND), D7 LED Starttaster (5 V). **Update ueber Funk:**
+  `firmware/signalsaeule/funkupdate.py --schaltbox` (24 s; am 7.12.2026 mit
+  echtem Fassungswechsel 1.5.2 -> 1.5.3). Gelesen und geschaltet wird im Zeitgeber
   (100 Hz); Netzteile aus dem Saeulen-Sketch. Bauen:
   `arduino-cli compile -b arduino:renesas_uno:unor4wifi schaltbox-r4`, dann
   `upload -p <Port>`; `arduino_secrets.h` liegt daneben (nicht im Repo).

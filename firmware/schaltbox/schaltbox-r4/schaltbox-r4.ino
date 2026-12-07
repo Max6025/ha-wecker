@@ -9,13 +9,13 @@
 
   Verdrahtung
 
-  (Max' Belegung, 6.12.2026)
+  (Max' Belegung, 6.12.2026; die beiden LEDs am 7.12. getauscht)
 
-    D1   LED im Starttaster   Ausgang, HIGH (5 V) = an
+    D1   LED im Not-Aus       Ausgang, HIGH (5 V) = an
     D2   Starttaster          Eingang, Schliesser nach GND
     D3   Hauptschalter        Eingang, Schliesser nach GND
     D4   Not-Aus              Eingang, Schliesser nach GND
-    D7   LED im Not-Aus       Ausgang, HIGH (5 V) = an
+    D7   LED im Starttaster   Ausgang, HIGH (5 V) = an
 
   Die Eingaenge haben den internen Pull-up: offen = HIGH = aus, geschlossen =
   LOW = an, entprellt ueber ENTPRELL_MS. Eingaenge und LEDs sind getrennt:
@@ -55,7 +55,7 @@
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.5.2";
+static const char* VERSION  = "1.5.3";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -93,8 +93,8 @@ static Eingang EINGAENGE[] = {
 static const uint8_t EINGANG_ANZAHL = sizeof(EINGAENGE) / sizeof(EINGAENGE[0]);
 
 static Leuchte LEUCHTEN[] = {
-  {"start",   "LED Starttaster", 1, false, 0, 0, false},
-  {"nothalt", "LED Not-Aus",     7, false, 0, 0, false},
+  {"start",   "LED Starttaster", 7, false, 0, 0, false},
+  {"nothalt", "LED Not-Aus",     1, false, 0, 0, false},
 };
 static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 
