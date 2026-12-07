@@ -84,6 +84,8 @@ PLATFORMS_BOX: list[Platform] = [
     Platform.NUMBER,
     Platform.SENSOR,
     Platform.BUTTON,
+    Platform.SELECT,
+    Platform.TEXT,
 ]
 
 

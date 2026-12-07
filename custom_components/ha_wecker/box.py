@@ -30,6 +30,8 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.components.event import EventEntity
 from homeassistant.components.number import NumberMode, RestoreNumber
+from homeassistant.components.select import SelectEntity
+from homeassistant.components.text import TextEntity
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
@@ -56,6 +58,7 @@ from .const import (
 )
 from .garage import ZEIT, GarageCoordinator
 from .quittung import EREIGNIS_ARTEN
+from . import matrix as mx
 from .saeule import host_zu_url
 
 _LOGGER = logging.getLogger(__name__)
@@ -146,7 +149,44 @@ class BoxCoordinator(GarageCoordinator):
         takte = {int(l.get("takt_ms") or 0) for l in leds}
         return bool(leds) and all(l.get("an") for l in leds) and len(takte) == 1 and takte.pop() > 1
 
+    @property
+    def kann_matrix(self) -> bool:
+        """Laesst sich die LED-Matrix der Box bestellen? (R4 ab 1.7.0)"""
+        return isinstance((self.data or {}).get("matrix"), dict)
+
+    def matrix(self) -> dict[str, Any]:
+        m = (self.data or {}).get("matrix")
+        return m if isinstance(m, dict) else {}
+
     # --- Befehle ------------------------------------------------------
+
+    async def async_matrix(
+        self, wahl: str | None = None, text: str | None = None, punkte: str | None = None,
+        dauer_s: float = 0, tempo_ms: int | None = None,
+    ) -> None:
+        """Die Matrix bestellen: eine Option der Auswahl, einen Text oder ein eigenes Bild (24 Hex-Zeichen)."""
+        if not self.kann_matrix:
+            raise HomeAssistantError("Die Matrix braucht Firmware 1.7.0 auf der Schaltbox")
+        params: dict[str, Any] = {}
+        if text is not None:
+            params["text"] = mx.umschreiben(text)
+        elif punkte is not None:
+            params["punkte"] = punkte
+        elif wahl in mx.BILD_HEX:
+            params["punkte"] = mx.BILD_HEX[wahl]
+        elif wahl == mx.MODUS_TEXT:
+            if not self.matrix().get("text"):
+                raise HomeAssistantError("Es ist noch kein Text eingetragen")
+            params["modus"] = mx.MODUS_TEXT
+        elif wahl in (mx.MODUS_AUS, mx.MODUS_EINGAENGE):
+            params["modus"] = wahl
+        else:
+            raise HomeAssistantError(f"Unbekanntes Bild für die Matrix: {wahl}")
+        if dauer_s and dauer_s > 0:
+            params["dauer"] = int(dauer_s * 1000)
+        if tempo_ms:
+            params["tempo"] = max(mx.TEMPO_MIN_MS, min(mx.TEMPO_MAX_MS, int(tempo_ms)))
+        await self._post("/api/matrix", params)
 
     async def async_led_alle(self, an: bool) -> None:
         """Alle LEDs zusammen blinken lassen oder ausschalten - ein Befehl.
@@ -517,6 +557,71 @@ class BoxQuittierung(BoxEntity, EventEntity):
         self.async_write_ha_state()
 
 
+class BoxMatrix(BoxEntity, SelectEntity):
+    """Was die LED-Matrix der Box zeigt. Von selbst zeigt sie nichts (Firmware 1.7.0)."""
+
+    _attr_name = "Matrix"
+    _attr_translation_key = "schaltbox_matrix"
+    _attr_options = mx.OPTIONEN
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "matrix")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.kann_matrix
+
+    @property
+    def current_option(self) -> str | None:
+        return mx.auswahl(self.coordinator.matrix())
+
+    @property
+    def icon(self) -> str:
+        return "mdi:dots-grid" if self.current_option != mx.MODUS_AUS else "mdi:grid-off"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        m = self.coordinator.matrix()
+        return {"text": m.get("text"), "punkte": m.get("punkte"), "tempo_ms": m.get("tempo"),
+                "befristet": m.get("befristet")}
+
+    async def async_select_option(self, option: str) -> None:
+        try:
+            await self.coordinator.async_matrix(wahl=option)
+        except HomeAssistantError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+
+class BoxMatrixText(BoxEntity, TextEntity):
+    """Der Text der Matrix: eintragen zeigt ihn sofort (lange Texte laufen durch), leeren macht sie dunkel."""
+
+    _attr_name = "Matrix-Text"
+    _attr_icon = "mdi:format-text-variant"
+    _attr_native_min = 0
+    _attr_native_max = mx.TEXT_MAX
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "matrix_text")
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.kann_matrix
+
+    @property
+    def native_value(self) -> str | None:
+        return str(self.coordinator.matrix().get("text") or "")
+
+    async def async_set_value(self, value: str) -> None:
+        try:
+            await self.coordinator.async_matrix(text=value)
+        except HomeAssistantError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+
 class BoxNeustart(BoxEntity, ButtonEntity):
     _attr_name = "Neustart"
     _attr_device_class = ButtonDeviceClass.RESTART
@@ -564,6 +669,10 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
             BoxText(coordinator, "start_grund", "Letzter Start", "mdi:restart"),
             BoxMeldungen(coordinator),
         ]
+    if plattform == "select":
+        return [BoxMatrix(coordinator)] if coordinator.kann_matrix else []
+    if plattform == "text":
+        return [BoxMatrixText(coordinator)] if coordinator.kann_matrix else []
     if plattform == "button":
         return [BoxNeustart(coordinator)]
     return []

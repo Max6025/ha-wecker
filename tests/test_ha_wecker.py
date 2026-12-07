@@ -3772,3 +3772,81 @@ async def test_weckruf_frage_holt_verlorenes_klingeln_nach(
     await client.post("/api/webhook/hawecker_test123", json=frage)
     await hass.async_block_till_done()
     assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"
+
+
+# ---------------------------------------------------------------------------
+# LED-Matrix der Schaltbox (matrix.py, Firmware 1.7.0)
+# ---------------------------------------------------------------------------
+
+def _matrix_state(modus="aus", text="", punkte="0" * 24) -> dict:
+    return dict(box_state(), version="1.7.0",
+                matrix={"modus": modus, "text": text, "punkte": punkte, "tempo": 90, "befristet": False})
+
+
+def _matrix_befehle(aioclient_mock) -> list[str]:
+    return [str(c[1]).split("192.168.1.61", 1)[1] for c in aioclient_mock.mock_calls
+            if c[0] == "POST" and "/api/matrix" in str(c[1])]
+
+
+async def test_box_matrix_auswahl_text_und_aktion(hass: HomeAssistant, aioclient_mock) -> None:
+    from custom_components.ha_wecker import matrix as mx
+
+    await _setup_box(hass, aioclient_mock, _matrix_state())
+    assert hass.states.get("select.schaltbox_matrix").state == "aus"
+    assert hass.states.get("text.schaltbox_matrix_text").state == ""
+
+    # Ein Bild aus der Auswahl geht als Punkte an die Box
+    aioclient_mock.post(f"{BOX_URL}/api/matrix", json=_matrix_state("punkte", punkte=mx.BILD_HEX["haken"]))
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": "select.schaltbox_matrix", "option": "haken"}, blocking=True
+    )
+    assert _matrix_befehle(aioclient_mock)[-1] == f"/api/matrix?punkte={mx.BILD_HEX['haken']}"
+    assert hass.states.get("select.schaltbox_matrix").state == "haken"
+
+    # Text eintragen zeigt ihn sofort, Umlaute werden umgeschrieben
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BOX_URL}/api/state", json=_matrix_state("text", "Gruesse"))
+    aioclient_mock.post(f"{BOX_URL}/api/matrix", json=_matrix_state("text", "Gruesse"))
+    await hass.services.async_call(
+        "text", "set_value", {"entity_id": "text.schaltbox_matrix_text", "value": "Grüße"}, blocking=True
+    )
+    assert _matrix_befehle(aioclient_mock)[-1] == "/api/matrix?text=Gruesse"
+    assert hass.states.get("select.schaltbox_matrix").state == "text"
+    assert hass.states.get("text.schaltbox_matrix_text").state == "Gruesse"
+
+    # Aktion: eigenes Bild mit Dauer, Text mit Tempo, aus
+    await hass.services.async_call(
+        DOMAIN, "schaltbox_matrix", {"punkte": "/".join(mx.BILDER["kreuz"]), "dauer": 3}, blocking=True
+    )
+    letzter = _matrix_befehle(aioclient_mock)[-1]
+    assert f"punkte={mx.BILD_HEX['kreuz']}" in letzter and "dauer=3000" in letzter
+    await hass.services.async_call(DOMAIN, "schaltbox_matrix", {"text": "Hallo", "tempo": 60}, blocking=True)
+    letzter = _matrix_befehle(aioclient_mock)[-1]
+    assert "text=Hallo" in letzter and "tempo=60" in letzter
+    await hass.services.async_call(DOMAIN, "schaltbox_matrix", {"bild": "aus"}, blocking=True)
+    assert _matrix_befehle(aioclient_mock)[-1] == "/api/matrix?modus=aus"
+    await hass.services.async_call(DOMAIN, "schaltbox_matrix", {"bild": "eingaenge"}, blocking=True)
+    assert _matrix_befehle(aioclient_mock)[-1] == "/api/matrix?modus=eingaenge"
+
+    # Falsche Punkte und ein leerer Aufruf werden abgelehnt
+    with pytest.raises(Exception):
+        await hass.services.async_call(DOMAIN, "schaltbox_matrix", {"punkte": "###"}, blocking=True)
+    with pytest.raises(Exception):
+        await hass.services.async_call(DOMAIN, "schaltbox_matrix", {}, blocking=True)
+
+
+async def test_box_ohne_matrix_firmware_hat_keine_matrix_entitaeten(hass: HomeAssistant, aioclient_mock) -> None:
+    await _setup_box(hass, aioclient_mock)
+    assert hass.states.get("select.schaltbox_matrix") is None
+    assert hass.states.get("text.schaltbox_matrix_text") is None
+    with pytest.raises(Exception):
+        await hass.services.async_call(DOMAIN, "schaltbox_matrix", {"bild": "haken"}, blocking=True)
+
+
+def test_matrix_bilder_sind_wohlgeformt() -> None:
+    from custom_components.ha_wecker import matrix as mx
+
+    assert all(len(z) == 8 and all(len(r) == 12 for r in z) for z in mx.BILDER.values())
+    assert len(set(mx.BILD_HEX.values())) == len(mx.BILDER)
+    assert mx.BILD_HEX["voll"] == "FFF" * 8
+    assert mx.auswahl({"modus": "punkte", "punkte": "123456789ABC123456789ABC"}) is None

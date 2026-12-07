@@ -861,3 +861,21 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
     (echte Wecker sind ausgenommen). Am 7.12. fuenf Faelle so gemessen:
     beenden, schlummern, am Handy beendet bei offener Frage, alte
     Integration, Server weg.
+- **Die Schaltbox macht nichts von selbst** (Max am 7.12.2026 abends: "alles
+  ist getrennt ... er uebermittelt die Zustaende einfach bloed dem Home
+  Assistant und darueber wird dann gesteuert"). Kein Eingang schaltet eine LED,
+  und seit R4-Firmware 1.7.0 ist auch die **LED-Matrix von selbst dunkel**.
+  Home Assistant bestellt sie (`matrix.py`, 2.28.0): `POST /api/matrix` mit
+  `modus=aus|eingaenge`, `text=` (bis zwei Zeichen stehen, laengere laufen
+  durch; `tempo=` ms je Spalte) oder `punkte=` (24 Hex-Zeichen, acht Zeilen zu
+  zwoelf Punkten), dazu `dauer=` ms. In Home Assistant: Auswahl "Matrix"
+  (Aus, Eingaenge, Text, Bilder), Textfeld "Matrix-Text", Aktion
+  `ha_wecker.schaltbox_matrix` (bild, text, punkte, dauer, tempo).
+  - Die Bilder liegen in `matrix.py` und gehen als Punkte an die Box - ein
+    neues Bild braucht keine neue Firmware.
+  - Gemerkt wird nichts: nach einem Neustart der Box ist die Matrix dunkel.
+  - Im Sketch `uint8_t` statt des enum in der Signatur von `matrixStellen`:
+    arduino-cli setzt seine Prototypen vor das enum (wie bei der Saeule).
+  - Die Automationen, die Claude fuer die Box gebaut hatte (Taster, LEDs,
+    Garagenwarnung), sind am selben Abend auf Max' Wunsch geloescht; nichts
+    davon ungefragt wieder einbauen.

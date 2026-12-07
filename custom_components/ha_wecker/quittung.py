@@ -56,6 +56,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from . import matrix as mx
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -346,6 +347,7 @@ DIENST_QUITTIEREN = "schaltbox_quittieren"
 DIENST_ZURUECK = "schaltbox_zuruecksetzen"
 DIENST_BLINKEN = "schaltbox_blinken"
 DIENST_ANIMATION = "schaltbox_animation"
+DIENST_MATRIX = "schaltbox_matrix"
 
 _BOX = {vol.Optional("device_id"): cv.string}
 _MELDEN = {
@@ -369,6 +371,16 @@ SCHEMA_BLINKEN = vol.Schema(
         vol.Optional("takt", default=1000): vol.All(vol.Coerce(int), vol.Range(min=0, max=60000)),
         vol.Optional("dauer", default=0): vol.All(vol.Coerce(float), vol.Range(min=0, max=600)),
         vol.Optional("wechsel", default=False): cv.boolean,
+    }
+)
+SCHEMA_MATRIX = vol.Schema(
+    {
+        **_BOX,
+        vol.Optional("bild"): vol.In(mx.OPTIONEN),
+        vol.Optional("text"): cv.string,
+        vol.Optional("punkte"): vol.Any(cv.string, [cv.string]),
+        vol.Optional("dauer", default=0): vol.All(vol.Coerce(float), vol.Range(min=0, max=600)),
+        vol.Optional("tempo"): vol.All(vol.Coerce(int), vol.Range(min=mx.TEMPO_MIN_MS, max=mx.TEMPO_MAX_MS)),
     }
 )
 SCHEMA_ANIMATION = vol.Schema(
@@ -456,6 +468,27 @@ def dienste_einrichten(hass: HomeAssistant) -> None:
         except Exception as err:  # noqa: BLE001
             raise HomeAssistantError(str(err)) from err
 
+    async def matrix(call: ServiceCall) -> None:
+        box = _box_finden(hass, call)
+        punkte = None
+        if "punkte" in call.data:
+            try:
+                punkte = mx.hex_aus_zeilen(call.data["punkte"])
+            except ValueError as err:
+                raise HomeAssistantError(str(err)) from err
+        if "text" not in call.data and punkte is None and "bild" not in call.data:
+            raise HomeAssistantError("Bild, Text oder Punkte angeben")
+        try:
+            await box.async_matrix(
+                wahl=call.data.get("bild"), text=call.data.get("text"), punkte=punkte,
+                dauer_s=call.data["dauer"], tempo_ms=call.data.get("tempo"),
+            )
+        except HomeAssistantError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            raise HomeAssistantError(str(err)) from err
+
+    hass.services.async_register(DOMAIN, DIENST_MATRIX, matrix, SCHEMA_MATRIX)
     antwort = SupportsResponse.OPTIONAL
     hass.services.async_register(DOMAIN, DIENST_STOERUNG, stoerung, SCHEMA_STOERUNG, supports_response=antwort)
     hass.services.async_register(DOMAIN, DIENST_NOTHALT, nothalt, SCHEMA_NOTHALT, supports_response=antwort)

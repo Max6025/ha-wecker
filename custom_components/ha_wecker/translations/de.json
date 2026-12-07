@@ -137,6 +137,24 @@
           "tuer": "Tür offen"
         }
       }
+    },
+    "select": {
+      "schaltbox_matrix": {
+        "name": "Matrix",
+        "state": {
+          "aus": "Aus",
+          "eingaenge": "Eingänge",
+          "text": "Text",
+          "haken": "Haken",
+          "kreuz": "Kreuz",
+          "achtung": "Achtung",
+          "pfeil_hoch": "Pfeil hoch",
+          "pfeil_runter": "Pfeil runter",
+          "herz": "Herz",
+          "smiley": "Smiley",
+          "voll": "Alles an"
+        }
+      }
     }
   },
   "selector": {
@@ -155,6 +173,21 @@
         "start": "Start-LED",
         "nothalt": "Not-Aus-LED",
         "alle": "Beide"
+      }
+    },
+    "schaltbox_matrix": {
+      "options": {
+        "aus": "Aus",
+        "eingaenge": "Eingänge",
+        "text": "Text",
+        "haken": "Haken",
+        "kreuz": "Kreuz",
+        "achtung": "Achtung",
+        "pfeil_hoch": "Pfeil hoch",
+        "pfeil_runter": "Pfeil runter",
+        "herz": "Herz",
+        "smiley": "Smiley",
+        "voll": "Alles an"
       }
     }
   },
@@ -290,6 +323,36 @@
     "weckruf_schlummern": {
       "name": "Weckruf schlummern",
       "description": "Lässt den Weckruf, der gerade im Handy klingelt, schlummern – wie „Schlummern“ in der App. Klingelt nichts, passiert nichts (braucht App 2.11)."
+    },
+    "schaltbox_matrix": {
+      "name": "Schaltbox: Matrix",
+      "description": "Bestellt, was die LED-Matrix der Schaltbox zeigt: ein Bild aus der Liste, einen Text oder eigene Punkte. Von selbst zeigt die Matrix nichts (Firmware 1.7.0).",
+      "fields": {
+        "device_id": {
+          "name": "Schaltbox",
+          "description": "Welche Schaltbox. Leer lassen, wenn es nur eine gibt."
+        },
+        "bild": {
+          "name": "Bild",
+          "description": "Aus, die Eingänge als Balken, der zuletzt eingetragene Text oder eines der Bilder."
+        },
+        "text": {
+          "name": "Text",
+          "description": "Bis zwei Zeichen stehen, längere Texte laufen durch. Umlaute werden umgeschrieben. Geht vor „Bild“."
+        },
+        "punkte": {
+          "name": "Eigene Punkte",
+          "description": "Acht Zeilen zu zwölf Zeichen, getrennt durch Zeilenumbruch oder „/“; „#“ leuchtet, „.“ bleibt dunkel."
+        },
+        "dauer": {
+          "name": "Dauer",
+          "description": "Nach so vielen Sekunden wird die Matrix wieder dunkel. 0 = bleibt stehen."
+        },
+        "tempo": {
+          "name": "Lauftempo",
+          "description": "Millisekunden je Spalte bei laufendem Text (kleiner = schneller, Standard 90)."
+        }
+      }
     }
   }
 }

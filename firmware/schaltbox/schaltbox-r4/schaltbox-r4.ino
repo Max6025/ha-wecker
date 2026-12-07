@@ -21,9 +21,10 @@
   LOW = an, entprellt ueber ENTPRELL_MS. Eingaenge und LEDs sind getrennt:
   kein Eingang schaltet von selbst eine LED, das macht Home Assistant.
 
-  Die Matrix zeigt die drei Eingaenge als Balken (links Hauptschalter, Mitte
-  Starttaster, rechts Not-Aus) und unten links einen Punkt, solange das WLAN
-  fehlt.
+  Die Matrix ist seit 1.7.0 von selbst dunkel. Home Assistant bestellt, was
+  sie zeigt: nichts, einen Text, ein freies Bild oder die drei Eingaenge als
+  Balken (links Hauptschalter, Mitte Starttaster, rechts Not-Aus, unten links
+  ein Punkt ohne WLAN - das Bild bis 1.6.0).
 
   Gelesen und geschaltet wird im Zeitgeber, hundert Mal je Sekunde - beim R4
   haelt jede Anfrage aus dem Netz die Schleife leicht 200 ms auf, und ein
@@ -42,6 +43,12 @@
     &wechsel=1 - die LEDs blinken im Wechsel statt zusammen. Beides laeuft im
     Geraet: eine Animation, die Home Assistant mit Einzelbefehlen taktete,
     waere ein Zufallstakt.
+    POST /api/matrix?modus=aus|eingaenge        (seit 1.7.0)
+    POST /api/matrix?text=<Text>[&tempo=<ms je Spalte>]   bis zwei Zeichen
+                              stehen, laengere laufen durch
+    POST /api/matrix?punkte=<24 Hex-Zeichen>    acht Zeilen zu zwoelf Punkten,
+                              je Zeile drei Hex-Zeichen, hoechstes Bit links
+                              (bei allen: &dauer=<ms>, danach wieder dunkel)
     POST /api/anmelden        sich sofort bei Home Assistant anmelden
     POST /api/neustart        neu starten (Antwort zuerst)
     POST /api/update?url=http://...   Update ueber Funk (seit 1.5.2): der
@@ -62,7 +69,7 @@
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.6.0";
+static const char* VERSION  = "1.7.0";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -215,21 +222,95 @@ static bool taktgeberStarten() {
 
 // ------------------------------------------------------------------ Matrix
 
-static void matrixZeigen() {
-  static uint8_t zuletzt = 0xFF;
-  uint8_t sig = 0;
-  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) if (EINGAENGE[i].an) sig |= (uint8_t)(1 << i);
-  if (WiFi.status() != WL_CONNECTED) sig |= 0x80;
-  if (sig == zuletzt) return;
-  zuletzt = sig;
+// Seit 1.7.0 ist die Matrix von selbst dunkel und zeigt nur, was Home
+// Assistant bestellt (Max am 7.12.2026: die Box macht nichts von selbst, sie
+// meldet nur, gesteuert wird aus Home Assistant):
+//   aus        dunkel (so startet die Box, gemerkt wird nichts)
+//   eingaenge  die drei Eingaenge als Balken (das Bild bis 1.6.0)
+//   text       ein Text; bis zwei Zeichen steht er, laengere laufen durch
+//   punkte     ein freies Bild, acht Zeilen zu zwoelf Punkten
+// Gezeichnet wird in loop(), nicht im Zeitgeber.
+enum MatrixModus : uint8_t { M_AUS, M_EINGAENGE, M_TEXT, M_PUNKTE };
+static const char* const MATRIX_NAMEN[] = {"aus", "eingaenge", "text", "punkte"};
+static const uint16_t MATRIX_TEMPO_MIN_MS = 30;
+static const uint16_t MATRIX_TEMPO_MAX_MS = 1000;
+static MatrixModus matrixModus = M_AUS;
+static char     matrixText[64] = "";
+static uint16_t matrixPunkte[8] = {0};       // je Zeile zwoelf Bit, Bit 11 = links
+static uint16_t matrixTempo = 90;            // ms je Spalte beim Laufen
+static bool     matrixBefristet = false;
+static uint32_t matrixBis = 0;
+static bool     matrixNeu = true;            // neu zeichnen
+static int16_t  matrixX = 12;
+static uint32_t matrixSchritt = 0;
+
+// (uint8_t statt MatrixModus: arduino-cli setzt seine Prototypen vor das enum)
+static void matrixStellen(uint8_t m, long dauer) {
+  matrixModus = (MatrixModus)m;
+  matrixBefristet = dauer > 0;
+  matrixBis = millis() + (uint32_t)dauer;
+  matrixNeu = true;
+  matrixX = 12;
+  matrixSchritt = millis();
+  geaendert = true;
+}
+
+static void matrixTextZeichnen(int x) {
   matrix.beginDraw();
   matrix.clear();
-  matrix.noStroke();
-  matrix.fill(0xFFFFFF);
-  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
-    if (sig & (1 << i)) matrix.rect(1 + i * 4, 1, 2, 5);
-  if (sig & 0x80) matrix.rect(0, 7, 1, 1);          // kein WLAN
+  matrix.stroke(0xFFFFFFFF);
+  matrix.textFont(Font_5x7);
+  matrix.text(matrixText, x, 1);
   matrix.endDraw();
+}
+
+static void matrixZeigen() {
+  if (matrixBefristet && (int32_t)(millis() - matrixBis) >= 0) matrixStellen(M_AUS, 0);
+  switch (matrixModus) {
+    case M_AUS:
+      if (matrixNeu) { matrix.beginDraw(); matrix.clear(); matrix.endDraw(); }
+      break;
+    case M_EINGAENGE: {
+      static uint8_t zuletzt = 0xFF;
+      uint8_t sig = 0;
+      for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) if (EINGAENGE[i].an) sig |= (uint8_t)(1 << i);
+      if (WiFi.status() != WL_CONNECTED) sig |= 0x80;
+      if (!matrixNeu && sig == zuletzt) break;
+      zuletzt = sig;
+      matrix.beginDraw();
+      matrix.clear();
+      matrix.noStroke();
+      matrix.fill(0xFFFFFF);
+      for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
+        if (sig & (1 << i)) matrix.rect(1 + i * 4, 1, 2, 5);
+      if (sig & 0x80) matrix.rect(0, 7, 1, 1);          // kein WLAN
+      matrix.endDraw();
+      break;
+    }
+    case M_PUNKTE:
+      if (matrixNeu) {
+        matrix.beginDraw();
+        matrix.clear();
+        matrix.stroke(0xFFFFFFFF);
+        for (uint8_t y = 0; y < 8; y++)
+          for (uint8_t x = 0; x < 12; x++)
+            if (matrixPunkte[y] & (uint16_t)(1 << (11 - x))) matrix.point(x, y);
+        matrix.endDraw();
+      }
+      break;
+    case M_TEXT: {
+      const int breite = (int)strlen(matrixText) * 5;   // Font_5x7: fuenf Punkte je Zeichen
+      if (breite <= 12) {
+        if (matrixNeu) matrixTextZeichnen((12 - breite) / 2);
+      } else if (matrixNeu || millis() - matrixSchritt >= matrixTempo) {
+        matrixTextZeichnen(matrixX);
+        if (--matrixX < -breite) matrixX = 12;
+        matrixSchritt = millis();
+      }
+      break;
+    }
+  }
+  matrixNeu = false;
 }
 
 // -------------------------------------------------------------------- WLAN
@@ -332,7 +413,7 @@ static int freierRam() {
 
 static String stateJson() {
   String s;
-  s.reserve(1300);
+  s.reserve(1500);
   s += "{\"name\":\"Schaltbox\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
   s += ",\"board\":\"" + String(BOARD) + "\"";
   uint8_t mac[6];
@@ -347,6 +428,13 @@ static String stateJson() {
   s += ",\"events_port\":" + String(SSE_PORT);
   s += ",\"led_alle\":true";               // diese Fassung kann /api/led/alle
   s += ",\"led_dauer\":true";              // ... und dauer= / wechsel=
+  s += ",\"matrix\":{\"modus\":\"" + String(MATRIX_NAMEN[matrixModus]) + "\",\"text\":" + jsonText(matrixText);
+  {
+    char hex[25];
+    for (uint8_t y = 0; y < 8; y++) snprintf(hex + y * 3, 4, "%03X", (unsigned)(matrixPunkte[y] & 0x0FFF));
+    s += ",\"punkte\":\"" + String(hex) + "\"";
+  }
+  s += ",\"tempo\":" + String(matrixTempo) + ",\"befristet\":" + String(matrixBefristet ? "true" : "false") + "}";
   s += ",\"ram_frei\":" + String(freierRam());
   s += ",\"start_grund\":" + jsonText(startGrund);
   s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
@@ -613,6 +701,29 @@ static String argWert(const String& ziel, const char* name) {
   return ende < 0 ? ziel.substring(p) : ziel.substring(p, ende);
 }
 
+static int hexWert(char z) {
+  if (z >= '0' && z <= '9') return z - '0';
+  if (z >= 'a' && z <= 'f') return z - 'a' + 10;
+  if (z >= 'A' && z <= 'F') return z - 'A' + 10;
+  return -1;
+}
+
+// %XX und + aufloesen; nur druckbares ASCII bleibt (die Schrift der Matrix
+// kennt nichts anderes - Umlaute schreibt Home Assistant vorher um).
+static void urlEntschluesseln(const String& roh, char* ziel, size_t platz) {
+  size_t n = 0;
+  for (unsigned int i = 0; i < roh.length() && n + 1 < platz; i++) {
+    char z = roh[i];
+    if (z == '+') z = ' ';
+    else if (z == '%' && i + 2 < roh.length() && hexWert(roh[i + 1]) >= 0 && hexWert(roh[i + 2]) >= 0) {
+      z = (char)(hexWert(roh[i + 1]) * 16 + hexWert(roh[i + 2]));
+      i += 2;
+    }
+    if (z >= 0x20 && z < 0x7F) ziel[n++] = z;
+  }
+  ziel[n] = 0;
+}
+
 static bool wahr(const String& v) {
   return v == "1" || v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on") || v.equalsIgnoreCase("an");
 }
@@ -744,6 +855,53 @@ static void httpBedienen() {
       ledStellen((uint8_t)treffer, an, p, d, millis(), 0);
       interrupts();
       sendeJson(c, 200, stateJson());
+    }
+  } else if (pfad == "/api/matrix" && methode == "POST") {
+    // modus=aus|eingaenge, text=<Text>[&tempo=<ms>], punkte=<24 Hex-Zeichen>;
+    // dazu &dauer=<ms>: danach wieder dunkel
+    const String modus = argWert(ziel, "modus");
+    const String punkte = argWert(ziel, "punkte");
+    const bool hatText = ziel.indexOf("?text=") >= 0 || ziel.indexOf("&text=") >= 0;
+    const long d = dauerLesen(ziel);
+    const long tempo = argWert(ziel, "tempo").toInt();
+    if (tempo > 0) matrixTempo = (uint16_t)constrain(tempo, (long)MATRIX_TEMPO_MIN_MS, (long)MATRIX_TEMPO_MAX_MS);
+    if (hatText) {
+      urlEntschluesseln(argWert(ziel, "text"), matrixText, sizeof(matrixText));
+      matrixStellen(matrixText[0] ? M_TEXT : M_AUS, d);
+      sendeJson(c, 200, stateJson());
+    } else if (punkte.length() == 24) {
+      bool gut = true;
+      uint16_t neu[8];
+      for (uint8_t y = 0; y < 8 && gut; y++) {
+        uint16_t w = 0;
+        for (uint8_t i = 0; i < 3; i++) {
+          const int h = hexWert(punkte[y * 3 + i]);
+          if (h < 0) { gut = false; break; }
+          w = (uint16_t)((w << 4) | h);
+        }
+        neu[y] = w;
+      }
+      if (gut) {
+        memcpy(matrixPunkte, neu, sizeof(matrixPunkte));
+        matrixStellen(M_PUNKTE, d);
+        sendeJson(c, 200, stateJson());
+      } else {
+        sendeJson(c, 400, "{\"ok\":false,\"fehler\":\"punkte\"}");
+      }
+    } else if (modus == "aus") {
+      matrixStellen(M_AUS, 0);
+      sendeJson(c, 200, stateJson());
+    } else if (modus == "eingaenge") {
+      matrixStellen(M_EINGAENGE, d);
+      sendeJson(c, 200, stateJson());
+    } else if (modus == "text" && matrixText[0]) {
+      matrixStellen(M_TEXT, d);
+      sendeJson(c, 200, stateJson());
+    } else if (modus == "punkte") {
+      matrixStellen(M_PUNKTE, d);
+      sendeJson(c, 200, stateJson());
+    } else {
+      sendeJson(c, 400, "{\"ok\":false,\"fehler\":\"matrix\"}");
     }
   } else if (pfad == "/api/anmelden") {
     anmeldungZuletzt = 0;

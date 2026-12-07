@@ -53,6 +53,11 @@ async def async_setup_entry(
 ) -> None:
     obj = hass.data[DOMAIN][entry.entry_id]
     if not isinstance(obj, SaeuleCoordinator):
+        # Die Schaltbox bringt ihre Entitaeten selbst mit (box.py)
+        from .box import BoxCoordinator, entitaeten as box_entitaeten
+
+        if isinstance(obj, BoxCoordinator):
+            async_add_entities(box_entitaeten(obj, "select"))
         return
     async_add_entities([BetriebsartSelect(obj), StatusSelect(obj)])
 
