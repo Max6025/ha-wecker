@@ -128,3 +128,6 @@ schaltbox_animation:
           step: 0.5
           unit_of_measurement: s
           mode: box
+# Befehle an den klingelnden Wecker (weckbefehl.py)
+weckruf_beenden:
+weckruf_schlummern:

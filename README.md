@@ -96,6 +96,8 @@ ha-wecker/
   deaktivierten, getrennt nach `active_alarms` / `inactive_alarms`; seit 2.0
   je Wecker `kategorie`, `ton`, `vibration` und oben `kategorien` (api_version 3)
 - Rein ereignisgesteuert: kein Dienst, kein Intervall, kein Server in der App
+- Einzige Ausnahme (seit 2.11): solange ein Weckruf klingelt, fragt die App Home Assistant,
+  ob er beendet oder geschlummert werden soll – so kann ein Taster in der Wohnung den Wecker ausmachen
 
 Keine externen Bibliotheken ausser `androidx.core`. Release-APK ca. 470 KB
 (davon die zwei Schriften).
@@ -784,6 +786,7 @@ anderen Eintraegen derselben Integration - die Signalsaeule etwa. Bis November
 | `switch.ha_wecker_weckablauf` | an = der Ablauf laeuft mit. Attribute: Block, naechster Wecker, Nullpunkt, Fehler der Ablaufdatei und das **Protokoll** jedes Schritts mit Ergebnis |
 | `button.ha_wecker_probelauf` | spielt den Ablauf sofort durch: eine Minute Vorlauf, dann „klingelt" es, 30 s später gilt der Weckruf als beendet |
 | `button.ha_wecker_ablauf_abbrechen` | stoppt einen laufenden Ablauf und räumt auf: Licht aus, Säule auf Ruhe |
+| `button.ha_wecker_weckruf_beenden`, `…_weckruf_schlummern` | beendet den Weckruf, der gerade im Handy klingelt, oder lässt ihn schlummern (seit 2.27.0, braucht App 2.11). Dasselbe als Aktionen `ha_wecker.weckruf_beenden` und `ha_wecker.weckruf_schlummern` für Automationen – etwa am Not-Aus der Schaltbox. Klingelt nichts, passiert nichts |
 
 **Ablaufdatei**
 

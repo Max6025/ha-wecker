@@ -263,6 +263,14 @@
           "description": "Wie lange, in Sekunden."
         }
       }
+    },
+    "weckruf_beenden": {
+      "name": "Weckruf beenden",
+      "description": "Beendet den Weckruf, der gerade im Handy klingelt – wie „Stopp“ in der App. Klingelt nichts, passiert nichts. Die Antwort sagt, ob es klingelte und ob die App den Befehl sofort abholt (braucht App 2.11)."
+    },
+    "weckruf_schlummern": {
+      "name": "Weckruf schlummern",
+      "description": "Lässt den Weckruf, der gerade im Handy klingelt, schlummern – wie „Schlummern“ in der App. Klingelt nichts, passiert nichts (braucht App 2.11)."
     }
   }
 }

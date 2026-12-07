@@ -12,6 +12,7 @@ from .const import DOMAIN, PROBELAUF_VORLAUF_S, SIGNAL_ABLAUF
 from .entity import GarageEntity, SaeuleEntity, WeckerEntity
 from .garage import GarageCoordinator
 from .saeule import SaeuleCoordinator
+from .weckbefehl import BEFEHL_BEENDEN, BEFEHL_SCHLUMMERN
 
 
 async def async_setup_entry(
@@ -19,7 +20,10 @@ async def async_setup_entry(
 ) -> None:
     obj = hass.data[DOMAIN][entry.entry_id]
     if getattr(obj, "ablauf", None) is not None:
-        async_add_entities([ProbelaufButton(obj), AbbrechenButton(obj)])
+        async_add_entities([
+            ProbelaufButton(obj), AbbrechenButton(obj),
+            WeckbefehlButton(obj, BEFEHL_BEENDEN), WeckbefehlButton(obj, BEFEHL_SCHLUMMERN),
+        ])
         return
     if isinstance(obj, SaeuleCoordinator):
         async_add_entities([DiagnoseButton(obj), AllesAusButton(obj)])
@@ -113,6 +117,26 @@ class AbbrechenButton(WeckerEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self._data.ablauf.async_abbrechen()
+
+
+class WeckbefehlButton(WeckerEntity, ButtonEntity):
+    """Beendet den klingelnden Weckruf im Handy oder laesst ihn schlummern.
+
+    Geht nur, solange es klingelt - nur dann fragt die App nach (weckbefehl.py).
+    """
+
+    def __init__(self, data, befehl: str) -> None:
+        super().__init__(data, f"weckruf_{befehl}")
+        self._befehl = befehl
+        self._attr_name = "Weckruf beenden" if befehl == BEFEHL_BEENDEN else "Weckruf schlummern"
+        self._attr_icon = "mdi:alarm-off" if befehl == BEFEHL_BEENDEN else "mdi:alarm-snooze"
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def async_press(self) -> None:
+        self._data.befehl.geben(self._befehl)
 
 
 class GarageLampeTestButton(GarageEntity, ButtonEntity):

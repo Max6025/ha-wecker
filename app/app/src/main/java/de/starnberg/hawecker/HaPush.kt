@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONObject
 
 /**
  * Meldet den Weckerstand an Home Assistant - per Webhook, rein ereignisgesteuert.
@@ -19,6 +20,9 @@ import java.util.Locale
  * laeuft nichts. Schlaegt ein Versand fehl, plant die App genau einen
  * Wiederholungsversuch ueber den AlarmManager - auch das kostet im Leerlauf
  * nichts.
+ *
+ * Einzige Ausnahme, seit 2.11: solange ein Weckruf klingelt, fragt der
+ * Weckruf-Dienst nach einem Befehl von Home Assistant ([befehlFragen]).
  */
 object HaPush {
 
@@ -82,6 +86,57 @@ object HaPush {
                     false to "Zeitüberschreitung – keine Antwort von ${Prefs.haAdresse(ctx)}."
                 else -> false to "Keine Verbindung zu ${Prefs.haAdresse(ctx)}. Adresse, Netz und ID prüfen."
             }
+        }
+    }
+
+    const val BEFEHL_NICHTS = ""
+    const val BEFEHL_FEHLER = "fehler"
+    const val BEFEHL_UNBEKANNT = "unbekannt"
+
+    /**
+     * Fragt Home Assistant, ob der klingelnde Weckruf beendet oder geschlummert
+     * werden soll (Aktionen `ha_wecker.weckruf_beenden` / `weckruf_schlummern`,
+     * z. B. vom Not-Aus der Schaltbox). Nur der Weckruf-Dienst ruft das auf,
+     * also nur solange es klingelt - sonst laeuft weiterhin nichts.
+     *
+     * Home Assistant haelt die Anfrage bis zu [wartenS] Sekunden offen und
+     * antwortet, sobald ein Befehl kommt. Der Rumpf ist der gewohnte Stand
+     * plus `befehl_frage`; eine aeltere Integration nimmt ihn als normale
+     * Meldung an und antwortet ohne JSON - dann kommt [BEFEHL_UNBEKANNT].
+     *
+     * Rueckgabe: "beenden", "schlummern", [BEFEHL_NICHTS], [BEFEHL_UNBEKANNT]
+     * oder [BEFEHL_FEHLER] (keine Verbindung).
+     */
+    fun befehlFragen(
+        ctx: Context,
+        wartenS: Int,
+        verbindung: (HttpURLConnection?) -> Unit = {}
+    ): String {
+        if (!configured(ctx)) return BEFEHL_UNBEKANNT
+        var conn: HttpURLConnection? = null
+        return try {
+            val body = ApiPayload.build(ctx)
+                .put("befehl_frage", JSONObject().put("warten", wartenS))
+                .toString()
+            conn = URL(Prefs.webhookUrl(ctx)).openConnection() as HttpURLConnection
+            verbindung(conn)
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 10000
+            conn.readTimeout = (wartenS + 10) * 1000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) return if (code in 400..499) BEFEHL_UNBEKANNT else BEFEHL_FEHLER
+            val text = conn.inputStream.bufferedReader().use(BufferedReader::readText)
+            val json = runCatching { JSONObject(text) }.getOrNull() ?: return BEFEHL_UNBEKANNT
+            if (!json.has("befehl")) return BEFEHL_UNBEKANNT
+            if (json.isNull("befehl")) BEFEHL_NICHTS else json.optString("befehl", BEFEHL_NICHTS)
+        } catch (_: Exception) {
+            BEFEHL_FEHLER
+        } finally {
+            verbindung(null)
+            runCatching { conn?.disconnect() }
         }
     }
 

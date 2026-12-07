@@ -282,6 +282,14 @@
           "description": "Seconds."
         }
       }
+    },
+    "weckruf_beenden": {
+      "name": "Dismiss alarm",
+      "description": "Dismisses the alarm that is ringing on the phone right now. Does nothing if no alarm is ringing (needs app 2.11)."
+    },
+    "weckruf_schlummern": {
+      "name": "Snooze alarm",
+      "description": "Snoozes the alarm that is ringing on the phone right now. Does nothing if no alarm is ringing (needs app 2.11)."
     }
   }
 }

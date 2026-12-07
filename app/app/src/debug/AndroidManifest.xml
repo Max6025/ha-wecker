@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nur im Debug-Bau: Klartext-HTTP erlauben, damit die App im Emulator gegen
+     einen Probe-Server am Rechner (http://10.0.2.2:...) geprueft werden kann.
+     Die Release-APK bleibt bei HTTPS. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:usesCleartextTraffic="true" />
+</manifest>

@@ -117,7 +117,10 @@ async def test_webhook_fills_entities(
     # abzufragen gibt es bei ihm nichts, der Rest kommt ueber den Webhook.
     assert sorted(
         st.entity_id for st in hass.states.async_all("button") if "wecker" in st.entity_id
-    ) == ["button.ha_wecker_ablauf_abbrechen", "button.ha_wecker_probelauf"]
+    ) == [
+        "button.ha_wecker_ablauf_abbrechen", "button.ha_wecker_probelauf",
+        "button.ha_wecker_weckruf_beenden", "button.ha_wecker_weckruf_schlummern",
+    ]
     assert hass.states.get("switch.ha_wecker_weckablauf").state == "on"
 
     client = await hass_client_no_auth()
@@ -3660,3 +3663,112 @@ async def test_box_meldungen_ueberstehen_neustart(hass: HomeAssistant, aioclient
     assert hass.states.get("sensor.schaltbox_offene_meldungen").attributes["naechste"] == "bleibt"
     befehle = _led_befehle(aioclient_mock)
     assert sum(1 for b in befehle if b.startswith("/api/led/nothalt?")) >= 2      # beim Melden und nach dem Neuladen
+
+
+# ---------------------------------------------------------------------------
+# Befehle an den klingelnden Wecker (weckbefehl.py)
+# ---------------------------------------------------------------------------
+
+def _klingelt_payload() -> dict:
+    p = copy.deepcopy(PAYLOAD)
+    p["ringing"] = True
+    p["ringing_id"] = 1
+    p["alarms"][0]["ringing"] = True
+    return p
+
+
+async def test_weckruf_beenden_erreicht_die_wartende_app(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Die App fragt beim Klingeln nach, die Aktion beantwortet die offene Frage sofort."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    assert (await client.post("/api/webhook/hawecker_test123", json=_klingelt_payload())).status == 200
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"
+
+    # Ohne Befehl und ohne Warten: sofort "nichts"
+    frage = dict(_klingelt_payload(), befehl_frage={"warten": 0})
+    resp = await client.post("/api/webhook/hawecker_test123", json=frage)
+    assert resp.status == 200 and await resp.json() == {"befehl": None}
+
+    # Die App wartet - die Aktion kommt dazwischen
+    frage["befehl_frage"] = {"warten": 20}
+    offen = asyncio.ensure_future(client.post("/api/webhook/hawecker_test123", json=frage))
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if any(w.app_wartet for w in [o.befehl for o in hass.data[DOMAIN].values()]):
+            break
+    antwort = await hass.services.async_call(
+        DOMAIN, "weckruf_beenden", {}, blocking=True, return_response=True
+    )
+    assert antwort == {"klingelt": True, "gesendet": True, "app_wartet": True}
+    resp = await asyncio.wait_for(offen, 5)
+    assert await resp.json() == {"befehl": "beenden"}
+
+    # Der Befehl ist verbraucht, die naechste Frage bekommt nichts
+    frage["befehl_frage"] = {"warten": 0}
+    resp = await client.post("/api/webhook/hawecker_test123", json=frage)
+    assert await resp.json() == {"befehl": None}
+    # Die Frage hat den gemeldeten Stand nicht veraendert
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"
+
+
+async def test_weckruf_befehl_wartet_auf_die_naechste_frage(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Kommt die Aktion zwischen zwei Fragen, liegt der Befehl fuer die naechste bereit."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=_klingelt_payload())
+
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.ha_wecker_weckruf_schlummern"}, blocking=True
+    )
+    frage = dict(_klingelt_payload(), befehl_frage={"warten": 20})
+    resp = await asyncio.wait_for(client.post("/api/webhook/hawecker_test123", json=frage), 5)
+    assert await resp.json() == {"befehl": "schlummern"}
+
+
+async def test_weckruf_beenden_ohne_klingeln_tut_nichts(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=PAYLOAD)
+    antwort = await hass.services.async_call(
+        DOMAIN, "weckruf_beenden", {}, blocking=True, return_response=True
+    )
+    assert antwort == {"klingelt": False, "gesendet": False, "app_wartet": False}
+    # ... und es bleibt nichts liegen, das den naechsten Weckruf sofort beendete
+    await client.post("/api/webhook/hawecker_test123", json=_klingelt_payload())
+    frage = dict(_klingelt_payload(), befehl_frage={"warten": 0})
+    resp = await client.post("/api/webhook/hawecker_test123", json=frage)
+    assert await resp.json() == {"befehl": None}
+
+
+async def test_weckruf_frage_endet_mit_dem_klingeln(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Am Handy beendet: die offene Frage kommt leer zurueck, ein alter Befehl verfaellt."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=_klingelt_payload())
+    frage = dict(_klingelt_payload(), befehl_frage={"warten": 20})
+    offen = asyncio.ensure_future(client.post("/api/webhook/hawecker_test123", json=frage))
+    await asyncio.sleep(0.05)
+    await client.post("/api/webhook/hawecker_test123", json=PAYLOAD)
+    resp = await asyncio.wait_for(offen, 5)
+    assert await resp.json() == {"befehl": None}
+
+
+async def test_weckruf_frage_holt_verlorenes_klingeln_nach(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=PAYLOAD)
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"
+    frage = dict(_klingelt_payload(), befehl_frage={"warten": 0})
+    await client.post("/api/webhook/hawecker_test123", json=frage)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"

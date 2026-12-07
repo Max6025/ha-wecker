@@ -21,6 +21,7 @@ class RingService : Service() {
     companion object {
         const val EXTRA_ID = "ring_alarm_id"
         private const val TIMEOUT_MS = 10 * 60 * 1000L
+        private const val FRAGE_WARTEN_S = 20
 
         fun start(ctx: Context, id: Int) {
             val i = Intent(ctx, RingService::class.java).putExtra(EXTRA_ID, id)
@@ -35,6 +36,54 @@ class RingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var timeout: Runnable? = null
     private var vollbildVersuche = 0
+
+    // Befehle von Home Assistant (beenden, schlummern) - nur solange es klingelt
+    @Volatile
+    private var lebt = true
+    @Volatile
+    private var frageVerbindung: java.net.HttpURLConnection? = null
+    private var frager: Thread? = null
+    private var fragerId = -1
+
+    /**
+     * Fragt Home Assistant, solange dieser Weckruf klingelt, ob er beendet
+     * werden soll (siehe HaPush.befehlFragen). Laeuft neben dem Weckruf her und
+     * darf ihn nie stoeren: jeder Fehler endet hier, der Ton laeuft weiter.
+     */
+    private fun befehleAbholen(id: Int) {
+        if (frager?.isAlive == true && fragerId == id) return
+        fragerId = id
+        frager = Thread {
+            runCatching {
+                var fehler = 0
+                while (lebt && RingState.ringingId == id) {
+                    val befehl = HaPush.befehlFragen(this, FRAGE_WARTEN_S) { frageVerbindung = it }
+                    if (!lebt || RingState.ringingId != id) break
+                    when (befehl) {
+                        "beenden", "schlummern" -> {
+                            sendBroadcast(
+                                Intent(this, AlarmReceiver::class.java)
+                                    .setAction(
+                                        if (befehl == "beenden") AlarmReceiver.ACTION_DISMISS
+                                        else AlarmReceiver.ACTION_SNOOZE
+                                    )
+                                    .putExtra(AlarmReceiver.EXTRA_ID, id)
+                            )
+                            break
+                        }
+                        // Home Assistant kennt die Frage nicht (Integration vor 2.27): aufhoeren
+                        HaPush.BEFEHL_UNBEKANNT -> break
+                        HaPush.BEFEHL_FEHLER -> {
+                            fehler++
+                            Thread.sleep(minOf(2000L * fehler, 15000L))
+                        }
+                        else -> fehler = 0
+                    }
+                }
+            }
+        }.apply { isDaemon = true; name = "hawecker-befehl" }
+        frager?.start()
+    }
 
     private fun vollbildOeffnen(id: Int) {
         if (RingState.ringingId != id || RingState.seiteOffen || vollbildVersuche >= 4) return
@@ -106,11 +155,15 @@ class RingService : Service() {
         handler.postDelayed(t, TIMEOUT_MS)
 
         HaPush.pushAsync(this)
+        befehleAbholen(alarm.id)
         return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        lebt = false
+        // die offene Frage an Home Assistant abbrechen - nicht im Hauptstrang
+        frageVerbindung?.let { c -> Thread { runCatching { c.disconnect() } }.start() }
         timeout?.let { handler.removeCallbacks(it) }
         RingPlayer.stop()
         RingState.ringingId = -1

@@ -22,7 +22,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from aiohttp.web import Request, Response
+from aiohttp.web import Request, Response, json_response
 
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
@@ -52,6 +52,7 @@ from .quittung import Quittierung, dienste_einrichten
 from .garage import GarageCoordinator
 from .saeule import SaeuleCoordinator
 from .strom import Stromplan
+from .weckbefehl import Weckbefehl, weckbefehl_dienste
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -111,6 +112,7 @@ class WeckerData:
         self.payload: dict[str, Any] | None = None
         self.ablauf: Any = None            # Weckablauf, siehe ablauf.py
         self.strom: Any = None             # Stromplan der Saeule, siehe strom.py
+        self.befehl = Weckbefehl(hass, self)  # beenden/schlummern, siehe weckbefehl.py
         self.last_seen: datetime | None = None
         self._store: Store = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
@@ -174,7 +176,22 @@ async def _setup_wecker(hass: HomeAssistant, entry: ConfigEntry) -> None:
             return Response(status=400, text="kein gueltiges JSON")
         if not isinstance(payload, dict):
             return Response(status=400, text="JSON-Objekt erwartet")
+        # Solange es klingelt, fragt die App hier nach einem Befehl
+        # (weckbefehl.py). Die Frage traegt den gewohnten Rumpf: ging die
+        # Meldung "klingelt" verloren, holt die erste Frage sie nach.
+        frage = payload.pop("befehl_frage", None)
+        if frage is not None:
+            if payload.get("ringing") and not data.befehl.klingelt:
+                data.async_set_payload(payload)
+            warten = frage.get("warten", 0) if isinstance(frage, dict) else 0
+            try:
+                warten = float(warten)
+            except (TypeError, ValueError):
+                warten = 0
+            return json_response({"befehl": await data.befehl.abholen(warten)})
         data.async_set_payload(payload)
+        if not payload.get("ringing"):
+            data.befehl.verwerfen()
         return Response(status=200, text="ok")
 
     webhook.async_register(
@@ -189,6 +206,7 @@ async def _setup_wecker(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     # Der Weckablauf haengt am Wecker, nicht an einem Leuchtmittel: hier liegen
     # die Weckzeiten. Die Geraete, die er steuert, stehen in anderen Eintraegen.
+    weckbefehl_dienste(hass)
     data.ablauf = Weckablauf(hass, entry)
     # Die Steckdose der Saeule haengt am selben Weckplan. Sie schreibt ins
     # Protokoll des Weckablaufs, damit alles an einer Stelle nachzulesen ist.
@@ -279,6 +297,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await obj.quittung.async_stop()
     if isinstance(obj, WeckerData):
         webhook.async_unregister(hass, obj.webhook_id)
+        obj.befehl.verwerfen()             # eine offene Frage der App entlassen
         # Sonst geht ein Push verloren, der kurz vor einem Neuladen ankam
         # (die verzoegerte Speicherung wartet 5 Sekunden).
         await obj.async_flush()

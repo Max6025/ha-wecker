@@ -833,3 +833,31 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
     (der ganze Lauf stand am 7.12. ueber sechs Minuten).
   - Die Automation "KI · Schaltbox: LEDs" und die Quittierung stellen dieselben
     LEDs; solange etwas offen ist, zieht die Quittierung ihr Bild nach.
+- **Home Assistant kann den klingelnden Wecker beenden** (`weckbefehl.py`,
+  2.27.0, App 2.11, Max am 7.12.2026: Not-Aus der Schaltbox soll den Wecker
+  im Handy ausmachen). Die Regel "kein Hintergrunddienst" bleibt: nur solange
+  es klingelt, fragt `RingService` (Faden `hawecker-befehl`) ueber denselben
+  Webhook nach - gewohnter Rumpf plus `befehl_frage: {warten: 20}`. Home
+  Assistant haelt die Anfrage offen und antwortet `{"befehl": "beenden" |
+  "schlummern" | null}`, sobald `ha_wecker.weckruf_beenden` /
+  `weckruf_schlummern` (oder der Knopf am Wecker) kommt.
+  - Eine Frage setzt den gemeldeten Stand **nicht** neu - ausser Home
+    Assistant weiss noch nichts vom Klingeln (verlorene Meldung nachholen).
+  - Ein Befehl gilt nur, wenn es klingelt, und verfaellt nach 20 s oder mit
+    dem Ende des Klingelns; sonst beendete er den naechsten Weckruf sofort.
+  - Antwortet Home Assistant ohne JSON (Integration vor 2.27), hoert die App
+    fuer diesen Weckruf auf zu fragen; ohne Verbindung versucht sie es mit
+    wachsendem Abstand weiter. Der Faden darf den Ton nie stoeren (alles in
+    `runCatching`).
+  - **Der Testweckruf (ID -99) meldet kein `ringing`** - an ihm laesst sich
+    das Beenden aus Home Assistant nicht pruefen, nur an einem echten Wecker.
+  - **Im Emulator pruefen:** Debug-Bau (`src/debug/AndroidManifest.xml`
+    erlaubt nur dort Klartext-HTTP), Adresse `http://10.0.2.2:<port>` in
+    `shared_prefs/hawecker_prefs.xml`, ein kleiner Python-Server spielt den
+    Webhook. Ausloesen: `adb root`, `adb shell cmd deviceidle tempwhitelist -d
+    120000 de.starnberg.hawecker`, dann `am broadcast -n
+    de.starnberg.hawecker/.AlarmReceiver -a de.starnberg.hawecker.FIRE --ei
+    alarm_id -99` - ohne die Freigabe lehnt Android den Vordergrunddienst ab
+    (echte Wecker sind ausgenommen). Am 7.12. fuenf Faelle so gemessen:
+    beenden, schlummern, am Handy beendet bei offener Frage, alte
+    Integration, Server weg.
