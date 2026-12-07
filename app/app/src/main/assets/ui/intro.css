@@ -1,0 +1,35 @@
+/* Auftakt beim Oeffnen der App: Logo MAX6025 auf Schwarz.
+   Ablauf (knapp 1,8 s): Zeichen steigen nacheinander ein, ein Lichtstreif laeuft
+   darueber, dann oeffnet sich die schwarze Flaeche von der Mitte aus wie eine
+   Blende und gibt die Weckerliste frei. Das Logo ist geometrisch nachgebaut
+   (Vorlage war nur 40 px hoch), Zeichen einzeln als Pfade in app.html; die
+   Linienzuege von 2 und 5 tragen Fuellung/Strich als Attribute, die Maske fuer
+   den Lichtstreif hat eine eigene Kopie der Pfade (ueber <use> zeichnete
+   Chrome die Linienzuege gefuellt). */
+@property --loch{syntax:'<length>';inherits:false;initial-value:0px}
+
+.intro{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;
+  background:radial-gradient(circle at 50% 50%,transparent var(--loch),#000 calc(var(--loch)*1.45))}
+.intro-logo{width:min(58vw,280px);height:auto;overflow:visible;fill:#e4eaf5}
+.intro-logo .t{opacity:0;transform:translateY(8px);transform-box:fill-box}
+.intro-glanz{transform:translateX(0) skewX(-22deg)}
+/* Die Klasse .los setzt app.html nach dem ersten gezeichneten Bild. */
+.intro.los{animation:introAuf .62s cubic-bezier(.62,0,.25,1) 1.16s forwards,
+                     introAus .62s linear 1.16s forwards}
+.intro.los .intro-logo{animation:introWeg .34s cubic-bezier(.5,0,.9,.5) 1.1s forwards}
+.intro.los .t{animation:introTeil .4s cubic-bezier(.2,.8,.2,1) forwards;
+  animation-delay:calc(140ms + var(--i)*24ms)}
+.intro.los .intro-glanz{animation:introGlanz .56s cubic-bezier(.4,0,.3,1) .6s forwards}
+
+@keyframes introTeil{to{opacity:1;transform:none}}
+@keyframes introGlanz{to{transform:translateX(330px) skewX(-22deg)}}
+@keyframes introWeg{to{opacity:0;transform:scale(1.4);filter:blur(6px)}}
+@keyframes introAuf{from{--loch:0px}to{--loch:85vmax}}
+/* Sicherung fuer WebViews ohne @property: am Ende ausblenden */
+@keyframes introAus{0%,72%{opacity:1}100%{opacity:0}}
+
+@media (prefers-reduced-motion:reduce){
+  .intro.los{animation:introAus .5s linear .7s forwards}
+  .intro.los .intro-logo,.intro.los .intro-glanz{animation:none}
+  .intro .t,.intro.los .t{animation:none;opacity:1;transform:none}
+}

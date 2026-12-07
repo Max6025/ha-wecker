@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+: Startbild des Systems schwarz und ohne Symbol, damit der
+         Auftakt der Seite (assets/ui/intro.css) nahtlos anschliesst. -->
+    <style name="StartTheme" parent="AppTheme">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@color/transparent</item>
+    </style>
+</resources>

@@ -17,6 +17,14 @@ Die README beschreibt alles fuer Nutzer; hier stehen nur die Fallstricke.
   Aussehen passieren dort. Safe-Area kommt von Android als `--sat/--sab/...`.
   Textauswahl ist absichtlich aus (sonst dreht ein langes Druecken das Zeitrad).
   Vorschau am Rechner: `python3 -m http.server 8765` im ui-Ordner.
+- **Auftakt beim Oeffnen:** `assets/ui/intro.css` + Block `#intro` in app.html
+  (Logo MAX6025 geometrisch nachgebaut, Zeichen einzeln als Pfade). Laeuft erst
+  nach dem ersten gezeichneten Bild los (Klasse `.los` per doppeltem
+  requestAnimationFrame) und raeumt sich selbst weg. Kein `<use>` fuer die
+  Pfade: Chrome zeichnete die Linienzuege von 2 und 5 dann gefuellt. Hauptseite
+  hat `StartTheme` (schwarz, System-Startbild ohne Symbol). Im Emulator bleibt
+  der Kaltstart 5 s schwarz (Software-Grafik); zum Ansehen die Seite im warmen
+  Prozess neu aufbauen lassen: `adb shell cmd uimode night yes|no`.
 - **Kein MQTT, kein Hintergrunddienst in der App.** Die App meldet sich per
   Webhook, wenn sich etwas aendert, sonst nichts. Einen lokalen Server gab es
   bis 1.4; er ist bewusst entfernt und kommt nicht zurueck.

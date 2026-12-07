@@ -13,6 +13,11 @@
         <item name="android:textColorSecondary">@color/text_dim</item>
     </style>
 
+    <!-- Hauptseite: schwarz bis die Seite steht, dann laeuft der Auftakt mit dem Logo -->
+    <style name="StartTheme" parent="AppTheme">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+
     <style name="RingTheme" parent="AppTheme">
         <item name="android:windowBackground">@color/ring_bg</item>
         <item name="android:colorBackground">@color/ring_bg</item>
