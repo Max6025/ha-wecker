@@ -772,7 +772,7 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   Eintrag aktivieren, Dashboard-Bloecke zurueck, den Saeulen-Teil der
   Automation "KI · Garage" wieder einschalten.
 - **Schaltbox auf dem UNO R4 WiFi** (`firmware/schaltbox/schaltbox-r4`,
-  Firmware 1.5.3, 192.168.1.81 - der R4, der vorher die Saeule war). Max'
+  Firmware 1.5.4, 192.168.1.81 - der R4, der vorher die Saeule war). Max'
   Belegung (LEDs am 7.12. getauscht): D1 LED Not-Aus, D2 Starttaster, D3
   Hauptschalter, D4 Not-Aus (Schliesser nach GND), D7 LED Starttaster (5 V). **Update ueber Funk:**
   `firmware/signalsaeule/funkupdate.py --schaltbox` (24 s; am 7.12.2026 mit
@@ -786,3 +786,11 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   als der R4 der Saeule zur Box wurde, antwortete Home Assistant mit 500
   ("Unique id ... already in use"). Entitaeten und Geraet der alten Art
   bekommen `ehemals-` davor.
+- **Schaltbox: beide LEDs im Gleichschritt** (2.25.0, R4-Firmware 1.5.4, Max
+  am 7.12.2026). `POST /api/led/alle?an=1&blinken=<ms>` stellt alle LEDs in
+  einem Zug mit demselben Takt und demselben Nullpunkt - zwei einzelne
+  Befehle laegen um die Laufzeit einer Anfrage auseinander. Die Firmware
+  meldet `"led_alle": true`; nur dann legt die Integration den Schalter
+  "Alle LEDs blinken" und die Zahl "Alle LEDs Blinktakt" an (`KEY_ALLE`).
+  Im Dashboard die Kachel "Beide blinken". Die ESP32/Pico-Fassung
+  (`src/main.cpp`, 1.4.2) kann es auch, ist aber auf keinem Geraet.
