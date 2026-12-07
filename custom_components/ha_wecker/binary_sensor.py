@@ -162,6 +162,7 @@ class RingingBinarySensor(WeckerEntity, BinarySensorEntity):
             "ringing_id": p.get("ringing_id"),
             "name": (ringing or {}).get("label") or (ringing or {}).get("name"),
             "snoozed": p.get("snoozed"),
+            "test": bool(p.get("ringing_test")),
         }
 
 

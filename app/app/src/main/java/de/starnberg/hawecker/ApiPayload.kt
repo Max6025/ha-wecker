@@ -101,7 +101,12 @@ object ApiPayload {
         root.put("total_count", all.size)
         root.put("active_count", all.count { it.enabled })
         root.put("inactive_count", all.count { !it.enabled })
-        root.put("ringing", RingState.isRinging())
+        // Auch der Testweckruf (kuenstliche ID) klingelt - seit 2.12 gemeldet, damit
+        // Home Assistant ihn beenden kann (Not-Aus der Schaltbox). "ringing_test" sagt
+        // der Integration, dass kein Weckablauf (Licht, Morgenphase) laufen soll.
+        val testKlingelt = RingState.ringingId == AlarmReceiver.TEST_ID
+        root.put("ringing", RingState.isRinging() || testKlingelt)
+        root.put("ringing_test", testKlingelt)
         root.put("ringing_id", if (RingState.isRinging()) RingState.ringingId else JSONObject.NULL)
         root.put("snoozed", all.any { it.snoozedUntil > now })
         root.put("skipped_count", all.count { it.skipNext && it.enabled })

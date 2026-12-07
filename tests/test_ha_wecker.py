@@ -3850,3 +3850,30 @@ def test_matrix_bilder_sind_wohlgeformt() -> None:
     assert len(set(mx.BILD_HEX.values())) == len(mx.BILDER)
     assert mx.BILD_HEX["voll"] == "FFF" * 8
     assert mx.auswahl({"modus": "punkte", "punkte": "123456789ABC123456789ABC"}) is None
+
+
+async def test_testweckruf_klingelt_ohne_weckablauf(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Der Testweckruf der App (2.12) gilt als Klingeln und laesst sich beenden, startet aber keinen Ablauf."""
+    from homeassistant.components.light import DOMAIN as LIGHT
+
+    rufe = []
+    hass.services.async_register(LIGHT, "turn_on", lambda call: rufe.append(call))
+    entry = await _setup(hass)
+    client = await hass_client_no_auth()
+    p = copy.deepcopy(PAYLOAD)
+    p.update(ringing=True, ringing_id=None, ringing_test=True)
+    assert (await client.post("/api/webhook/hawecker_test123", json=p)).status == 200
+    await hass.async_block_till_done()
+    st = hass.states.get("binary_sensor.ha_wecker_klingelt")
+    assert st.state == "on" and st.attributes["test"] is True
+    # kein Schritt des Weckablaufs: kein Licht
+    assert rufe == []
+    antwort = await hass.services.async_call(
+        DOMAIN, "weckruf_beenden", {}, blocking=True, return_response=True
+    )
+    assert antwort["klingelt"] is True and antwort["gesendet"] is True
+    frage = dict(p, befehl_frage={"warten": 0})
+    resp = await client.post("/api/webhook/hawecker_test123", json=frage)
+    assert await resp.json() == {"befehl": "beenden"}

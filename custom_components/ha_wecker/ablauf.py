@@ -264,7 +264,9 @@ def naechste_weckzeit(hass: HomeAssistant) -> tuple[bool, bool, datetime | None]
         if not isinstance(obj, WeckerData) or not obj.payload:
             continue
         p = obj.payload
-        klingelt = klingelt or bool(p.get("ringing"))
+        # Der Testweckruf der App (seit App 2.12 gemeldet) ist kein Weckruf:
+        # kein Licht, keine Morgenphase - er dient nur zum Ausprobieren.
+        klingelt = klingelt or (bool(p.get("ringing")) and not p.get("ringing_test"))
         schlummert = schlummert or bool(p.get("snoozed"))
         for a in (p.get("alarms") or []):
             if not isinstance(a, dict) or not a.get("enabled") or a.get("snoozed"):
