@@ -69,7 +69,7 @@
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.7.0";
+static const char* VERSION  = "1.7.1";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -320,6 +320,10 @@ static const unsigned long STILLE_PAUSE_MS = 300000;
 static unsigned long letzteAnfrage = 0;
 static unsigned long stilleZuletzt = 0;
 static uint16_t stilleNeustarts = 0;
+// Hilft das Neuverbinden nicht, startet die Box ganz neu - fruehestens nach dieser Laufzeit,
+// damit sie bei abgeschaltetem Home Assistant nicht alle paar Minuten neu startet.
+static const unsigned long STILLE_NEUSTART_AB_MS = 600000;
+static uint8_t stilleInFolge = 0;
 static const uint8_t WLAN_FEHL_BIS_NEUSTART = 3;
 static uint16_t wlanVersuche = 0;
 static uint16_t wlanVerbindungen = 0;
@@ -674,8 +678,10 @@ static void ssePflegen() {
     letzteAnnahme = millis();
     sseAnnehmen();
   }
-  for (uint8_t i = 0; i < SSE_MAX; i++)
-    if (sseKlienten[i] && sseKlienten[i].connected()) { letzteAnfrage = millis(); break; }
+  // Ein offener Ereignisstrom ist KEIN Lebenszeichen: eine abgerissene Verbindung (Home Assistant
+  // neu gestartet, WLAN kurz weg) meldet sich oft noch lange als "verbunden". Am 8.12.2026 war die
+  // Box so 40 Minuten lang nicht erreichbar und hielt sich selbst fuer gesund. Es zaehlen nur echte
+  // Anfragen (httpBedienen) - Home Assistant fragt alle 15 Sekunden.
   const uint32_t jetzt = signatur();
   if (jetzt != letzteSignatur || geaendert) {
     geaendert = false;
@@ -804,6 +810,7 @@ static void httpBedienen() {
   WiFiClient c = server.available();
   if (!c) return;
   letzteAnfrage = millis();
+  stilleInFolge = 0;
   c.setTimeout(40);
   String zeile1 = c.readStringUntil('\n');
   while (c.available()) {
@@ -982,9 +989,18 @@ static void stillePruefen() {
   if (WiFi.status() != WL_CONNECTED) return;
   if (!letzteAnfrage) { letzteAnfrage = millis(); return; }
   if (millis() - letzteAnfrage < STILLE_MS) return;
+  // Schon einmal neu verbunden und es fragt immer noch niemand: dann sind die Server weg
+  // (so am 8.12.2026: Ping ging, Port 80 und 8081 lehnten ab). Das heilt nur ein voller Neustart.
+  if (stilleInFolge >= 1 && millis() > STILLE_NEUSTART_AB_MS) {
+    Serial.println("Neu verbunden und weiter niemand da - die Box startet neu");
+    Serial.flush();
+    delay(100);
+    NVIC_SystemReset();
+  }
   if (stilleZuletzt && millis() - stilleZuletzt < STILLE_PAUSE_MS) return;
   stilleZuletzt = millis();
   stilleNeustarts++;
+  stilleInFolge++;
   Serial.println("Niemand fragt mehr - Verbindung wird neu gemacht");
   WiFi.end();
   serverLaeuft = false;
