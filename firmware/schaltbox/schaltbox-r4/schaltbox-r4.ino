@@ -69,7 +69,7 @@
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.7.1";
+static const char* VERSION  = "1.7.2";
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 static const char* HOSTNAME = "schaltbox";
 static const uint16_t SSE_PORT = 8081;
@@ -161,6 +161,37 @@ static int updateCode = 0;
 static const uint32_t WD_FRIST_MS = 45000;
 static volatile bool wdScharf = false;
 static void wdFrisch() { schleifeBegann = millis(); }
+
+// Jede Frage an den WLAN-Baustein (Status, Adresse, Signal, "ist da ein Klient?") dauert einige
+// zehn Millisekunden. Bis 1.7.1 stellte die Hauptschleife rund neun solche Fragen je Durchlauf und
+// brauchte dafuer etwa 0,3 s - so lange lag ein Tastendruck oder das Loslassen herum, bevor Home
+// Assistant davon erfuhr (beim Dimmen lief das Licht nach dem Loslassen noch weiter). Jetzt wird
+// der Zustand kurz gemerkt, und die Schleife schaut in jedem Durchlauf zuerst nach den Tastern.
+static bool wlanGemerkt = false;
+static uint32_t wlanGeprueft = 0;
+static bool wlanDa() {
+  if (!wlanGeprueft || (uint32_t)(millis() - wlanGeprueft) > 500) {
+    wlanGemerkt = WiFi.status() == WL_CONNECTED;
+    wlanGeprueft = millis() ? millis() : 1;
+  }
+  return wlanGemerkt;
+}
+static void wlanVergessen() { wlanGeprueft = 0; }
+
+// Dauer der Hauptschleife, je Fenster von fuenf Sekunden (steht in /api/state)
+static uint16_t schleifeMittelMs = 0, schleifeMaxMs = 0;
+static void schleifeMessen(uint32_t dauer) {
+  static uint32_t fensterAb = 0, summe = 0, anzahl = 0, hoechste = 0;
+  summe += dauer;
+  anzahl++;
+  if (dauer > hoechste) hoechste = dauer;
+  if ((uint32_t)(millis() - fensterAb) >= 5000) {
+    schleifeMittelMs = (uint16_t)(summe / anzahl);
+    schleifeMaxMs = (uint16_t)(hoechste > 65535 ? 65535 : hoechste);
+    fensterAb = millis();
+    summe = anzahl = hoechste = 0;
+  }
+}
 
 static bool imTakt(uint16_t takt, uint32_t ab, uint16_t versatz) {
   if (!takt) return true;
@@ -274,7 +305,7 @@ static void matrixZeigen() {
       static uint8_t zuletzt = 0xFF;
       uint8_t sig = 0;
       for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) if (EINGAENGE[i].an) sig |= (uint8_t)(1 << i);
-      if (WiFi.status() != WL_CONNECTED) sig |= 0x80;
+      if (!wlanDa()) sig |= 0x80;
       if (!matrixNeu && sig == zuletzt) break;
       zuletzt = sig;
       matrix.beginDraw();
@@ -343,7 +374,7 @@ static String anmeldungText = "noch nicht versucht";
 static bool anmeldungLaeuft = false;
 
 static bool adresseDa() {
-  return WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] != 0;
+  return wlanDa() && WiFi.localIP()[0] != 0;
 }
 
 // Der Server startet, sobald die Verbindung steht - ohne jede Bedingung.
@@ -361,6 +392,7 @@ static void serverSicherstellen() {
 }
 
 static void wlanVerbinden() {
+  wlanVergessen();
   if (WiFi.status() == WL_CONNECTED) { serverSicherstellen(); return; }
   wlanVersuche++;
   Serial.print("WLAN ");
@@ -420,14 +452,25 @@ static String stateJson() {
   s.reserve(1500);
   s += "{\"name\":\"Schaltbox\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
   s += ",\"board\":\"" + String(BOARD) + "\"";
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  char puffer[20];
-  snprintf(puffer, sizeof(puffer), "%02X:%02X:%02X:%02X:%02X:%02X",
-           mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]);
+  static char puffer[20] = "";
+  static String ipText;
+  static int rssi = 0;
+  static uint32_t funkGelesen = 0;
+  if (!puffer[0]) {
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    snprintf(puffer, sizeof(puffer), "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]);
+  }
+  if (!funkGelesen || (uint32_t)(millis() - funkGelesen) > 5000 || !ipText.length()) {
+    ipText = WiFi.localIP().toString();
+    rssi = WiFi.RSSI();
+    funkGelesen = millis() ? millis() : 1;
+  }
   s += ",\"mac\":\"" + String(puffer) + "\"";
-  s += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
-  s += ",\"rssi\":" + String(WiFi.RSSI());
+  s += ",\"ip\":\"" + ipText + "\"";
+  s += ",\"rssi\":" + String(rssi);
+  s += ",\"schleife_ms\":{\"mittel\":" + String(schleifeMittelMs) + ",\"max\":" + String(schleifeMaxMs) + "}";
   s += ",\"uptime_s\":" + String(millis() / 1000);
   s += ",\"events_port\":" + String(SSE_PORT);
   s += ",\"led_alle\":true";               // diese Fassung kann /api/led/alle
@@ -617,18 +660,13 @@ static unsigned long sseLeben = 0;
 static uint32_t letzteSignatur = 0xFFFFFFFFu;
 
 static void sseSenden() {
-  uint8_t offen = 0;
+  bool einer = false;
+  for (uint8_t i = 0; i < SSE_MAX; i++) if (sseKlienten[i]) einer = true;
+  if (!einer) return;
+  // in einem Stueck: jeder einzelne Schreibaufruf kostet eine Runde zum WLAN-Baustein
+  const String daten = "data: " + stateJson() + "\n\n";
   for (uint8_t i = 0; i < SSE_MAX; i++)
-    if (sseKlienten[i] && sseKlienten[i].connected()) offen++;
-  if (!offen) return;
-  const String daten = stateJson();
-  for (uint8_t i = 0; i < SSE_MAX; i++) {
-    if (sseKlienten[i] && sseKlienten[i].connected()) {
-      sseKlienten[i].print("data: ");
-      sseKlienten[i].print(daten);
-      sseKlienten[i].print("\n\n");
-    }
-  }
+    if (sseKlienten[i] && sseKlienten[i].connected()) sseKlienten[i].print(daten);
 }
 
 // Der logische Zustand - Blinken selbst loest nichts aus.
@@ -986,7 +1024,7 @@ static void updateFahren() {
 // Verbindung neu gemacht (Home Assistant fragt regelmaessig und haelt den
 // Ereignisstrom offen).
 static void stillePruefen() {
-  if (WiFi.status() != WL_CONNECTED) return;
+  if (!wlanDa()) return;
   if (!letzteAnfrage) { letzteAnfrage = millis(); return; }
   if (millis() - letzteAnfrage < STILLE_MS) return;
   // Schon einmal neu verbunden und es fragt immer noch niemand: dann sind die Server weg
@@ -1003,6 +1041,7 @@ static void stillePruefen() {
   stilleInFolge++;
   Serial.println("Niemand fragt mehr - Verbindung wird neu gemacht");
   WiFi.end();
+  wlanVergessen();
   serverLaeuft = false;
   delay(1500);
   wdFrisch();
@@ -1013,12 +1052,13 @@ static void stillePruefen() {
 // Verbunden, aber nach einer halben Minute keine Adresse: neu verbinden.
 static void adressePruefen() {
   static unsigned long ohneAdresse = 0;
-  if (WiFi.status() != WL_CONNECTED || adresseDa()) { ohneAdresse = 0; return; }
+  if (!wlanDa() || adresseDa()) { ohneAdresse = 0; return; }
   if (!ohneAdresse) { ohneAdresse = millis(); return; }
   if (millis() - ohneAdresse < 30000) return;
   ohneAdresse = 0;
   Serial.println("Verbunden, aber keine Adresse - Verbindung wird neu gemacht");
   WiFi.end();
+  wlanVergessen();
   serverLaeuft = false;
   delay(1500);
   wdFrisch();
@@ -1061,16 +1101,28 @@ void setup() {
 }
 
 void loop() {
+  const uint32_t anfang = millis();
   schleifeBegann = millis();
   wdScharf = true;
 
-  if (WiFi.status() == WL_CONNECTED) {
+  if (wlanDa()) {
     serverSicherstellen();
-    haAnmelden();
-    httpBedienen();
+    // Zuerst und in jedem Durchlauf: hat sich ein Taster geaendert? Dann sofort melden.
     ssePflegen();
-    adressePruefen();
-    stillePruefen();
+    // Anfragen annehmen: alle 60 ms reicht (jede Nachfrage kostet eine Runde zum WLAN-Baustein)
+    static uint32_t httpZuletzt = 0;
+    if ((uint32_t)(millis() - httpZuletzt) >= 60) {
+      httpZuletzt = millis();
+      httpBedienen();
+    }
+    // Anmeldung und die beiden Wachen: einmal je Sekunde
+    static uint32_t wachenZuletzt = 0;
+    if ((uint32_t)(millis() - wachenZuletzt) >= 1000) {
+      wachenZuletzt = millis();
+      haAnmelden();
+      adressePruefen();
+      stillePruefen();
+    }
   } else {
     static unsigned long letzterVersuch = 0;
     if (!letzterVersuch || millis() - letzterVersuch > 20000) {
@@ -1079,6 +1131,7 @@ void loop() {
     }
   }
   matrixZeigen();
+  schleifeMessen(millis() - anfang);
 
   if (updateWunsch && millis() - updateAb > 500) updateFahren();
 
