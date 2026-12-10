@@ -884,11 +884,17 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   gedruecktem Not-Aus zurueck, sah Home Assistant "aus -> an" und haette den
   Rechner heruntergefahren). Alles, was die Box meldet (Abfrage, Ereignisstrom,
   Antwort auf einen Befehl), laeuft in `BoxCoordinator` durch `sperre.filtern()`.
-  Ausfall heisst: eine Abfrage ist gescheitert, die Laufzeit der Box ist
-  kleiner geworden (Neustart), oder Home Assistant selbst ist neu gestartet
-  (der Stand von vorher liegt im Store). Danach drei Sekunden `abgleich`
-  (nichts wird angenommen), dann frisch nachfragen: steht alles wie vorher,
-  `frei`; sonst `gesperrt` - die Eingaenge zeigen weiter den Stand von
+  Ausfall heisst: zwei Abfragen hintereinander sind gescheitert (ohne
+  Ereignis dazwischen), die Laufzeit der Box ist kleiner geworden (Neustart),
+  oder Home Assistant selbst ist neu gestartet (der Stand von vorher liegt im
+  Store). **Eine einzelne gescheiterte Abfrage ist kein Ausfall, und die
+  Sperre fragt die Box nie zusaetzlich ab** (2.30.1): die Box haengt an
+  schwachem WLAN (-84 dBm), und am 11.12.2026 schaukelte sich 2.30.0 nach
+  dem Umstecken auf - jede Fehlabfrage ein neuer Abgleich mit schnellerem
+  Takt und Zusatzabfrage, dazu LED-Befehle der Automation, die Box war
+  minutenlang nicht zu bedienen. Danach drei Sekunden `abgleich`
+  (nichts wird angenommen), dann der Vergleich mit dem zuletzt gemeldeten
+  Stand: steht alles wie vorher, `frei`; sonst `gesperrt` - die Eingaenge zeigen weiter den Stand von
   vorher, bis die Schalter eine Sekunde lang wieder stimmen. Taster gelten
   als losgelassen; der Zaehler der Eingaenge steht so lange und schliesst
   ohne Sprung an. Ein Aussetzer nur des Ereignisstroms ist **kein** Ausfall.
@@ -897,4 +903,4 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   Integration. Wer einen neuen Weg baut, auf dem Daten der Box in
   `coordinator.data` landen, fuehrt ihn durch den Filter - sonst ist die
   Sperre an dieser Stelle offen. Im Test: `_box_antwortet()` vor jedem
-  Zeitsprung setzen, der Abfragetakt laeuft mit (2 s, solange nicht frei).
+  Zeitsprung setzen, der Abfragetakt laeuft mit.

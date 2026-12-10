@@ -106,12 +106,7 @@ class BoxCoordinator(GarageCoordinator):
         self.quittung: Any = None
         # Nach einem Ausfall gilt die Box erst wieder, wenn ihre Schalter stehen wie vorher (sperre.py).
         # Alles, was sie meldet, laeuft durch diesen Filter, bevor eine Entitaet es sieht.
-        self.sperre = sp.Sperre(
-            hass, entry.entry_id,
-            abfragen=lambda: box_abfragen(self.hass, self.host),
-            zeigen=self._gefiltert_zeigen,
-            takt_setzen=self._takt_setzen,
-        )
+        self.sperre = sp.Sperre(hass, entry.entry_id, zeigen=self._gefiltert_zeigen)
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -129,10 +124,6 @@ class BoxCoordinator(GarageCoordinator):
     @callback
     def _gefiltert_zeigen(self, daten: dict[str, Any]) -> None:
         DataUpdateCoordinator.async_set_updated_data(self, daten)
-
-    @callback
-    def _takt_setzen(self, takt: timedelta | None) -> None:
-        self.update_interval = takt or timedelta(seconds=BOX_ABFRAGE_S)
 
     # --- Lesen --------------------------------------------------------
 

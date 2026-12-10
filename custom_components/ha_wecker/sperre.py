@@ -25,15 +25,21 @@ Solange nicht frei ist, bleibt auch der Zaehler der Eingaenge stehen, und beim
 Freigeben schliesst er ohne Sprung an: ein Druck waehrend der Sperre wird nicht
 nachtraeglich als Tastendruck gewertet.
 
-Ein kurzer Aussetzer des Ereignisstroms allein ist kein Ausfall: solange die
-regelmaessige Abfrage durchkommt und die Box nicht neu gestartet hat, ist ein
-umgelegter Schalter ein Handgriff von eben und gilt.
+Ein kurzer Aussetzer ist kein Ausfall: weder ein gerissener Ereignisstrom noch
+eine einzelne gescheiterte Abfrage. Die Box haengt an schwachem WLAN, einzelne
+Abfragen scheitern dort oft - als Ausfall zaehlt erst, wenn zwei Abfragen
+hintereinander scheitern und dazwischen auch kein Ereignis kam (rund 30 s
+weg), oder wenn die Box neu gestartet hat (ihre Laufzeit faengt von vorn an).
+
+Die Sperre fragt die Box nie zusaetzlich ab und aendert den Abfragetakt nicht:
+am 11.12.2026 hat genau das die Box nach dem Umstecken ueberlastet - jede
+gescheiterte Abfrage loeste einen neuen Abgleich aus, der wieder fragte, und
+die Box war minutenlang nicht zu bedienen.
 """
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from collections.abc import Callable
 from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -50,7 +56,7 @@ GESPERRT = "gesperrt"
 
 ABGLEICH_S = 3.0        # so lange nimmt die Box nach dem Wiederkommen nichts an
 FREIGABE_S = 1.0        # so lange muessen die Schalter wieder stimmen
-ABFRAGE_SPERRE_S = 2    # Abfragetakt, solange nicht frei ist (sonst BOX_ABFRAGE_S)
+AUSFALL_AB = 2          # so viele Abfragen hintereinander muessen scheitern, bevor die Box als weg gilt
 
 # Taster rasten nicht ein: ihr Stand von vorher ist immer "losgelassen"
 TASTER = frozenset({"start"})
@@ -76,20 +82,16 @@ class Sperre:
         self,
         hass: HomeAssistant,
         kennung: str,
-        abfragen: Callable[[], Awaitable[dict[str, Any]]],
         zeigen: Callable[[dict[str, Any]], None],
-        takt_setzen: Callable[[timedelta | None], None],
     ) -> None:
         self.hass = hass
-        self._abfragen = abfragen            # holt den Stand frisch von der Box (ungefiltert)
         self._zeigen = zeigen                # gibt einen gefilterten Stand an die Entitaeten
-        self._takt_setzen = takt_setzen      # None = normaler Abfragetakt
         self._store: Store = Store(hass, 1, f"{DOMAIN}.schaltbox_sperre.{kennung}")
         self.zustand = FREI
         self.grund = ""
         self._vertraut: dict[str, bool] | None = None    # Stand von vorher, None = noch nie einer gesehen
         self._erste = True
-        self._ausfall = False
+        self._fehlversuche = 0               # gescheiterte Abfragen in Folge, ohne Meldung dazwischen
         self._uptime: float | None = None
         self._roh: dict[str, Any] = {}
         self._echt: dict[str, bool] = {}
@@ -148,8 +150,8 @@ class Sperre:
 
     @callback
     def ausfall(self) -> None:
-        """Die Abfrage ist gescheitert: die Box gilt als weg."""
-        self._ausfall = True
+        """Eine Abfrage ist gescheitert. Als weg gilt die Box erst nach AUSFALL_AB in Folge."""
+        self._fehlversuche += 1
 
     @callback
     def filtern(self, roh: dict[str, Any]) -> dict[str, Any]:
@@ -167,9 +169,9 @@ class Sperre:
                 self._abgleich_beginnen("Home Assistant neu gestartet")
         elif neustart:
             self._abgleich_beginnen("Box neu gestartet")
-        elif self._ausfall:
+        elif self._fehlversuche >= AUSFALL_AB:
             self._abgleich_beginnen("Box war nicht erreichbar")
-        self._ausfall = False
+        self._fehlversuche = 0
         if self.zustand == FREI:
             stand = self._stand()
             if stand != self._vertraut:
@@ -239,22 +241,14 @@ class Sperre:
         self.stop()
         self.zustand = ABGLEICH
         self.grund = grund
-        self._takt_setzen(timedelta(seconds=ABFRAGE_SPERRE_S))
         self._abgleich_ab = async_call_later(self.hass, ABGLEICH_S, self._abgleich_ende)
         _LOGGER.info("Schaltbox: %s - gleiche ab, nehme so lange nichts an", grund)
 
-    async def _abgleich_ende(self, _jetzt: Any = None) -> None:
+    @callback
+    def _abgleich_ende(self, _jetzt: Any = None) -> None:
+        """Die drei Sekunden sind um: verglichen wird mit dem, was die Box zuletzt gemeldet hat."""
         self._abgleich_ab = None
-        try:
-            roh = await self._abfragen()
-        except Exception as err:  # noqa: BLE001 - schon wieder weg: beim naechsten Wiederkommen von vorn
-            _LOGGER.debug("Schaltbox: Abgleich ohne Antwort (%s)", err)
-            self._ausfall = True
-            return
-        if self.zustand != ABGLEICH or self._abgleich_ab is not None:
-            return                           # inzwischen hat ein neuer Abgleich begonnen
-        if self._uebernehmen(roh):
-            self._abgleich_beginnen("Box neu gestartet")
+        if self.zustand != ABGLEICH:
             return
         anders = self.abweichung()
         if anders:
@@ -289,5 +283,4 @@ class Sperre:
         self._vertraut = self._stand()
         self._merken()
         self._zaehler_anschliessen()
-        self._takt_setzen(None)
         _LOGGER.info("Schaltbox: Schalter stimmen, Box gilt wieder")

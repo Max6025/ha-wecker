@@ -3941,8 +3941,9 @@ async def test_box_sperre_nach_ausfall_uebernimmt_nichts(hass: HomeAssistant, ai
     sperre = hass.states.get(BOX_SPERRE)
     assert sperre.state == "off" and sperre.attributes["zustand"] == "frei"
 
-    # Die Box faellt aus ...
+    # Die Box faellt aus: zwei Abfragen hintereinander scheitern ...
     _box_antwortet(aioclient_mock, None)
+    await coordinator.async_refresh()
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(BOX_NOTAUS).state == "unavailable"
@@ -4081,3 +4082,27 @@ async def test_box_aussetzer_des_ereignisstroms_ist_kein_ausfall(hass: HomeAssis
     await hass.async_block_till_done()
     assert hass.states.get(BOX_NOTAUS).state == "on"
     assert hass.states.get(BOX_SPERRE).attributes["zustand"] == "frei"
+
+
+async def test_box_eine_gescheiterte_abfrage_ist_kein_ausfall(hass: HomeAssistant, aioclient_mock) -> None:
+    """Schwaches WLAN: scheitert eine einzelne Abfrage, gilt danach trotzdem jeder Handgriff sofort (11.12.2026)."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    _box_antwortet(aioclient_mock, None)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_NOTAUS).state == "unavailable"
+    # die naechste Meldung kommt durch, und der Not-Aus ist inzwischen gedrueckt worden
+    _box_antwortet(aioclient_mock, box_state(nothalt=True))
+    coordinator.async_set_updated_data(box_state(nothalt=True))
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_SPERRE).attributes["zustand"] == "frei"
+    assert hass.states.get(BOX_NOTAUS).state == "on"
+    # die Sperre fragt die Box nie zusaetzlich ab
+    vorher = aioclient_mock.call_count
+    s = box_state(nothalt=True)
+    s["uptime_s"] = 4
+    coordinator.async_set_updated_data(s)       # Neustart: Abgleich
+    await _Uhr(hass).vor(3.2)
+    assert hass.states.get(BOX_SPERRE).attributes["zustand"] == "frei"
+    assert aioclient_mock.call_count == vorher
