@@ -879,28 +879,11 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   - Die Automationen, die Claude fuer die Box gebaut hatte (Taster, LEDs,
     Garagenwarnung), sind am selben Abend auf Max' Wunsch geloescht; nichts
     davon ungefragt wieder einbauen.
-- **Schaltbox: nach einem Ausfall gilt sie erst wieder, wenn ihre Schalter
-  stehen wie vorher** (`sperre.py`, 2.30.0, Max am 11.12.2026: kam die Box mit
-  gedruecktem Not-Aus zurueck, sah Home Assistant "aus -> an" und haette den
-  Rechner heruntergefahren). Alles, was die Box meldet (Abfrage, Ereignisstrom,
-  Antwort auf einen Befehl), laeuft in `BoxCoordinator` durch `sperre.filtern()`.
-  Ausfall heisst: zwei Abfragen hintereinander sind gescheitert (ohne
-  Ereignis dazwischen), die Laufzeit der Box ist kleiner geworden (Neustart),
-  oder Home Assistant selbst ist neu gestartet (der Stand von vorher liegt im
-  Store). **Eine einzelne gescheiterte Abfrage ist kein Ausfall, und die
-  Sperre fragt die Box nie zusaetzlich ab** (2.30.1): die Box haengt an
-  schwachem WLAN (-84 dBm), und am 11.12.2026 schaukelte sich 2.30.0 nach
-  dem Umstecken auf - jede Fehlabfrage ein neuer Abgleich mit schnellerem
-  Takt und Zusatzabfrage, dazu LED-Befehle der Automation, die Box war
-  minutenlang nicht zu bedienen. Danach drei Sekunden `abgleich`
-  (nichts wird angenommen), dann der Vergleich mit dem zuletzt gemeldeten
-  Stand: steht alles wie vorher, `frei`; sonst `gesperrt` - die Eingaenge zeigen weiter den Stand von
-  vorher, bis die Schalter eine Sekunde lang wieder stimmen. Taster gelten
-  als losgelassen; der Zaehler der Eingaenge steht so lange und schliesst
-  ohne Sprung an. Ein Aussetzer nur des Ereignisstroms ist **kein** Ausfall.
-  Binaersensor "Sperre" (Attribute `zustand`, `grund`, `hinweis`,
-  `abweichung`); was die LEDs dabei zeigen, macht die Automation, nicht die
-  Integration. Wer einen neuen Weg baut, auf dem Daten der Box in
-  `coordinator.data` landen, fuehrt ihn durch den Filter - sonst ist die
-  Sperre an dieser Stelle offen. Im Test: `_box_antwortet()` vor jedem
-  Zeitsprung setzen, der Abfragetakt laeuft mit.
+- **Die Schaltbox hat keine Sperre nach einem Ausfall** (2.30.2, Max am
+  11.12.2026). 2.30.0/2.30.1 hielten nach einem Ausfall der Box abweichende
+  Schalterstellungen zurueck (`sperre.py`); bei dem schwachen WLAN der Box
+  schaukelte sich das in der ersten Nacht auf, und Max liess sie am selben
+  Abend wieder entfernen. Der Code ist wieder der von 2.29.0: was die Box
+  meldet, gilt sofort. Nicht ungefragt wieder einbauen - und wenn doch
+  einmal, dann ohne zusaetzliche Abfragen an die Box (Commits 7395ba0 und
+  9d1e417 zeigen den Stand).
