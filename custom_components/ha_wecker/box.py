@@ -58,6 +58,7 @@ from .const import (
 )
 from .garage import ZEIT, GarageCoordinator
 from .quittung import EREIGNIS_ARTEN
+from . import sperre as sp
 from . import matrix as mx
 from .saeule import host_zu_url
 
@@ -103,12 +104,35 @@ class BoxCoordinator(GarageCoordinator):
         self.blink_takt: dict[str, int] = {}
         # Meldungen zum Quittieren (quittung.py); __init__.py haengt sie ein
         self.quittung: Any = None
+        # Nach einem Ausfall gilt die Box erst wieder, wenn ihre Schalter stehen wie vorher (sperre.py).
+        # Alles, was sie meldet, laeuft durch diesen Filter, bevor eine Entitaet es sieht.
+        self.sperre = sp.Sperre(
+            hass, entry.entry_id,
+            abfragen=lambda: box_abfragen(self.hass, self.host),
+            zeigen=self._gefiltert_zeigen,
+            takt_setzen=self._takt_setzen,
+        )
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await box_abfragen(self.hass, self.host)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            roh = await box_abfragen(self.hass, self.host)
+        except (aiohttp.ClientError, TimeoutError, ValueError, UpdateFailed) as err:
+            self.sperre.ausfall()
             raise UpdateFailed(f"Schaltbox {self.host} nicht erreichbar: {err}") from err
+        return self.sperre.filtern(roh)
+
+    @callback
+    def async_set_updated_data(self, data: dict[str, Any]) -> None:
+        """Ereignisstrom und Antworten auf Befehle: auch sie gehen durch die Sperre."""
+        super().async_set_updated_data(self.sperre.filtern(data))
+
+    @callback
+    def _gefiltert_zeigen(self, daten: dict[str, Any]) -> None:
+        DataUpdateCoordinator.async_set_updated_data(self, daten)
+
+    @callback
+    def _takt_setzen(self, takt: timedelta | None) -> None:
+        self.update_interval = takt or timedelta(seconds=BOX_ABFRAGE_S)
 
     # --- Lesen --------------------------------------------------------
 
@@ -270,7 +294,43 @@ class BoxEingang(BoxEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         e = self.coordinator.eingang(self.key) or {}
+        # "pegel" ist immer der echte Pegel am Stift - auch waehrend der Sperre, wenn "an" den Stand von vorher zeigt
         return {"gpio": e.get("gpio"), "pegel": e.get("pegel"), "zaehler": e.get("zaehler")}
+
+
+class BoxSperre(BoxEntity, BinarySensorEntity):
+    """An = die Box ist gesperrt: ihre Schalter stehen anders als vor dem Ausfall (sperre.py)."""
+
+    _attr_name = "Sperre"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "sperre")
+
+    def _stand(self) -> dict[str, Any]:
+        s = (self.coordinator.data or {}).get("sperre")
+        return s if isinstance(s, dict) else {}
+
+    @property
+    def is_on(self) -> bool:
+        return self._stand().get("zustand") == sp.GESPERRT
+
+    @property
+    def icon(self) -> str:
+        return "mdi:lock-alert" if self.is_on else "mdi:lock-open-variant-outline"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        s = self._stand()
+        return {
+            "zustand": s.get("zustand", sp.FREI),
+            "grund": s.get("grund", ""),
+            "hinweis": s.get("hinweis", ""),
+            "abweichung": [
+                {"eingang": a.get("name"), "soll": "an" if a.get("soll") else "aus", "ist": "an" if a.get("ist") else "aus"}
+                for a in s.get("abweichung") or []
+            ],
+        }
 
 
 class BoxEreignisstrom(BoxEntity, BinarySensorEntity):
@@ -642,6 +702,7 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
     if plattform == "binary_sensor":
         return [
             *[BoxEingang(coordinator, e["key"]) for e in coordinator.eingaenge()],
+            BoxSperre(coordinator),
             BoxEreignisstrom(coordinator),
             BoxMeldungOffen(coordinator),
         ]

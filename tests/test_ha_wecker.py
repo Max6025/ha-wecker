@@ -3877,3 +3877,207 @@ async def test_testweckruf_klingelt_ohne_weckablauf(
     frage = dict(p, befehl_frage={"warten": 0})
     resp = await client.post("/api/webhook/hawecker_test123", json=frage)
     assert await resp.json() == {"befehl": "beenden"}
+
+
+# ---------------------------------------------------------------------------
+# Schaltbox: Sperre nach einem Ausfall (2.30.0, sperre.py)
+# ---------------------------------------------------------------------------
+
+BOX_HAUPT = "binary_sensor.schaltbox_hauptschalter"
+BOX_NOTAUS = "binary_sensor.schaltbox_not_aus"
+BOX_START = "binary_sensor.schaltbox_starttaster"
+BOX_SPERRE = "binary_sensor.schaltbox_sperre"
+
+
+def _box_antwortet(aioclient_mock, state=None) -> None:
+    """Was die Box ab jetzt auf jede Abfrage antwortet (None = gar nicht)."""
+    aioclient_mock.clear_requests()
+    if state is None:
+        aioclient_mock.get(f"{BOX_URL}/api/state", exc=TimeoutError())
+    else:
+        aioclient_mock.get(f"{BOX_URL}/api/state", json=state)
+
+
+class _Uhr:
+    """Dreht die Zeit schrittweise weiter (Zeitgeber der Sperre und der Abfragetakt laufen mit)."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        from homeassistant.util import dt as dt_util
+
+        self.hass = hass
+        self.jetzt = dt_util.utcnow()
+
+    async def vor(self, sekunden: float) -> None:
+        from datetime import timedelta
+
+        from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+        self.jetzt += timedelta(seconds=sekunden)
+        async_fire_time_changed(self.hass, self.jetzt)
+        await self.hass.async_block_till_done()
+
+
+def _mitschreiben(hass: HomeAssistant, *entitaeten: str) -> list[tuple[str, str]]:
+    """Jeder Zustandswechsel der genannten Entitaeten - so, wie eine Automation ihn saehe."""
+    from homeassistant.const import EVENT_STATE_CHANGED
+
+    liste: list[tuple[str, str]] = []
+
+    @callback
+    def _wechsel(event) -> None:
+        neu = event.data.get("new_state")
+        if neu is not None and neu.entity_id in entitaeten:
+            liste.append((neu.entity_id, neu.state))
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, _wechsel)
+    return liste
+
+
+async def test_box_sperre_nach_ausfall_uebernimmt_nichts(hass: HomeAssistant, aioclient_mock) -> None:
+    """War die Box weg und steht danach anders da, gilt das nicht - bis die Schalter wieder stimmen."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    uhr = _Uhr(hass)
+    sperre = hass.states.get(BOX_SPERRE)
+    assert sperre.state == "off" and sperre.attributes["zustand"] == "frei"
+
+    # Die Box faellt aus ...
+    _box_antwortet(aioclient_mock, None)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_NOTAUS).state == "unavailable"
+
+    # ... und kommt mit gedruecktem Not-Aus und umgelegtem Hauptschalter zurueck
+    wechsel = _mitschreiben(hass, BOX_NOTAUS, BOX_HAUPT, BOX_START)
+    _box_antwortet(aioclient_mock, box_state(hauptschalter=True, nothalt=True))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_NOTAUS).state == "off"
+    assert hass.states.get(BOX_HAUPT).state == "off"
+    assert hass.states.get(BOX_SPERRE).attributes["zustand"] == "abgleich"
+
+    await uhr.vor(3.2)
+    sperre = hass.states.get(BOX_SPERRE)
+    assert sperre.state == "on" and sperre.attributes["zustand"] == "gesperrt"
+    assert "Not-Aus herausziehen" in sperre.attributes["hinweis"]
+    assert "Hauptschalter auf Aus stellen" in sperre.attributes["hinweis"]
+    assert sperre.attributes["grund"] == "Box war nicht erreichbar"
+    assert hass.states.get(BOX_NOTAUS).state == "off"
+    assert hass.states.get(BOX_HAUPT).state == "off"
+
+    # Solange gesperrt ist, zaehlt auch der Starttaster nicht
+    zaehler = hass.states.get(BOX_START).attributes["zaehler"]
+    mit_start = box_state(hauptschalter=True, nothalt=True, start=True)
+    coordinator.async_set_updated_data(mit_start)
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_START).state == "off"
+    assert hass.states.get(BOX_START).attributes["zaehler"] == zaehler
+
+    # Nur der Not-Aus wird geloest: das reicht nicht
+    halb = box_state(hauptschalter=True)
+    _box_antwortet(aioclient_mock, halb)
+    coordinator.async_set_updated_data(halb)
+    await uhr.vor(1.2)
+    sperre = hass.states.get(BOX_SPERRE)
+    assert sperre.state == "on" and sperre.attributes["hinweis"] == "Hauptschalter auf Aus stellen"
+
+    # Alles steht wieder wie vorher: nach einer Sekunde gilt die Box wieder
+    _box_antwortet(aioclient_mock, box_state())
+    coordinator.async_set_updated_data(box_state())
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_SPERRE).state == "on"
+    await uhr.vor(1.2)
+    sperre = hass.states.get(BOX_SPERRE)
+    assert sperre.state == "off" and sperre.attributes["zustand"] == "frei"
+    # In der ganzen Zeit hat keine Automation einen Schalter "an" gesehen
+    assert [w for w in wechsel if w[1] == "on"] == []
+
+    # Ab jetzt gilt wieder jeder Handgriff sofort
+    coordinator.async_set_updated_data(box_state(nothalt=True))
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_NOTAUS).state == "on"
+
+
+async def test_box_sperre_neustart_gleicher_stand(hass: HomeAssistant, aioclient_mock) -> None:
+    """Startet die Box neu und steht wie vorher, wird drei Sekunden nichts angenommen - dann gilt sie wieder."""
+    entry = await _setup_box(hass, aioclient_mock, box_state(hauptschalter=True))
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    uhr = _Uhr(hass)
+    assert hass.states.get(BOX_HAUPT).state == "on"
+    zaehler = hass.states.get(BOX_START).attributes["zaehler"]
+
+    def nach_neustart(start: bool, start_zaehler: int, uptime: int) -> dict:
+        s = box_state(hauptschalter=True, start=start)
+        s["uptime_s"] = uptime
+        for e in s["eingaenge"]:
+            if e["key"] == "start":
+                e["zaehler"] = start_zaehler
+        return s
+
+    wechsel = _mitschreiben(hass, BOX_START)
+    # Neustart (Laufzeit faengt von vorn an), und jemand drueckt gleich den Starttaster
+    _box_antwortet(aioclient_mock, nach_neustart(True, 1, 3))
+    coordinator.async_set_updated_data(nach_neustart(True, 1, 3))
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_SPERRE).attributes["zustand"] == "abgleich"
+    assert hass.states.get(BOX_SPERRE).attributes["grund"] == "Box neu gestartet"
+    assert hass.states.get(BOX_START).state == "off"
+    _box_antwortet(aioclient_mock, nach_neustart(False, 2, 6))
+    coordinator.async_set_updated_data(nach_neustart(False, 2, 5))
+
+    await uhr.vor(3.2)
+    sperre = hass.states.get(BOX_SPERRE)
+    assert sperre.state == "off" and sperre.attributes["zustand"] == "frei"
+    # Die Druecke waehrend des Abgleichs sind nie angekommen, auch nicht nachtraeglich ueber den Zaehler
+    assert hass.states.get(BOX_START).attributes["zaehler"] == zaehler
+    assert wechsel == [] or all(w[1] == "off" for w in wechsel)
+
+    # Der naechste Druck zaehlt wieder, und zwar als genau einer
+    coordinator.async_set_updated_data(nach_neustart(False, 3, 9))
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_START).attributes["zaehler"] == zaehler + 1
+
+
+async def test_box_sperre_nach_neustart_von_home_assistant(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der Stand von vorher uebersteht einen Neustart von Home Assistant."""
+    entry = await _setup_box(hass, aioclient_mock, box_state(hauptschalter=True))
+    uhr = _Uhr(hass)
+    await uhr.vor(2)                         # der Stand wird verzoegert gesichert
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Waehrend Home Assistant nicht lief, wurde der Hauptschalter ausgeschaltet
+    _box_antwortet(aioclient_mock, box_state())
+    with patch_box_events():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert hass.states.get(BOX_HAUPT).state == "on"
+    assert hass.states.get(BOX_SPERRE).attributes["zustand"] == "abgleich"
+    await uhr.vor(3.2)
+    sperre = hass.states.get(BOX_SPERRE)
+    assert sperre.state == "on" and sperre.attributes["hinweis"] == "Hauptschalter auf Ein stellen"
+    assert hass.states.get(BOX_HAUPT).state == "on"
+
+    # Hauptschalter wieder ein: Sperre weg, und erst das naechste Ausschalten gilt
+    wechsel = _mitschreiben(hass, BOX_HAUPT)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    _box_antwortet(aioclient_mock, box_state(hauptschalter=True))
+    coordinator.async_set_updated_data(box_state(hauptschalter=True))
+    await uhr.vor(1.2)
+    assert hass.states.get(BOX_SPERRE).state == "off"
+    assert [w for w in wechsel if w[1] == "off"] == []
+    coordinator.async_set_updated_data(box_state())
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_HAUPT).state == "off"
+
+
+async def test_box_aussetzer_des_ereignisstroms_ist_kein_ausfall(hass: HomeAssistant, aioclient_mock) -> None:
+    """Ohne gescheiterte Abfrage und ohne Neustart gilt ein umgelegter Schalter sofort."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    s = box_state(nothalt=True)
+    s["uptime_s"] = 500
+    coordinator.async_set_updated_data(s)
+    await hass.async_block_till_done()
+    assert hass.states.get(BOX_NOTAUS).state == "on"
+    assert hass.states.get(BOX_SPERRE).attributes["zustand"] == "frei"

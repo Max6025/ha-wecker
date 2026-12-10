@@ -879,3 +879,22 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   - Die Automationen, die Claude fuer die Box gebaut hatte (Taster, LEDs,
     Garagenwarnung), sind am selben Abend auf Max' Wunsch geloescht; nichts
     davon ungefragt wieder einbauen.
+- **Schaltbox: nach einem Ausfall gilt sie erst wieder, wenn ihre Schalter
+  stehen wie vorher** (`sperre.py`, 2.30.0, Max am 11.12.2026: kam die Box mit
+  gedruecktem Not-Aus zurueck, sah Home Assistant "aus -> an" und haette den
+  Rechner heruntergefahren). Alles, was die Box meldet (Abfrage, Ereignisstrom,
+  Antwort auf einen Befehl), laeuft in `BoxCoordinator` durch `sperre.filtern()`.
+  Ausfall heisst: eine Abfrage ist gescheitert, die Laufzeit der Box ist
+  kleiner geworden (Neustart), oder Home Assistant selbst ist neu gestartet
+  (der Stand von vorher liegt im Store). Danach drei Sekunden `abgleich`
+  (nichts wird angenommen), dann frisch nachfragen: steht alles wie vorher,
+  `frei`; sonst `gesperrt` - die Eingaenge zeigen weiter den Stand von
+  vorher, bis die Schalter eine Sekunde lang wieder stimmen. Taster gelten
+  als losgelassen; der Zaehler der Eingaenge steht so lange und schliesst
+  ohne Sprung an. Ein Aussetzer nur des Ereignisstroms ist **kein** Ausfall.
+  Binaersensor "Sperre" (Attribute `zustand`, `grund`, `hinweis`,
+  `abweichung`); was die LEDs dabei zeigen, macht die Automation, nicht die
+  Integration. Wer einen neuen Weg baut, auf dem Daten der Box in
+  `coordinator.data` landen, fuehrt ihn durch den Filter - sonst ist die
+  Sperre an dieser Stelle offen. Im Test: `_box_antwortet()` vor jedem
+  Zeitsprung setzen, der Abfragetakt laeuft mit (2 s, solange nicht frei).
