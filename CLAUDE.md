@@ -916,3 +916,8 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   bekam die Freigabe erst 13 s spaeter mit (Ereignisstrom nach dem Neustart noch nicht verbunden,
   Abfrage alle 15 s). Die Bettlampe ging fuer diese Zeit aus (ihre Automation, wie bei jedem Ausfall
   der Box). **Nicht geprueft:** der Fall "Schalter passen nicht" an der echten Box (Hinweis am Display).
+- Stand 11.12. 16:26: in der Box laeuft 1.9.1 (meldet den Beginn ihres Funk-Updates sofort, Attribut `update`
+  am Sensor Anlauf, Integration 2.33.0). Seit 2.32.1 verbindet die Integration den Ereignisstrom sofort neu,
+  wenn die Box nach einem Ausfall wieder antwortet (`events_anstossen`): Home Assistant sah die Freigabe
+  danach 1 s nach der Box statt 13 s.
+
