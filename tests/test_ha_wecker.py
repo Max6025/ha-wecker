@@ -3877,3 +3877,20 @@ async def test_testweckruf_klingelt_ohne_weckablauf(
     frage = dict(p, befehl_frage={"warten": 0})
     resp = await client.post("/api/webhook/hawecker_test123", json=frage)
     assert await resp.json() == {"befehl": "beenden"}
+
+
+async def test_box_anlauf_sensor(hass: HomeAssistant, aioclient_mock) -> None:
+    """Die Box nennt, wo ihr Anlauf steht (R4 1.8.0); aeltere Firmware meldet nichts."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert hass.states.get("sensor.schaltbox_anlauf").state == "unknown"
+    s = box_state(hauptschalter=True)
+    s["anlauf"] = {"phase": "schalter", "hinweis": "Not-Aus herausziehen", "ha": True, "anzeige": True, "ohne_anzeige": False}
+    coordinator.async_set_updated_data(s)
+    await hass.async_block_till_done()
+    st = hass.states.get("sensor.schaltbox_anlauf")
+    assert st.state == "schalter" and st.attributes["hinweis"] == "Not-Aus herausziehen" and st.attributes["display_da"] is True
+    s["anlauf"] = {"phase": "frei", "hinweis": "", "ha": True, "anzeige": True, "ohne_anzeige": False}
+    coordinator.async_set_updated_data(s)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.schaltbox_anlauf").state == "frei"

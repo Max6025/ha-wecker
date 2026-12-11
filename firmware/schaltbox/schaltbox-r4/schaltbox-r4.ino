@@ -67,11 +67,20 @@
 #include <WiFiS3.h>
 #include "FspTimer.h"
 #include <OTAUpdate.h>
+#include <EEPROM.h>
 #include "arduino_secrets.h"
 
-static const char* VERSION  = "1.7.2";
+#ifdef TEST_TISCH
+static const char* VERSION  = "1.8.0-tisch";
+#else
+static const char* VERSION  = "1.8.0";
+#endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
+#ifdef TEST_TISCH
+static const char* HOSTNAME = "schaltbox-tisch";
+#else
 static const char* HOSTNAME = "schaltbox";
+#endif
 static const uint16_t SSE_PORT = 8081;
 static const uint32_t ENTPRELL_MS = 30;
 static const uint16_t TAKT_MIN_MS = 100;
@@ -114,6 +123,51 @@ static Leuchte LEUCHTEN[] = {
   {"nothalt", "LED Not-Aus",     1, false, 0, 0, false},
 };
 static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
+
+// ------------------------------------------------------------------ Anlauf
+//
+// Seit 1.8.0 (Max, 11.12.2026): nach jedem Einschalten ist die Box erst einmal zu. Im Geraet, nicht in
+// Home Assistant:
+//   1. Strom da: beide LEDs leuchten dauerhaft. Kein Eingang wird gemeldet - Home Assistant sieht
+//      weiter den Stand von vor dem Ausschalten (er liegt im EEPROM), kein Tastendruck zaehlt.
+//   2. WLAN steht: die Box fragt Home Assistant, ob das runde Display da ist (und nebenbei, ob die
+//      Lichtautomatik und das Licht an sind). Mehr wird ueber Home Assistant nicht gemacht.
+//   3. Beide da: stehen Hauptschalter und Not-Aus noch wie vorher? Wenn nicht, nennt die Box, was zu
+//      tun ist ("Hauptschalter auf Ein stellen", "Not-Aus herausziehen") - das Display zeigt es -
+//      und bleibt zu, bis es stimmt.
+//   4. Freigabe: blaue LED (Not-Aus) an, wenn die Lichtautomatik laeuft; gruene LED (Start) an, wenn
+//      das Licht brennt. Hat Home Assistant waehrend des Anlaufs schon selbst LED-Befehle geschickt,
+//      gelten die. Ab jetzt wird jeder Eingang sofort gemeldet.
+// Fehlt das Display laenger als ANLAUF_OHNE_ANZEIGE_MS, gibt die Box trotzdem frei (sonst waere sie
+// mit einem kaputten Display unbrauchbar). POST /api/anlauf?frei=1 gibt von Hand frei.
+enum AnlaufPhase : uint8_t { A_START, A_NETZ, A_SCHALTER, A_FREI };
+static const char* const ANLAUF_NAMEN[] = {"start", "netz", "schalter", "frei"};
+static volatile uint8_t anlaufPhase = A_START;
+static volatile bool anlaufGeaendert = false;       // ein Eingang hat sich waehrend des Anlaufs bewegt
+static bool vorher[3] = {false, false, false};       // Stand von vor dem Ausschalten, je Eingang (Taster: immer aus)
+static char anlaufHinweis[40] = "";
+static bool anlaufHaDa = false, anlaufAnzeigeDa = false, anlaufOhneAnzeige = false;
+static bool anlaufAutomatik = false, anlaufLicht = false;
+static uint32_t anlaufGefragt = 0, anlaufNetzSeit = 0, anlaufStimmtSeit = 0;
+static const uint32_t ANLAUF_FRAGE_MS = 3000;        // so oft wird Home Assistant im Anlauf gefragt (danach nie mehr)
+static const uint32_t ANLAUF_OHNE_ANZEIGE_MS = 120000;
+static const uint32_t ANLAUF_RUHE_MS = 500;          // so lange muessen die Schalter stimmen
+static const int EEPROM_KENNUNG = 0, EEPROM_STAND = 1;
+static const uint8_t KENNUNG = 0xB8;
+// LED-Befehle, die waehrend des Anlaufs kamen: sie gelten ab der Freigabe
+struct LedWunsch { bool da; bool an; long takt; long dauer; uint16_t versatz; };
+static LedWunsch ledWunsch[2] = {{false, false, 0, 0, 0}, {false, false, 0, 0, 0}};
+// Was Home Assistant gefragt wird: "<Display da> <Lichtautomatik an> <Licht an>", je 0 oder 1.
+// Das Display meldet sich dort alle 30 s als sensor.rundanzeige.
+static const char ANLAUF_VORLAGE[] =
+  "{\"template\":\"{% set a = states.sensor.rundanzeige %}"
+  "{{ (a is not none and (now() - a.last_updated).total_seconds() < 100) | int }} "
+  "{{ is_state('switch.adaptives_licht_dimme_max_automatik', 'on') | int }} "
+  "{{ is_state('light.dimme_max', 'on') | int }}\"}";
+#ifdef TEST_TISCH
+// Am Tisch (zweites Board ohne Schalter): die Eingaenge kommen aus /api/test, kein Pin wird angefasst
+static volatile bool testEingang[3] = {false, false, false};
+#endif
 
 ArduinoLEDMatrix matrix;
 WiFiServer server(80);
@@ -209,15 +263,21 @@ static void taktISR(timer_callback_args_t*) {
   const uint32_t jetzt = millis();
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) {
     Eingang& e = EINGAENGE[i];
+#ifdef TEST_TISCH
+    const bool roh = testEingang[i];
+#else
     const bool roh = digitalRead(e.pin) == LOW;       // Schliesser nach GND
+#endif
     if (roh != e.roh) {
       e.roh = roh;
       e.rohSeit = jetzt;
     } else if (roh != e.an && jetzt - e.rohSeit >= ENTPRELL_MS) {
       e.an = roh;
       e.seit = jetzt;
-      if (roh) e.zaehler = e.zaehler + 1;
-      geaendert = true;
+      if (anlaufPhase == A_FREI) {
+        if (roh) e.zaehler = e.zaehler + 1;
+        geaendert = true;
+      } else anlaufGeaendert = true;                  // im Anlauf: kein Ereignis, kein Zaehler
     }
   }
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
@@ -231,7 +291,9 @@ static void taktISR(timer_callback_args_t*) {
     const bool soll = l.an && imTakt(l.takt, l.ab, l.versatz);
     if (soll != l.live) {
       l.live = soll;
+#ifndef TEST_TISCH
       digitalWrite(l.pin, soll ? HIGH : LOW);
+#endif
     }
   }
 }
@@ -447,9 +509,12 @@ static int freierRam() {
   return &oben - reinterpret_cast<char*>(sbrk(0));
 }
 
+// Was nach aussen gilt: im Anlauf der Stand von vor dem Ausschalten, danach der echte
+static bool gemeldet(uint8_t i) { return anlaufPhase == A_FREI ? EINGAENGE[i].an : vorher[i]; }
+
 static String stateJson() {
   String s;
-  s.reserve(1500);
+  s.reserve(1650);
   s += "{\"name\":\"Schaltbox\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
   s += ",\"board\":\"" + String(BOARD) + "\"";
   static char puffer[20] = "";
@@ -489,18 +554,21 @@ static String stateJson() {
   s += ",\"stille_neustarts\":" + String(stilleNeustarts);
   s += ",\"update\":{\"stand\":\"" + String(updateStand) + "\",\"schritt\":\"" + String(updateSchritt)
        + "\",\"code\":" + String(updateCode) + "}";
+  s += ",\"anlauf\":{\"phase\":\"" + String(ANLAUF_NAMEN[anlaufPhase]) + "\",\"hinweis\":" + jsonText(anlaufHinweis);
+  s += ",\"ha\":" + String(anlaufHaDa ? "true" : "false") + ",\"anzeige\":" + String(anlaufAnzeigeDa ? "true" : "false");
+  s += ",\"ohne_anzeige\":" + String(anlaufOhneAnzeige ? "true" : "false") + "}";
   s += ",\"ha_anmeldung\":{\"ok\":" + String(anmeldungOk ? "true" : "false");
   s += ",\"text\":" + jsonText(anmeldungText.c_str()) + "}";
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
-    s += ",\"" + String(EINGAENGE[i].key) + "\":" + String(EINGAENGE[i].an ? "true" : "false");
+    s += ",\"" + String(EINGAENGE[i].key) + "\":" + String(gemeldet(i) ? "true" : "false");
   s += ",\"eingaenge\":[";
   const uint32_t jetzt = millis();
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) {
     const Eingang& e = EINGAENGE[i];
     if (i) s += ",";
     s += "{\"key\":\"" + String(e.key) + "\",\"name\":\"" + String(e.name) + "\",\"gpio\":" + String(e.pin);
-    s += ",\"an\":" + String(e.an ? "true" : "false");
-    s += ",\"pegel\":" + String(digitalRead(e.pin));
+    s += ",\"an\":" + String(gemeldet(i) ? "true" : "false");
+    s += ",\"pegel\":" + String(e.roh ? 0 : 1);
     s += ",\"seit_s\":" + String((jetzt - e.seit) / 1000);
     s += ",\"zaehler\":" + String(e.zaehler) + "}";
   }
@@ -672,7 +740,8 @@ static void sseSenden() {
 // Der logische Zustand - Blinken selbst loest nichts aus.
 static uint32_t signatur() {
   uint32_t s = anmeldungOk ? 1u : 0u;
-  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) s = (s << 1) | (EINGAENGE[i].an ? 1u : 0u);
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) s = (s << 1) | (gemeldet(i) ? 1u : 0u);
+  s = (s << 2) | anlaufPhase;
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     s = (s << 1) | (LEUCHTEN[i].an ? 1u : 0u);
     s = (s << 1) | (LEUCHTEN[i].takt ? 1u : 0u);
@@ -844,6 +913,107 @@ static long dauerLesen(const String& ziel) {
   return d;
 }
 
+// ---- Anlauf: Gedaechtnis, Frage an Home Assistant, Freigabe
+
+static void vorherLesen() {
+  if (EEPROM.read(EEPROM_KENNUNG) == KENNUNG) {
+    const uint8_t b = EEPROM.read(EEPROM_STAND);
+    vorher[0] = b & 1;                                // Hauptschalter
+    vorher[2] = b & 2;                                // Not-Aus
+  } else {
+    vorher[0] = EINGAENGE[0].an;                      // noch nie etwas gemerkt: es gibt nichts zu vergleichen
+    vorher[2] = EINGAENGE[2].an;
+  }
+  vorher[1] = false;                                  // ein Taster gilt immer als losgelassen
+}
+
+// Im Betrieb: jede Aenderung an Hauptschalter und Not-Aus merken (fuer den naechsten Anlauf)
+static void vorherMerken() {
+  if (anlaufPhase != A_FREI) return;
+  const uint8_t b = (EINGAENGE[0].an ? 1 : 0) | (EINGAENGE[2].an ? 2 : 0);
+  if (EEPROM.read(EEPROM_KENNUNG) != KENNUNG) EEPROM.write(EEPROM_KENNUNG, KENNUNG);
+  if (EEPROM.read(EEPROM_STAND) != b) EEPROM.write(EEPROM_STAND, b);
+  vorher[0] = EINGAENGE[0].an;
+  vorher[2] = EINGAENGE[2].an;
+}
+
+// Was steht anders als vorher? Schreibt den Hinweis; Rueckgabe: alles stimmt.
+static bool anlaufSchalterStimmen() {
+  const char* t = "";
+  if (EINGAENGE[2].an != vorher[2]) t = vorher[2] ? "Not-Aus dr\xc3\xbc" "cken" : "Not-Aus herausziehen";
+  else if (EINGAENGE[0].an != vorher[0]) t = vorher[0] ? "Hauptschalter auf Ein stellen" : "Hauptschalter auf Aus stellen";
+  else if (EINGAENGE[1].an) t = "Starttaster loslassen";
+  if (strcmp(t, anlaufHinweis)) { strncpy(anlaufHinweis, t, sizeof(anlaufHinweis) - 1); geaendert = true; }
+  return !t[0];
+}
+
+static void anlaufPhaseSetzen(uint8_t p) {
+  if (anlaufPhase == p) return;
+  anlaufPhase = p;
+  geaendert = true;
+  Serial.print("Anlauf: ");
+  Serial.println(ANLAUF_NAMEN[p]);
+}
+
+static void anlaufFreigeben(const char* grund) {
+  anlaufHinweis[0] = 0;
+  noInterrupts();
+  const uint32_t ab = millis();
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
+    // i = 0: gruene LED im Starttaster (Licht brennt), i = 1: blaue LED im Not-Aus (Lichtautomatik laeuft)
+    if (ledWunsch[i].da) ledStellen(i, ledWunsch[i].an, ledWunsch[i].takt, ledWunsch[i].dauer, ab, ledWunsch[i].versatz);
+    else ledStellen(i, i == 0 ? anlaufLicht : anlaufAutomatik, 0, 0, ab, 0);
+    ledWunsch[i].da = false;
+  }
+  for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) EINGAENGE[i].seit = ab;
+  interrupts();
+  anlaufPhase = A_FREI;
+  vorherMerken();
+  geaendert = true;
+  Serial.print("Anlauf: frei (");
+  Serial.print(grund);
+  Serial.println(")");
+}
+
+// Home Assistant fragen: ist das Display da, laeuft die Lichtautomatik, brennt das Licht?
+static void anlaufFragen() {
+  WiFiClient c;
+  c.setConnectionTimeout(4000);
+  if (!c.connect(HA_HOST, HA_PORT)) { anlaufHaDa = false; return; }
+  String antwort;
+  const int code = haSchritt(c, "/api/template", ANLAUF_VORLAGE, antwort);
+  c.stop();
+  antwort.trim();
+  if (code != 200 || antwort.length() < 5) { anlaufHaDa = false; return; }
+  anlaufHaDa = true;
+  anlaufAnzeigeDa = antwort[0] == '1';
+  anlaufAutomatik = antwort[2] == '1';
+  anlaufLicht = antwort[4] == '1';
+}
+
+// Einmal je Schleifendurchlauf, solange nicht frei ist
+static void anlaufPflegen() {
+  if (anlaufPhase == A_FREI) return;
+  if (!wlanDa()) { anlaufPhaseSetzen(A_START); anlaufNetzSeit = 0; return; }
+  if (anlaufPhase == A_START) { anlaufPhaseSetzen(A_NETZ); anlaufNetzSeit = millis() ? millis() : 1; anlaufGefragt = 0; }
+  if (!anlaufGefragt || (uint32_t)(millis() - anlaufGefragt) >= ANLAUF_FRAGE_MS) {
+    anlaufFragen();
+    anlaufGefragt = millis() ? millis() : 1;
+    geaendert = true;
+  }
+  if (!anlaufHaDa) { anlaufPhaseSetzen(A_NETZ); return; }
+  if (!anlaufAnzeigeDa) {
+    if ((uint32_t)(millis() - anlaufNetzSeit) < ANLAUF_OHNE_ANZEIGE_MS) { anlaufPhaseSetzen(A_NETZ); return; }
+    anlaufOhneAnzeige = true;                         // das Display kommt nicht: ohne es weitermachen
+  }
+  // beide da: stehen die Schalter wie vorher?
+  anlaufGeaendert = false;
+  if (!anlaufSchalterStimmen()) { anlaufPhaseSetzen(A_SCHALTER); anlaufStimmtSeit = 0; return; }
+  if (!anlaufStimmtSeit) { anlaufStimmtSeit = millis() ? millis() : 1; return; }
+  if ((uint32_t)(millis() - anlaufStimmtSeit) < ANLAUF_RUHE_MS) return;
+  anlaufFreigeben(anlaufOhneAnzeige ? "ohne Display" : "alles da, Schalter wie vorher");
+}
+
 static void httpBedienen() {
   WiFiClient c = server.available();
   if (!c) return;
@@ -871,6 +1041,23 @@ static void httpBedienen() {
     sendeJson(c, 200, stateJson());
   } else if (pfad == "/api/ping") {
     sendeJson(c, 200, "{\"ok\":true,\"typ\":\"box\"}");
+  } else if (pfad == "/api/anlauf" && methode == "POST") {
+    // von Hand freigeben (falls der Anlauf einmal haengt): ?frei=1
+    if (wahr(argWert(ziel, "frei")) && anlaufPhase != A_FREI) anlaufFreigeben("von Hand");
+    sendeJson(c, 200, stateJson());
+#ifdef TEST_TISCH
+  } else if (pfad == "/api/test" && methode == "POST") {
+    // nur am Tisch: Eingaenge stellen (?haupt=1&notaus=0&start=0) und den gemerkten Stand (?vorher_haupt=1&vorher_notaus=0)
+    if (argWert(ziel, "haupt").length()) testEingang[0] = wahr(argWert(ziel, "haupt"));
+    if (argWert(ziel, "start").length()) testEingang[1] = wahr(argWert(ziel, "start"));
+    if (argWert(ziel, "notaus").length()) testEingang[2] = wahr(argWert(ziel, "notaus"));
+    if (argWert(ziel, "vorher_haupt").length() || argWert(ziel, "vorher_notaus").length()) {
+      const uint8_t b = (wahr(argWert(ziel, "vorher_haupt")) ? 1 : 0) | (wahr(argWert(ziel, "vorher_notaus")) ? 2 : 0);
+      EEPROM.write(EEPROM_KENNUNG, KENNUNG);
+      EEPROM.write(EEPROM_STAND, b);
+    }
+    sendeJson(c, 200, stateJson());
+#endif
   } else if (pfad.startsWith("/api/led/") && methode == "POST") {
     const String key = pfad.substring(9);
     int8_t treffer = -1;
@@ -883,11 +1070,16 @@ static void httpBedienen() {
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
       const bool wechsel = wahr(argWert(ziel, "wechsel"));
-      noInterrupts();
-      const uint32_t ab = millis();
-      for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
-        ledStellen(i, an, p, d, ab, (wechsel && (i & 1) && p > 1) ? (uint16_t)(p / 2) : 0);
-      interrupts();
+      if (anlaufPhase != A_FREI) {
+        for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
+          ledWunsch[i] = LedWunsch{true, an, p, d, (uint16_t)((wechsel && (i & 1) && p > 1) ? p / 2 : 0)};
+      } else {
+        noInterrupts();
+        const uint32_t ab = millis();
+        for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
+          ledStellen(i, an, p, d, ab, (wechsel && (i & 1) && p > 1) ? (uint16_t)(p / 2) : 0);
+        interrupts();
+      }
       sendeJson(c, 200, stateJson());
     } else if (treffer < 0) {
       sendeJson(c, 404, "{\"ok\":false,\"fehler\":\"led\"}");
@@ -896,9 +1088,12 @@ static void httpBedienen() {
       const bool an = wahr(argWert(ziel, "an"));
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
-      noInterrupts();
-      ledStellen((uint8_t)treffer, an, p, d, millis(), 0);
-      interrupts();
+      if (anlaufPhase != A_FREI) ledWunsch[treffer] = LedWunsch{true, an, p, d, 0};
+      else {
+        noInterrupts();
+        ledStellen((uint8_t)treffer, an, p, d, millis(), 0);
+        interrupts();
+      }
       sendeJson(c, 200, stateJson());
     }
   } else if (pfad == "/api/matrix" && methode == "POST") {
@@ -1068,12 +1263,16 @@ static void adressePruefen() {
 // ------------------------------------------------------------------ Ablauf
 
 void setup() {
+#ifndef TEST_TISCH
+  // Anlauf: beide LEDs leuchten vom ersten Augenblick an, bis die Box freigibt
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
-    digitalWrite(LEUCHTEN[i].pin, LOW);
+    digitalWrite(LEUCHTEN[i].pin, HIGH);
     pinMode(LEUCHTEN[i].pin, OUTPUT);
-    digitalWrite(LEUCHTEN[i].pin, LOW);
+    digitalWrite(LEUCHTEN[i].pin, HIGH);
   }
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
+#endif
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = true; LEUCHTEN[i].live = true; }
 
   Serial.begin(115200);
   delay(300);
@@ -1088,7 +1287,11 @@ void setup() {
   delay(20);
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) {
     Eingang& e = EINGAENGE[i];
+#ifdef TEST_TISCH
+    e.an = e.roh = testEingang[i];
+#else
     e.an = e.roh = digitalRead(e.pin) == LOW;
+#endif
     e.rohSeit = e.seit = millis();
     Serial.print("  ");
     Serial.print(e.name);
@@ -1096,6 +1299,11 @@ void setup() {
     Serial.print(e.pin);
     Serial.println(e.an ? ": AN" : ": aus");
   }
+  vorherLesen();
+  Serial.print("  vorher: Hauptschalter ");
+  Serial.print(vorher[0] ? "AN" : "aus");
+  Serial.print(", Not-Aus ");
+  Serial.println(vorher[2] ? "AN" : "aus");
   if (!taktgeberStarten()) Serial.println("Taktgeber laesst sich nicht starten");
   schleifeBegann = millis();
 }
@@ -1119,7 +1327,9 @@ void loop() {
     static uint32_t wachenZuletzt = 0;
     if ((uint32_t)(millis() - wachenZuletzt) >= 1000) {
       wachenZuletzt = millis();
+#ifndef TEST_TISCH
       haAnmelden();
+#endif
       adressePruefen();
       stillePruefen();
     }
@@ -1129,6 +1339,15 @@ void loop() {
       wlanVerbinden();
       letzterVersuch = millis();
     }
+  }
+  // Anlauf: solange nicht frei ist, alle 200 ms nachsehen; im Betrieb den Stand der Schalter merken
+  static uint32_t anlaufZuletzt = 0;
+  if (anlaufPhase != A_FREI) {
+    if ((uint32_t)(millis() - anlaufZuletzt) >= 200) { anlaufZuletzt = millis(); anlaufPflegen(); }
+  } else {
+    static uint8_t gemerkt = 0xFF;
+    const uint8_t b = (EINGAENGE[0].an ? 1 : 0) | (EINGAENGE[2].an ? 2 : 0);
+    if (b != gemerkt) { gemerkt = b; vorherMerken(); }
   }
   matrixZeigen();
   schleifeMessen(millis() - anfang);

@@ -485,6 +485,44 @@ class BoxText(BoxEntity, SensorEntity):
         return {"pins": pins, "ip": d.get("ip"), "mac": d.get("mac"), "starts": d.get("starts")}
 
 
+class BoxAnlauf(BoxEntity, SensorEntity):
+    """Wo die Box nach dem Einschalten steht (R4-Firmware 1.8.0): start, netz, schalter, frei.
+
+    Der Anlauf laeuft ganz in der Box: bis "frei" meldet sie ihre Eingaenge so, wie
+    sie vor dem Ausschalten standen, und nimmt keinen Tastendruck an. Hier steht nur,
+    was sie darueber sagt - das runde Display liest es und zeigt den Hinweis
+    ("Hauptschalter auf Ein stellen"). Aeltere Firmware meldet nichts: dann bleibt
+    der Sensor ohne Wert.
+    """
+
+    _attr_name = "Anlauf"
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "anlauf")
+
+    def _stand(self) -> dict[str, Any]:
+        a = (self.coordinator.data or {}).get("anlauf")
+        return a if isinstance(a, dict) else {}
+
+    @property
+    def native_value(self) -> str | None:
+        return self._stand().get("phase") or None
+
+    @property
+    def icon(self) -> str:
+        return "mdi:lock-open-check-outline" if self.native_value == "frei" else "mdi:progress-clock"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        a = self._stand()
+        return {
+            "hinweis": a.get("hinweis") or "",
+            "home_assistant_da": a.get("ha"),
+            "display_da": a.get("anzeige"),
+            "ohne_display_freigegeben": a.get("ohne_anzeige"),
+        }
+
+
 class BoxMeldungen(BoxEntity, SensorEntity):
     """Wie viele Meldungen noch am Starttaster quittiert werden wollen."""
 
@@ -667,6 +705,7 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
             BoxText(coordinator, "board", "Hardware", "mdi:chip"),
             BoxText(coordinator, "version", "Firmware", "mdi:tag-outline"),
             BoxText(coordinator, "start_grund", "Letzter Start", "mdi:restart"),
+            BoxAnlauf(coordinator),
             BoxMeldungen(coordinator),
         ]
     if plattform == "select":
