@@ -541,6 +541,8 @@ class BoxAnlauf(BoxEntity, SensorEntity):
             "display_da": a.get("anzeige"),
             "ohne_display_freigegeben": a.get("ohne_anzeige"),
             "arbeitsplatz_an": a.get("arbeitsplatz"),
+            # Funk-Update der Box: bereit, laeuft, fehler - das Display zeigt bei "laeuft" den Update-Bildschirm
+            "update": ((self.coordinator.data or {}).get("update") or {}).get("stand"),
             "not_aus_sperre": a.get("sperre"),
         }
 

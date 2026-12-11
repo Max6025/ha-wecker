@@ -70,9 +70,9 @@
 #include "arduino_secrets.h"
 
 #ifdef TEST_TISCH
-static const char* VERSION  = "1.9.0-tisch";
+static const char* VERSION  = "1.9.1-tisch";
 #else
-static const char* VERSION  = "1.9.0";
+static const char* VERSION  = "1.9.1";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -1154,6 +1154,7 @@ static void httpBedienen() {
       updateStand = "laeuft";
       updateSchritt = "";
       updateCode = 0;
+      geaendert = true;                  // gleich melden: das runde Display zeigt dann den Update-Bildschirm
       Serial.print("Update ueber Funk: ");
       Serial.println(updateUrl);
       sendeJson(c, 200, "{\"ok\":true,\"update\":true}");
@@ -1334,7 +1335,8 @@ void loop() {
   matrixZeigen();
   schleifeMessen(millis() - anfang);
 
-  if (updateWunsch && millis() - updateAb > 500) updateFahren();
+  // 1,5 s Vorlauf: so lange geht die Meldung "Update laeuft" noch hinaus (danach blockiert das Laden)
+  if (updateWunsch && millis() - updateAb > 1500) updateFahren();
 
   if (neustartWunsch && millis() - neustartAb > 500) {
     Serial.flush();

@@ -3923,6 +3923,11 @@ async def test_box_anlauf_keine_flanke(hass: HomeAssistant, aioclient_mock) -> N
         await hass.async_block_till_done()
     assert folge == [("on", "unavailable"), ("unavailable", "off")]
     assert hass.states.get("sensor.schaltbox_anlauf").attributes["arbeitsplatz_an"] is False
+    # das Funk-Update der Box steht am selben Sensor (fuer das runde Display)
+    s["update"] = {"stand": "laeuft", "schritt": "", "code": 0}
+    coordinator.async_set_updated_data(s)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.schaltbox_anlauf").attributes["update"] == "laeuft"
 
 
 async def test_box_strom_nach_ausfall_gleich_wieder(hass: HomeAssistant, aioclient_mock) -> None:
