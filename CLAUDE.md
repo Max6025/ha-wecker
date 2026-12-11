@@ -887,3 +887,12 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   meldet, gilt sofort. Nicht ungefragt wieder einbauen - und wenn doch
   einmal, dann ohne zusaetzliche Abfragen an die Box (Commits 7395ba0 und
   9d1e417 zeigen den Stand).
+- **Die Saeule laeuft seit dem 11.12.2026 wieder auf einem UNO R4 WiFi**
+  (neues Board, Sketch `signalsaeule/signalsaeule`, Firmware 1.28.0,
+  192.168.1.44) - und mit **neuer Belegung**, die die Angaben weiter oben
+  ersetzt: D2 gruen, D3 orange, D4 rot, D5 Hinweis, D6 Tongeber (Relais),
+  D7 Blitz-Warnleuchte (wieder da, Rolle `warn`, `IDX_WARN = 4`,
+  `IDX_TON = 5`). Die Nummern 1-6 in `/api/state` sind geblieben. Der
+  Eintrag in Home Assistant hat das neue Board bei der Selbstanmeldung von
+  selbst uebernommen (Kennung und Adresse), blieb aber deaktiviert, bis Max
+  ihn wieder einschaltet. Der Pico-Zweig (`pico/`) ist damit Geschichte.
