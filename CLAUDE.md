@@ -896,3 +896,18 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   Eintrag in Home Assistant hat das neue Board bei der Selbstanmeldung von
   selbst uebernommen (Kennung und Adresse), blieb aber deaktiviert, bis Max
   ihn wieder einschaltet. Der Pico-Zweig (`pico/`) ist damit Geschichte.
+
+## Anlauf der Schaltbox (R4-Sketch 1.9.0, Integration 2.32.0, 11.12.2026)
+
+- **Die Box vergleicht ihre Schalter mit Home Assistant, nicht mit dem Stand von vorher** (Max:
+  "nicht einfach im letzten Zustand"). Sie fragt im Anlauf alle 3 s per `/api/template`:
+  Display da, Lichtautomatik, Licht, Arbeitsplatz (`switch.og_zimmer_max_plug_schreibtisch`),
+  Not-Aus-Sperre. Not-Aus muss heraus sein; Hauptschalter = Arbeitsplatz (bei Sperre: Aus).
+- **Im Anlauf sind die Eingaenge in Home Assistant "nicht verfuegbar"** (`BoxCoordinator.im_anlauf`).
+  Deshalb gibt es bei der Freigabe keine Flanke an/aus: die Stellung wird uebernommen, keine
+  Automation schaltet (sonst liefe bei Hauptschalter an -> aus "alles aus" samt PC-Herunterfahren).
+  Nicht wieder auf "Stand von vorher melden" zurueckbauen.
+- Die Automation loest die Not-Aus-Sperre auch bei `box_da`, wenn die Schalter richtig stehen.
+- Tisch-Fassung: `--build-property "compiler.cpp.extra_flags=-DTEST_TISCH"`,
+  `POST /api/test?haupt=&start=&notaus=&arbeitsplatz=0|1|2&sperre=0|1`.
+- Stand 11.12.: 1.9.0 gebaut, auf keinem Board gelaufen; in der Box laeuft 1.7.2.

@@ -67,13 +67,12 @@
 #include <WiFiS3.h>
 #include "FspTimer.h"
 #include <OTAUpdate.h>
-#include <EEPROM.h>
 #include "arduino_secrets.h"
 
 #ifdef TEST_TISCH
-static const char* VERSION  = "1.8.0-tisch";
+static const char* VERSION  = "1.9.0-tisch";
 #else
-static const char* VERSION  = "1.8.0";
+static const char* VERSION  = "1.9.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -126,15 +125,18 @@ static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 
 // ------------------------------------------------------------------ Anlauf
 //
-// Seit 1.8.0 (Max, 11.12.2026): nach jedem Einschalten ist die Box erst einmal zu. Im Geraet, nicht in
+// Seit 1.9.0 (Max, 11.12.2026): nach jedem Einschalten ist die Box erst einmal zu. Im Geraet, nicht in
 // Home Assistant:
-//   1. Strom da: beide LEDs leuchten dauerhaft. Kein Eingang wird gemeldet - Home Assistant sieht
-//      weiter den Stand von vor dem Ausschalten (er liegt im EEPROM), kein Tastendruck zaehlt.
-//   2. WLAN steht: die Box fragt Home Assistant, ob das runde Display da ist (und nebenbei, ob die
-//      Lichtautomatik und das Licht an sind). Mehr wird ueber Home Assistant nicht gemacht.
-//   3. Beide da: stehen Hauptschalter und Not-Aus noch wie vorher? Wenn nicht, nennt die Box, was zu
-//      tun ist ("Hauptschalter auf Ein stellen", "Not-Aus herausziehen") - das Display zeigt es -
-//      und bleibt zu, bis es stimmt.
+//   1. Strom da: beide LEDs leuchten dauerhaft. Kein Tastendruck zaehlt, kein Ereignis geht hinaus.
+//      /api/state nennt die Phase; Home Assistant zeigt die Eingaenge so lange als "nicht verfuegbar"
+//      (Integration ab 2.32.0) und uebernimmt bei der Freigabe ihre Stellung, ohne etwas zu schalten.
+//   2. WLAN steht: die Box fragt Home Assistant, ob das runde Display da ist und wie es JETZT steht:
+//      Lichtautomatik, Licht, Arbeitsplatz (Schreibtisch-Dose), Not-Aus-Sperre. Nicht der Stand von
+//      vor dem Ausschalten zaehlt - in der Zwischenzeit kann sich alles geaendert haben.
+//   3. Beide da: passen die Schalter zu dem, was in Home Assistant gilt? Der Not-Aus muss heraus sein;
+//      der Hauptschalter muss auf Ein stehen, wenn der Arbeitsplatz an ist, sonst auf Aus (nach einem
+//      Not-Aus immer auf Aus). Wenn nicht, nennt die Box, was zu tun ist ("Hauptschalter auf Aus
+//      stellen", "Not-Aus herausziehen") - das Display zeigt es - und bleibt zu, bis es stimmt.
 //   4. Freigabe: blaue LED (Not-Aus) an, wenn die Lichtautomatik laeuft; gruene LED (Start) an, wenn
 //      das Licht brennt. Hat Home Assistant waehrend des Anlaufs schon selbst LED-Befehle geschickt,
 //      gelten die. Ab jetzt wird jeder Eingang sofort gemeldet.
@@ -144,29 +146,33 @@ enum AnlaufPhase : uint8_t { A_START, A_NETZ, A_SCHALTER, A_FREI };
 static const char* const ANLAUF_NAMEN[] = {"start", "netz", "schalter", "frei"};
 static volatile uint8_t anlaufPhase = A_START;
 static volatile bool anlaufGeaendert = false;       // ein Eingang hat sich waehrend des Anlaufs bewegt
-static bool vorher[3] = {false, false, false};       // Stand von vor dem Ausschalten, je Eingang (Taster: immer aus)
 static char anlaufHinweis[40] = "";
 static bool anlaufHaDa = false, anlaufAnzeigeDa = false, anlaufOhneAnzeige = false;
 static bool anlaufAutomatik = false, anlaufLicht = false;
+static uint8_t anlaufArbeitsplatz = 2;               // in Home Assistant: 1 an, 0 aus, 2 unbekannt (dann gilt jede Stellung)
+static bool anlaufSperre = false;                    // in Home Assistant gilt die Not-Aus-Sperre
 static uint32_t anlaufGefragt = 0, anlaufNetzSeit = 0, anlaufStimmtSeit = 0;
 static const uint32_t ANLAUF_FRAGE_MS = 3000;        // so oft wird Home Assistant im Anlauf gefragt (danach nie mehr)
 static const uint32_t ANLAUF_OHNE_ANZEIGE_MS = 120000;
 static const uint32_t ANLAUF_RUHE_MS = 500;          // so lange muessen die Schalter stimmen
-static const int EEPROM_KENNUNG = 0, EEPROM_STAND = 1;
-static const uint8_t KENNUNG = 0xB8;
 // LED-Befehle, die waehrend des Anlaufs kamen: sie gelten ab der Freigabe
 struct LedWunsch { bool da; bool an; long takt; long dauer; uint16_t versatz; };
 static LedWunsch ledWunsch[2] = {{false, false, 0, 0, 0}, {false, false, 0, 0, 0}};
-// Was Home Assistant gefragt wird: "<Display da> <Lichtautomatik an> <Licht an>", je 0 oder 1.
+// Was Home Assistant gefragt wird: "<Display da> <Lichtautomatik an> <Licht an> <Arbeitsplatz> <Not-Aus-Sperre>",
+// je 0 oder 1; der Arbeitsplatz 2, wenn seine Dose gerade nicht zu erreichen ist.
 // Das Display meldet sich dort alle 30 s als sensor.rundanzeige.
 static const char ANLAUF_VORLAGE[] =
   "{\"template\":\"{% set a = states.sensor.rundanzeige %}"
   "{{ (a is not none and (now() - a.last_updated).total_seconds() < 100) | int }} "
   "{{ is_state('switch.adaptives_licht_dimme_max_automatik', 'on') | int }} "
-  "{{ is_state('light.dimme_max', 'on') | int }}\"}";
+  "{{ is_state('light.dimme_max', 'on') | int }} "
+  "{% set d = states('switch.og_zimmer_max_plug_schreibtisch') %}"
+  "{{ 1 if d == 'on' else (0 if d == 'off' else 2) }} "
+  "{{ is_state('input_boolean.ki_schaltbox_not_aus_ausgelost', 'on') | int }}\"}";
 #ifdef TEST_TISCH
 // Am Tisch (zweites Board ohne Schalter): die Eingaenge kommen aus /api/test, kein Pin wird angefasst
 static volatile bool testEingang[3] = {false, false, false};
+static int8_t testArbeitsplatz = -1, testSperre = -1;   // -1: was Home Assistant sagt
 #endif
 
 ArduinoLEDMatrix matrix;
@@ -509,8 +515,8 @@ static int freierRam() {
   return &oben - reinterpret_cast<char*>(sbrk(0));
 }
 
-// Was nach aussen gilt: im Anlauf der Stand von vor dem Ausschalten, danach der echte
-static bool gemeldet(uint8_t i) { return anlaufPhase == A_FREI ? EINGAENGE[i].an : vorher[i]; }
+// Was nach aussen gilt: immer der echte Stand. Im Anlauf blendet Home Assistant ihn aus (Phase steht dabei).
+static bool gemeldet(uint8_t i) { return EINGAENGE[i].an; }
 
 static String stateJson() {
   String s;
@@ -556,7 +562,9 @@ static String stateJson() {
        + "\",\"code\":" + String(updateCode) + "}";
   s += ",\"anlauf\":{\"phase\":\"" + String(ANLAUF_NAMEN[anlaufPhase]) + "\",\"hinweis\":" + jsonText(anlaufHinweis);
   s += ",\"ha\":" + String(anlaufHaDa ? "true" : "false") + ",\"anzeige\":" + String(anlaufAnzeigeDa ? "true" : "false");
-  s += ",\"ohne_anzeige\":" + String(anlaufOhneAnzeige ? "true" : "false") + "}";
+  s += ",\"ohne_anzeige\":" + String(anlaufOhneAnzeige ? "true" : "false");
+  s += ",\"arbeitsplatz\":" + String(anlaufArbeitsplatz == 2 ? "null" : (anlaufArbeitsplatz ? "true" : "false"));
+  s += ",\"sperre\":" + String(anlaufSperre ? "true" : "false") + "}";
   s += ",\"ha_anmeldung\":{\"ok\":" + String(anmeldungOk ? "true" : "false");
   s += ",\"text\":" + jsonText(anmeldungText.c_str()) + "}";
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++)
@@ -913,37 +921,18 @@ static long dauerLesen(const String& ziel) {
   return d;
 }
 
-// ---- Anlauf: Gedaechtnis, Frage an Home Assistant, Freigabe
+// ---- Anlauf: Frage an Home Assistant, Vergleich, Freigabe
 
-static void vorherLesen() {
-  if (EEPROM.read(EEPROM_KENNUNG) == KENNUNG) {
-    const uint8_t b = EEPROM.read(EEPROM_STAND);
-    vorher[0] = b & 1;                                // Hauptschalter
-    vorher[2] = b & 2;                                // Not-Aus
-  } else {
-    vorher[0] = EINGAENGE[0].an;                      // noch nie etwas gemerkt: es gibt nichts zu vergleichen
-    vorher[2] = EINGAENGE[2].an;
-  }
-  vorher[1] = false;                                  // ein Taster gilt immer als losgelassen
-}
-
-// Im Betrieb: jede Aenderung an Hauptschalter und Not-Aus merken (fuer den naechsten Anlauf)
-static void vorherMerken() {
-  if (anlaufPhase != A_FREI) return;
-  const uint8_t b = (EINGAENGE[0].an ? 1 : 0) | (EINGAENGE[2].an ? 2 : 0);
-  if (EEPROM.read(EEPROM_KENNUNG) != KENNUNG) EEPROM.write(EEPROM_KENNUNG, KENNUNG);
-  if (EEPROM.read(EEPROM_STAND) != b) EEPROM.write(EEPROM_STAND, b);
-  vorher[0] = EINGAENGE[0].an;
-  vorher[2] = EINGAENGE[2].an;
-}
-
-// Was steht anders als vorher? Schreibt den Hinweis; Rueckgabe: alles stimmt.
+// Passen die Schalter zu dem, was in Home Assistant gilt? Schreibt den Hinweis; Rueckgabe: alles stimmt.
 static bool anlaufSchalterStimmen() {
   const char* t = "";
-  if (EINGAENGE[2].an != vorher[2]) t = vorher[2] ? "Not-Aus dr\xc3\xbc" "cken" : "Not-Aus herausziehen";
-  else if (EINGAENGE[0].an != vorher[0]) t = vorher[0] ? "Hauptschalter auf Ein stellen" : "Hauptschalter auf Aus stellen";
+  const bool haupt = EINGAENGE[0].an;
+  if (EINGAENGE[2].an) t = "Not-Aus herausziehen";
+  else if (anlaufSperre && haupt) t = "Hauptschalter auf Aus stellen";          // nach einem Not-Aus: erst aus
+  else if (!anlaufSperre && anlaufArbeitsplatz == 1 && !haupt) t = "Hauptschalter auf Ein stellen";
+  else if (!anlaufSperre && anlaufArbeitsplatz == 0 && haupt) t = "Hauptschalter auf Aus stellen";
   else if (EINGAENGE[1].an) t = "Starttaster loslassen";
-  if (strcmp(t, anlaufHinweis)) { strncpy(anlaufHinweis, t, sizeof(anlaufHinweis) - 1); geaendert = true; }
+  if (strcmp(t, anlaufHinweis)) { strncpy(anlaufHinweis, t, sizeof(anlaufHinweis) - 1); anlaufHinweis[sizeof(anlaufHinweis) - 1] = 0; geaendert = true; }
   return !t[0];
 }
 
@@ -968,14 +957,13 @@ static void anlaufFreigeben(const char* grund) {
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) EINGAENGE[i].seit = ab;
   interrupts();
   anlaufPhase = A_FREI;
-  vorherMerken();
   geaendert = true;
   Serial.print("Anlauf: frei (");
   Serial.print(grund);
   Serial.println(")");
 }
 
-// Home Assistant fragen: ist das Display da, laeuft die Lichtautomatik, brennt das Licht?
+// Home Assistant fragen: ist das Display da, und wie steht es jetzt (Lichtautomatik, Licht, Arbeitsplatz, Sperre)?
 static void anlaufFragen() {
   WiFiClient c;
   c.setConnectionTimeout(4000);
@@ -984,11 +972,17 @@ static void anlaufFragen() {
   const int code = haSchritt(c, "/api/template", ANLAUF_VORLAGE, antwort);
   c.stop();
   antwort.trim();
-  if (code != 200 || antwort.length() < 5) { anlaufHaDa = false; return; }
+  if (code != 200 || antwort.length() < 9) { anlaufHaDa = false; return; }
   anlaufHaDa = true;
   anlaufAnzeigeDa = antwort[0] == '1';
   anlaufAutomatik = antwort[2] == '1';
   anlaufLicht = antwort[4] == '1';
+  anlaufArbeitsplatz = antwort[6] == '1' ? 1 : (antwort[6] == '0' ? 0 : 2);
+  anlaufSperre = antwort[8] == '1';
+#ifdef TEST_TISCH
+  if (testArbeitsplatz >= 0) anlaufArbeitsplatz = testArbeitsplatz;
+  if (testSperre >= 0) anlaufSperre = testSperre;
+#endif
 }
 
 // Einmal je Schleifendurchlauf, solange nicht frei ist
@@ -1006,12 +1000,12 @@ static void anlaufPflegen() {
     if ((uint32_t)(millis() - anlaufNetzSeit) < ANLAUF_OHNE_ANZEIGE_MS) { anlaufPhaseSetzen(A_NETZ); return; }
     anlaufOhneAnzeige = true;                         // das Display kommt nicht: ohne es weitermachen
   }
-  // beide da: stehen die Schalter wie vorher?
+  // beide da: passen die Schalter zu dem, was in Home Assistant gilt?
   anlaufGeaendert = false;
   if (!anlaufSchalterStimmen()) { anlaufPhaseSetzen(A_SCHALTER); anlaufStimmtSeit = 0; return; }
   if (!anlaufStimmtSeit) { anlaufStimmtSeit = millis() ? millis() : 1; return; }
   if ((uint32_t)(millis() - anlaufStimmtSeit) < ANLAUF_RUHE_MS) return;
-  anlaufFreigeben(anlaufOhneAnzeige ? "ohne Display" : "alles da, Schalter wie vorher");
+  anlaufFreigeben(anlaufOhneAnzeige ? "ohne Display" : "alles da, Schalter passen zu Home Assistant");
 }
 
 static void httpBedienen() {
@@ -1047,15 +1041,14 @@ static void httpBedienen() {
     sendeJson(c, 200, stateJson());
 #ifdef TEST_TISCH
   } else if (pfad == "/api/test" && methode == "POST") {
-    // nur am Tisch: Eingaenge stellen (?haupt=1&notaus=0&start=0) und den gemerkten Stand (?vorher_haupt=1&vorher_notaus=0)
+    // nur am Tisch: Eingaenge stellen (?haupt=1&notaus=0&start=0) und vorgeben, was Home Assistant
+    // angeblich sagt (?arbeitsplatz=0|1|2&sperre=0|1; -1: wieder die echte Antwort)
     if (argWert(ziel, "haupt").length()) testEingang[0] = wahr(argWert(ziel, "haupt"));
     if (argWert(ziel, "start").length()) testEingang[1] = wahr(argWert(ziel, "start"));
     if (argWert(ziel, "notaus").length()) testEingang[2] = wahr(argWert(ziel, "notaus"));
-    if (argWert(ziel, "vorher_haupt").length() || argWert(ziel, "vorher_notaus").length()) {
-      const uint8_t b = (wahr(argWert(ziel, "vorher_haupt")) ? 1 : 0) | (wahr(argWert(ziel, "vorher_notaus")) ? 2 : 0);
-      EEPROM.write(EEPROM_KENNUNG, KENNUNG);
-      EEPROM.write(EEPROM_STAND, b);
-    }
+    if (argWert(ziel, "arbeitsplatz").length()) testArbeitsplatz = (int8_t)argWert(ziel, "arbeitsplatz").toInt();
+    if (argWert(ziel, "sperre").length()) testSperre = (int8_t)argWert(ziel, "sperre").toInt();
+    if (anlaufPhase != A_FREI) anlaufGefragt = 0;     // gleich neu fragen
     sendeJson(c, 200, stateJson());
 #endif
   } else if (pfad.startsWith("/api/led/") && methode == "POST") {
@@ -1299,11 +1292,6 @@ void setup() {
     Serial.print(e.pin);
     Serial.println(e.an ? ": AN" : ": aus");
   }
-  vorherLesen();
-  Serial.print("  vorher: Hauptschalter ");
-  Serial.print(vorher[0] ? "AN" : "aus");
-  Serial.print(", Not-Aus ");
-  Serial.println(vorher[2] ? "AN" : "aus");
   if (!taktgeberStarten()) Serial.println("Taktgeber laesst sich nicht starten");
   schleifeBegann = millis();
 }
@@ -1340,15 +1328,9 @@ void loop() {
       letzterVersuch = millis();
     }
   }
-  // Anlauf: solange nicht frei ist, alle 200 ms nachsehen; im Betrieb den Stand der Schalter merken
+  // Anlauf: solange nicht frei ist, alle 200 ms nachsehen
   static uint32_t anlaufZuletzt = 0;
-  if (anlaufPhase != A_FREI) {
-    if ((uint32_t)(millis() - anlaufZuletzt) >= 200) { anlaufZuletzt = millis(); anlaufPflegen(); }
-  } else {
-    static uint8_t gemerkt = 0xFF;
-    const uint8_t b = (EINGAENGE[0].an ? 1 : 0) | (EINGAENGE[2].an ? 2 : 0);
-    if (b != gemerkt) { gemerkt = b; vorherMerken(); }
-  }
+  if (anlaufPhase != A_FREI && (uint32_t)(millis() - anlaufZuletzt) >= 200) { anlaufZuletzt = millis(); anlaufPflegen(); }
   matrixZeigen();
   schleifeMessen(millis() - anfang);
 

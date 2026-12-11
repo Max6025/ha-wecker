@@ -121,6 +121,12 @@ class BoxCoordinator(GarageCoordinator):
                 return e
         return None
 
+    @property
+    def im_anlauf(self) -> bool:
+        """Die Box faehrt gerade hoch und hat noch nicht freigegeben (R4-Firmware ab 1.9.0)."""
+        a = (self.data or {}).get("anlauf")
+        return isinstance(a, dict) and bool(a.get("phase")) and a.get("phase") != "frei"
+
     def leds(self) -> list[dict[str, Any]]:
         return [l for l in (self.data or {}).get("leds") or [] if isinstance(l, dict) and l.get("key")]
 
@@ -256,7 +262,14 @@ class BoxEingang(BoxEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self.coordinator.eingang(self.key) is not None
+        # Im Anlauf der Box gelten ihre Eingaenge nicht: sie stehen als "nicht verfuegbar" da.
+        # Bei der Freigabe uebernimmt Home Assistant die Stellung so - ohne Flanke an/aus,
+        # also ohne dass eine Automation deswegen etwas schaltet.
+        return (
+            super().available
+            and self.coordinator.eingang(self.key) is not None
+            and not self.coordinator.im_anlauf
+        )
 
     @property
     def is_on(self) -> bool | None:
@@ -486,12 +499,13 @@ class BoxText(BoxEntity, SensorEntity):
 
 
 class BoxAnlauf(BoxEntity, SensorEntity):
-    """Wo die Box nach dem Einschalten steht (R4-Firmware 1.8.0): start, netz, schalter, frei.
+    """Wo die Box nach dem Einschalten steht (R4-Firmware 1.9.0): start, netz, schalter, frei.
 
-    Der Anlauf laeuft ganz in der Box: bis "frei" meldet sie ihre Eingaenge so, wie
-    sie vor dem Ausschalten standen, und nimmt keinen Tastendruck an. Hier steht nur,
-    was sie darueber sagt - das runde Display liest es und zeigt den Hinweis
-    ("Hauptschalter auf Ein stellen"). Aeltere Firmware meldet nichts: dann bleibt
+    Der Anlauf laeuft ganz in der Box: bis "frei" nimmt sie keinen Tastendruck an und
+    vergleicht ihre Schalter mit dem, was in Home Assistant gerade gilt (Arbeitsplatz
+    an oder aus, Not-Aus-Sperre). Ihre Eingaenge sind so lange nicht verfuegbar. Hier
+    steht nur, was sie darueber sagt - das runde Display liest es und zeigt den Hinweis
+    ("Hauptschalter auf Aus stellen"). Aeltere Firmware meldet nichts: dann bleibt
     der Sensor ohne Wert.
     """
 
@@ -520,6 +534,8 @@ class BoxAnlauf(BoxEntity, SensorEntity):
             "home_assistant_da": a.get("ha"),
             "display_da": a.get("anzeige"),
             "ohne_display_freigegeben": a.get("ohne_anzeige"),
+            "arbeitsplatz_an": a.get("arbeitsplatz"),
+            "not_aus_sperre": a.get("sperre"),
         }
 
 

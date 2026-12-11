@@ -3890,7 +3890,36 @@ async def test_box_anlauf_sensor(hass: HomeAssistant, aioclient_mock) -> None:
     await hass.async_block_till_done()
     st = hass.states.get("sensor.schaltbox_anlauf")
     assert st.state == "schalter" and st.attributes["hinweis"] == "Not-Aus herausziehen" and st.attributes["display_da"] is True
+    # im Anlauf gelten die Eingaenge nicht (die Box meldet den Hauptschalter schon als an)
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "unavailable"
     s["anlauf"] = {"phase": "frei", "hinweis": "", "ha": True, "anzeige": True, "ohne_anzeige": False}
     coordinator.async_set_updated_data(s)
     await hass.async_block_till_done()
     assert hass.states.get("sensor.schaltbox_anlauf").state == "frei"
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+
+
+async def test_box_anlauf_keine_flanke(hass: HomeAssistant, aioclient_mock) -> None:
+    """Steht der Schalter nach dem Anlauf anders als vorher, sieht Home Assistant keine Flanke an/aus."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    name = "binary_sensor.schaltbox_hauptschalter"
+    coordinator.async_set_updated_data(box_state(hauptschalter=True))
+    await hass.async_block_till_done()
+    assert hass.states.get(name).state == "on"
+    folge: list[tuple[str, str]] = []
+
+    def merken(ereignis) -> None:
+        d = ereignis.data
+        if d["entity_id"] == name and d["old_state"].state != d["new_state"].state:
+            folge.append((d["old_state"].state, d["new_state"].state))
+
+    hass.bus.async_listen("state_changed", merken)
+    for phase, haupt in (("netz", True), ("schalter", True), ("schalter", False), ("frei", False)):
+        s = box_state(hauptschalter=haupt)
+        s["anlauf"] = {"phase": phase, "hinweis": "", "ha": True, "anzeige": True, "ohne_anzeige": False,
+                       "arbeitsplatz": False, "sperre": False}
+        coordinator.async_set_updated_data(s)
+        await hass.async_block_till_done()
+    assert folge == [("on", "unavailable"), ("unavailable", "off")]
+    assert hass.states.get("sensor.schaltbox_anlauf").attributes["arbeitsplatz_an"] is False
