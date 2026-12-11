@@ -910,4 +910,9 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
 - Die Automation loest die Not-Aus-Sperre auch bei `box_da`, wenn die Schalter richtig stehen.
 - Tisch-Fassung: `--build-property "compiler.cpp.extra_flags=-DTEST_TISCH"`,
   `POST /api/test?haupt=&start=&notaus=&arbeitsplatz=0|1|2&sperre=0|1`.
-- Stand 11.12.: 1.9.0 gebaut, auf keinem Board gelaufen; in der Box laeuft 1.7.2.
+- Stand 11.12. 13:35: 1.9.0 laeuft in der Box (per Funk). Gemessen beim Neustart: nach 10 s erreichbar,
+  beide LEDs an, 2 s spaeter frei (Schalter passten), LEDs nach Licht/Automatik. Home Assistant sah
+  nur verfuegbar -> nicht verfuegbar -> an; kein Skript lief, PC und Dosen blieben. Home Assistant
+  bekam die Freigabe erst 13 s spaeter mit (Ereignisstrom nach dem Neustart noch nicht verbunden,
+  Abfrage alle 15 s). Die Bettlampe ging fuer diese Zeit aus (ihre Automation, wie bei jedem Ausfall
+  der Box). **Nicht geprueft:** der Fall "Schalter passen nicht" an der echten Box (Hinweis am Display).

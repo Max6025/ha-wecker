@@ -128,7 +128,7 @@ def ota_bauen(binaer: bytes) -> bytes:
 def fassung_im_sketch() -> str:
     text = (SKETCH / f"{SKETCH.name}.ino").read_text(encoding="utf-8")
     alle = re.findall(r'VERSION\s*=\s*"([^"]+)"', text)
-    return next(v for v in alle if not v.endswith("-test"))
+    return next(v for v in alle if not v.endswith(("-test", "-tisch")))
 
 
 def zustand(host: str, frist: float = 5) -> dict | None:
