@@ -3923,3 +3923,20 @@ async def test_box_anlauf_keine_flanke(hass: HomeAssistant, aioclient_mock) -> N
         await hass.async_block_till_done()
     assert folge == [("on", "unavailable"), ("unavailable", "off")]
     assert hass.states.get("sensor.schaltbox_anlauf").attributes["arbeitsplatz_an"] is False
+
+
+async def test_box_strom_nach_ausfall_gleich_wieder(hass: HomeAssistant, aioclient_mock) -> None:
+    """Kommt die Box nach einem Ausfall zurueck, wird der Ereignisstrom sofort neu verbunden."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    wecken = coordinator._events_wecker()
+    wecken.clear()
+    await coordinator._async_update_data()          # alles in Ordnung: nichts anstossen
+    assert not wecken.is_set()
+    coordinator.last_update_success = False         # die letzte Abfrage war gescheitert
+    await coordinator._async_update_data()
+    assert wecken.is_set()
+    wecken.clear()
+    coordinator.events_verbunden = True             # der Strom steht schon: nichts zu tun
+    await coordinator._async_update_data()
+    assert not wecken.is_set()

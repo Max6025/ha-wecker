@@ -171,8 +171,26 @@ class GarageCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception as err:  # noqa: BLE001 - immer wieder neu versuchen
                 _LOGGER.debug("Ereignisstrom %s: %s", self.events_url, err)
             self.events_verbunden = False
-            await asyncio.sleep(pause)
-            pause = min(pause * 2, 60)
+            # Warten - aber nicht stur: meldet die Abfrage das Geraet nach einem Ausfall wieder da,
+            # wird sofort neu verbunden (sonst hoerte Home Assistant bis zu 60 s nur alle 15 s hin)
+            wecken = self._events_wecker()
+            wecken.clear()
+            try:
+                await asyncio.wait_for(wecken.wait(), pause)
+                pause = 3
+            except TimeoutError:
+                pause = min(pause * 2, 60)
+
+    def _events_wecker(self) -> asyncio.Event:
+        wecken = getattr(self, "_events_wecken", None)
+        if wecken is None:
+            wecken = self._events_wecken = asyncio.Event()
+        return wecken
+
+    def events_anstossen(self) -> None:
+        """Den Ereignisstrom gleich neu verbinden, statt die Pause abzuwarten."""
+        if not self.events_verbunden:
+            self._events_wecker().set()
 
     # --- Befehle ------------------------------------------------------
 

@@ -106,7 +106,13 @@ class BoxCoordinator(GarageCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await box_abfragen(self.hass, self.host)
+            daten = await box_abfragen(self.hass, self.host)
+            if not self.last_update_success:
+                # die Box war weg und ist wieder da (eingeschaltet, Funkloch vorbei): gleich
+                # wieder mithoeren - sonst gehen die ersten Tastendruecke verloren oder kommen
+                # als ein Sprung des Zaehlers an (11.12.2026: Automatik schaltete um)
+                self.events_anstossen()
+            return daten
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise UpdateFailed(f"Schaltbox {self.host} nicht erreichbar: {err}") from err
 
