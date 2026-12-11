@@ -9,17 +9,19 @@
 
   Ausgaenge (Stromlaufplan SIG-R4-E, Blatt 9)
 
-    D2  K1 : IN       LED des Not-Halt-Tasters (seit 1.26.0, 2.12.2026; bis
-                      dahin H5 Blitz-Warnleuchte - die ist "erstmal" raus)
-    D3  K2 : IN1      H1  gruen   Stufe 1     Ader gelb
-    D4  K2 : IN2      H2  orange  Stufe 2     Ader weiss
-    D5  K2 : IN3      H3  rot     Stufe 3     Ader gelb
-    D6  K2 : IN4      H4  Hinweis Stufe 4     Ader rot
-    D7  K3 : IN       Tongeber (1-Kanal-Relais)  Ader orange
+  Belegung seit 1.28.0 (11.12.2026, neuer UNO R4, von Max so verdrahtet):
 
-  Seit 1.27.0 (5.12.2026) hat die Saeule keinen Not-Halt mehr: der Taster
-  und seine LED sitzen jetzt an der Schaltbox (eigener ESP). Der Eingang D8
-  ist geloescht, der Ausgang D2 (Nummer 5) auskommentiert.
+    D2  H1  gruen   Stufe 1
+    D3  H2  orange  Stufe 2
+    D4  H3  rot     Stufe 3
+    D5  H4  Hinweis Stufe 4
+    D6  Tongeber (1-Kanal-Relais)
+    D7  H5  Blitz-Warnleuchte (wieder da)
+
+  Bis 1.27.0 lagen die Stufen auf D3-D6, der Tongeber auf D7 und auf D2 erst
+  die Warnleuchte, dann (1.26.0) die LED eines Not-Halt-Tasters. Den Not-Halt
+  hat die Saeule seit 1.27.0 nicht mehr: Taster und LED sitzen an der
+  Schaltbox. Die Nummern 1-6 in /api/state sind dieselben geblieben.
 
   Update ueber Funk (seit 1.27.0): POST /api/update?url=http://<rechner>/x.ota
   - der WLAN-Prozessor laedt die Datei, prueft sie und spielt sie auf.
@@ -113,9 +115,9 @@
 #include "seite.h"
 
 #ifdef TEST_SPAETE_VERBINDUNG
-static const char* VERSION  = "1.27.0-test";
+static const char* VERSION  = "1.28.0-test";
 #else
-static const char* VERSION  = "1.27.0";
+static const char* VERSION  = "1.28.0";
 #endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -437,23 +439,23 @@ WiFiServer sseServer(SSE_PORT);
 // Nummern wie im Stromlaufplan SIG-R4-E. Sie bleiben stabil, auch wenn sich
 // an der Verdrahtung etwas aendert - die Entitaeten in Home Assistant haengen
 // daran.
+// Spalten: Nummer, Pin, Name, Rolle, Farbe. Die Pins sind seit 1.28.0 neu (siehe Kopf).
 static Leuchte LEUCHTEN[] = {
-  {1, 3, "Gruen",       R_STUFE, "gruen"  },
-  {2, 4, "Orange",      R_STUFE, "orange" },
-  {3, 5, "Rot",         R_STUFE, "rot"    },
-  {4, 6, "Hinweis",     R_STUFE, "hinweis"},
-  // Nummer 5 (D2) ist seit 1.27.0 auskommentiert: bis 1.25.0 die
-  // Blitz-Warnleuchte, in 1.26.0 die LED im Not-Halt-Taster - der sitzt jetzt
-  // an der Schaltbox. Wer die Zeile zurueckholt, setzt IDX_WARN wieder auf 4
-  // und IDX_TON auf 5. Der Ton bleibt Nummer 6.
-  // {5, 2, "Not-Halt",    R_NOTHALT, "nothalt"},
-  {6, 7, "Ton",         R_TON,   "ton"    },
+  {1, 2, "Gruen",       R_STUFE, "gruen"  },
+  {2, 3, "Orange",      R_STUFE, "orange" },
+  {3, 4, "Rot",         R_STUFE, "rot"    },
+  {4, 5, "Hinweis",     R_STUFE, "hinweis"},
+  // Nummer 5 ist wieder die Blitz-Warnleuchte (bis 1.25.0 auf D2, in 1.26.0
+  // die LED im Not-Halt-Taster, in 1.27.0 auskommentiert). Faellt sie wieder
+  // weg: Zeile auskommentieren, IDX_WARN = KEIN_AUSGANG, IDX_TON = 4.
+  {5, 7, "Warnleuchte", R_WARN,  "warn"   },
+  {6, 6, "Ton",         R_TON,   "ton"    },
 };
 static const uint8_t ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 static const uint8_t STUFEN = 4;        // Index 0..3 sind die Stufen der Saeule
 static const uint8_t KEIN_AUSGANG = 255;
-static const uint8_t IDX_WARN = KEIN_AUSGANG;   // Ausgang 5 ist auskommentiert
-static const uint8_t IDX_TON = 4;       // Index des Tongebers
+static const uint8_t IDX_WARN = 4;      // Index der Warnleuchte
+static const uint8_t IDX_TON = 5;       // Index des Tongebers
 
 static bool istAn[ANZAHL];              // was gerade wirklich gesetzt ist
 static bool manuell[ANZAHL];            // Wunsch in der Betriebsart "manuell"
