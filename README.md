@@ -1323,8 +1323,9 @@ fuer Werkstor, NFC-Tag, Schalter), `ha_wecker.kalender_arbeit_zuruecksetzen`,
 `ha_wecker.kalender_aufgabe_erledigt` (id).
 
 Zustaende: Add-on weg = alles „nicht verfuegbar"; Handy hat noch nie
-abgeglichen = „unbekannt"; Handy laenger als zwei Stunden still = die Inhalte
-„nicht verfuegbar", die drei Diagnose-Entitaeten bleiben.
+abgeglichen = „unbekannt". Meldet sich das Handy lange nicht (in der Arbeit
+ohne Netz), **bleiben die Werte aus dem letzten Stand stehen**; wie alt er
+ist, zeigen „Handy frisch" und „Letzter Abgleich".
 
 ## 7. Warum nicht die Companion App
 

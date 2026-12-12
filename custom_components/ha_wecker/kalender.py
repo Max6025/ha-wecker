@@ -16,10 +16,12 @@ Daraus folgt alles, was hier ungewohnt aussieht:
   alles kommt fertig aus der App.
 - **Ein Stand, ein Handy** - darum gibt es nur einen Kalender-Eintrag.
 
-Zustaende (Abschnitt 7.6 der Spezifikation): Add-on weg = alles nicht
-verfuegbar; noch nie abgeglichen = unbekannt; Handy laenger als zwei Stunden
-still = die Inhalte nicht verfuegbar, die Diagnose (Handy frisch, wartende
-Auftraege, letzter Abgleich) bleibt.
+Zustaende: Add-on weg = alles nicht verfuegbar; noch nie abgeglichen =
+unbekannt. **Meldet sich das Handy lange nicht, bleiben die Werte aus dem
+letzten Stand stehen** (Max am 12.12.2026, 2.34.1) - anders als Abschnitt 7.6
+der Spezifikation vorschlaegt. In der Arbeit ohne Netz waere sonst gerade
+"arbeitet" ausgefallen, und der Plan reicht ohnehin sechzig Tage voraus. Wie
+alt der Stand ist, sagen "Handy frisch" und "Letzter Abgleich".
 """
 from __future__ import annotations
 
@@ -404,9 +406,6 @@ class KalenderEntity(CoordinatorEntity[KalenderCoordinator]):
     """
 
     _attr_has_entity_name = True
-    # Haengt am Inhalt des Handys: bei einem alten Stand nicht verfuegbar.
-    # Die Diagnose-Entitaeten stellen das ab.
-    INHALT = True
 
     def __init__(
         self, coordinator: KalenderCoordinator, plattform: str, key: str, name: str,
@@ -420,12 +419,6 @@ class KalenderEntity(CoordinatorEntity[KalenderCoordinator]):
             self._attr_icon = icon
         self.entity_id = f"{plattform}.kalender_{key}"
         self._attr_device_info = coordinator.geraet
-
-    @property
-    def available(self) -> bool:
-        if not super().available:
-            return False
-        return not self.INHALT or self.coordinator.frisch or self.coordinator.nie
 
 
 class NaechsterTerminSensor(KalenderEntity, SensorEntity):
@@ -564,7 +557,6 @@ class SchichtplanSensor(KalenderEntity, SensorEntity):
 class AuftraegeSensor(KalenderEntity, SensorEntity):
     """Was in Home Assistant bestellt und vom Handy noch nicht ausgefuehrt ist. 0 = alles durch."""
 
-    INHALT = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: KalenderCoordinator) -> None:
@@ -582,7 +574,6 @@ class AuftraegeSensor(KalenderEntity, SensorEntity):
 class AbgleichSensor(KalenderEntity, SensorEntity):
     """Wann das Handy zuletzt seinen Stand geschickt hat."""
 
-    INHALT = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
@@ -613,7 +604,6 @@ class ArbeitetBinarySensor(KalenderEntity, BinarySensorEntity):
 class FrischBinarySensor(KalenderEntity, BinarySensorEntity):
     """Hat sich das Handy in den letzten zwei Stunden gemeldet?"""
 
-    INHALT = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
 

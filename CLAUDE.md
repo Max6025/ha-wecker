@@ -939,6 +939,10 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
 - **Adresse `127.0.0.1`, nie `localhost`.** Im Kern von Home Assistant loest `localhost` nach IPv6 auf, und
   dort antwortet ein durchgereichter Add-on-Port nicht (am 12.12.2026 an Port 8099 gemessen: 127.0.0.1 -> 200,
   localhost -> keine Verbindung).
+- **Ein alter Stand bleibt stehen** (2.34.1, Max am 12.12.2026: "sollen aus dem letzten Stand bleiben").
+  Die Spezifikation schlaegt vor, die Entitaeten nach zwei Stunden ohne Abgleich auf "nicht verfuegbar" zu
+  setzen; dann fiele "arbeitet" genau in der Arbeit ohne Netz aus. Nicht verfuegbar ist nur, wenn das Add-on
+  nicht antwortet. Das Alter zeigen `binary_sensor.kalender_handy_frisch` und `sensor.kalender_letzter_abgleich`.
 - **Ein Takt:** `/status` jede Minute; Termine (immer mit `blockierungen=1`, der Kalender „Termine" filtert
   selbst), Schichten und Aufgaben alle fuenf Minuten, bei geaendertem `stand` und nach einem Auftrag.
 - **Ganztaegig:** Home Assistant will ein Datum und als Ende den Tag danach. Ob die App ihr Ende auf

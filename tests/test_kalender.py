@@ -258,7 +258,7 @@ async def test_kalender_noch_nie_abgeglichen(hass: HomeAssistant, aioclient_mock
 
 
 async def test_kalender_handy_lange_still(hass: HomeAssistant, aioclient_mock, freezer) -> None:
-    """Nicht mehr frisch: die Inhalte fallen aus, die Diagnose bleibt - und es wird weiter gefragt."""
+    """Nicht mehr frisch: die Werte aus dem letzten Stand bleiben stehen, nur "Handy frisch" geht aus."""
     bruecke(aioclient_mock)
     await einrichten(hass, freezer)
     assert hass.states.get("sensor.kalender_schicht").state == "Frühdienst"
@@ -267,11 +267,12 @@ async def test_kalender_handy_lange_still(hass: HomeAssistant, aioclient_mock, f
     freezer.tick(timedelta(seconds=61))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    for kennung in (
-        "sensor.kalender_naechster_termin", "sensor.kalender_schicht", "binary_sensor.kalender_arbeitet",
-        "calendar.kalender_termine", "calendar.kalender_vollstaendig", "sensor.kalender_schichtplan",
-    ):
-        assert hass.states.get(kennung).state == "unavailable", kennung
+    assert hass.states.get("sensor.kalender_naechster_termin").state == "Zahnarzt"
+    assert hass.states.get("sensor.kalender_schicht").state == "Frühdienst"
+    assert hass.states.get("binary_sensor.kalender_arbeitet").state == "on"
+    assert hass.states.get("sensor.kalender_schichtplan").state == "3"
+    assert hass.states.get("calendar.kalender_termine").attributes["message"] == "Zahnarzt"
+    assert hass.states.get("calendar.kalender_vollstaendig").state != "unavailable"
     assert hass.states.get("binary_sensor.kalender_handy_frisch").state == "off"
     assert hass.states.get("sensor.kalender_wartende_auftraege").state == "2"
     assert hass.states.get("sensor.kalender_letzter_abgleich").state == "2026-12-14T06:56:00+00:00"
@@ -283,6 +284,7 @@ async def test_kalender_handy_lange_still(hass: HomeAssistant, aioclient_mock, f
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get("binary_sensor.kalender_handy_frisch").state == "unavailable"
+    assert hass.states.get("binary_sensor.kalender_arbeitet").state == "unavailable"
 
 
 async def test_kalender_listen_nur_bei_neuem_stand(hass: HomeAssistant, aioclient_mock, freezer) -> None:
