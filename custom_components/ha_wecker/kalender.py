@@ -369,6 +369,22 @@ class KalenderCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         heute = self.status.get("arbeit")
         return heute if isinstance(heute, dict) else None
 
+    @property
+    def schicht_aktuell(self) -> dict[str, Any] | None:
+        """Die Schicht, die gerade laeuft - sonst der heutige Tag.
+
+        `status.arbeit` ist der Kalendertag. Nach Mitternacht in der
+        Nachtschicht ist das schon der naechste: Dienstende zeigte dann den
+        Abend darauf oder, vor einem freien Tag, gar nichts, waehrend die
+        Schicht noch bis sechs lief (Max am 12.12.2026: laufende Schicht).
+        """
+        jetzt = dt_util.utcnow()
+        for tag in self._arbeitstage():
+            beginn, ende = zeitpunkt(tag, "beginn"), zeitpunkt(tag, "ende")
+            if beginn and ende and beginn <= jetzt < ende:
+                return tag
+        return self.schicht_heute
+
     def _arbeitstage(self) -> list[dict[str, Any]]:
         tage = [t for t in self.schichten if t.get("arbeitstag")]
         heute = self.schicht_heute
@@ -549,7 +565,11 @@ class ZeitSensor(KalenderEntity, SensorEntity):
 
     @property
     def native_value(self) -> datetime | None:
-        eintrag = self.coordinator.status.get(self._quelle)
+        eintrag = (
+            self.coordinator.schicht_aktuell
+            if self._quelle == "arbeit"
+            else self.coordinator.status.get(self._quelle)
+        )
         if not isinstance(eintrag, dict):
             return None
         # Ein freier Tag traegt keine Zeiten (Abschnitt 4.4)
@@ -608,7 +628,7 @@ class SchichtSensor(KalenderEntity, SensorEntity):
 
     @property
     def native_value(self) -> str | None:
-        heute = self.coordinator.schicht_heute
+        heute = self.coordinator.schicht_aktuell
         if heute is None:
             return None
         titel = str(heute.get("titel") or "")
@@ -621,7 +641,7 @@ class SchichtSensor(KalenderEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        heute = self.coordinator.schicht_heute
+        heute = self.coordinator.schicht_aktuell
         if heute is None:
             return {}
         return {

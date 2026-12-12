@@ -323,8 +323,10 @@ async def test_kalender_nachtschicht_ueber_mitternacht(hass: HomeAssistant, aioc
     """Um drei Uhr frueh laeuft die Nachtschicht von gestern noch - sie steht am Tag davor."""
     bruecke(aioclient_mock, status(arbeit=FREI, naechster=None))
     await einrichten(hass, freezer, "2026-12-16 02:00:00+00:00")       # 03:00 in Berlin
-    assert hass.states.get("sensor.kalender_schicht").state == "Frei"
-    assert hass.states.get("sensor.kalender_dienstbeginn").state == "unknown"
+    # Heute ist frei - aber die Schicht von gestern laeuft noch, und die gilt
+    assert hass.states.get("sensor.kalender_schicht").state == "Nachtdienst"
+    assert hass.states.get("sensor.kalender_dienstbeginn").state == "2026-12-15T20:40:00+00:00"
+    assert hass.states.get("sensor.kalender_dienstende").state == "2026-12-16T05:00:00+00:00"
     # Heute und morgen frei: der vollstaendige Kalender steht auf "Frei", und zwar an
     voll = hass.states.get("calendar.kalender_vollstaendig")
     assert voll.state == "on" and voll.attributes["message"] == "Frei" and voll.attributes["all_day"] is True
@@ -334,6 +336,9 @@ async def test_kalender_nachtschicht_ueber_mitternacht(hass: HomeAssistant, aioc
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get("binary_sensor.kalender_arbeitet").state == "off"
+    assert hass.states.get("sensor.kalender_schicht").state == "Frei"
+    assert hass.states.get("sensor.kalender_dienstbeginn").state == "unknown"
+    assert hass.states.get("sensor.kalender_dienstende").state == "unknown"
 
 
 # --- Kalenderansicht ------------------------------------------------------
