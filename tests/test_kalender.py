@@ -70,6 +70,10 @@ URLAUB = termin(
 FRUEH = schichttag("2026-12-14", "frueh", "Frühdienst", "2026-12-14T05:40:00+01:00", "2026-12-14T14:00:00+01:00")
 NACHT = schichttag("2026-12-15", "nacht", "Nachtdienst", "2026-12-15T21:40:00+01:00", "2026-12-16T06:00:00+01:00")
 FREI = schichttag("2026-12-16", "frei", "Frei")
+# So schickt die App freie Tage wirklich: mit dem Titel "Arbeit" (12.12.2026)
+FREI_2 = schichttag("2026-12-17", "frei", "Arbeit")
+WOCHENENDE = schichttag("2026-12-19", None, "Arbeit")
+FREI_SPAETER = schichttag("2026-12-22", "frei", "Arbeit")
 
 
 def status(**mehr: Any) -> dict[str, Any]:
@@ -86,7 +90,7 @@ def bruecke(aioclient_mock, st: dict[str, Any] | None = None) -> None:
     aioclient_mock.clear_requests()
     aioclient_mock.get(f"{URL}/status", json=st or status())
     aioclient_mock.get(f"{URL}/termine", json={"termine": [ANFAHRT, ZAHNARZT, URLAUB]})
-    aioclient_mock.get(f"{URL}/schichten", json={"tage": [FRUEH, NACHT, FREI]})
+    aioclient_mock.get(f"{URL}/schichten", json={"tage": [FRUEH, NACHT, FREI, FREI_2, WOCHENENDE, FREI_SPAETER]})
     aioclient_mock.get(
         f"{URL}/aufgaben",
         json={"aufgaben": [
@@ -215,7 +219,7 @@ async def test_kalender_entitaeten(hass: HomeAssistant, aioclient_mock, freezer)
     assert [a["id"] for a in aufgaben.attributes["aufgaben"]] == [9, 10]
 
     plan = hass.states.get("sensor.kalender_schichtplan")
-    assert plan.state == "3"
+    assert plan.state == "6"
     assert plan.attributes["tage"][1] == {
         "tag": "2026-12-15", "schicht": "nacht", "titel": "Nachtdienst", "arbeitstag": True,
         "feiertag": None, "beginn": "2026-12-15T21:40:00+01:00", "ende": "2026-12-16T06:00:00+01:00",
@@ -270,7 +274,7 @@ async def test_kalender_handy_lange_still(hass: HomeAssistant, aioclient_mock, f
     assert hass.states.get("sensor.kalender_naechster_termin").state == "Zahnarzt"
     assert hass.states.get("sensor.kalender_schicht").state == "Frühdienst"
     assert hass.states.get("binary_sensor.kalender_arbeitet").state == "on"
-    assert hass.states.get("sensor.kalender_schichtplan").state == "3"
+    assert hass.states.get("sensor.kalender_schichtplan").state == "6"
     assert hass.states.get("calendar.kalender_termine").attributes["message"] == "Zahnarzt"
     assert hass.states.get("calendar.kalender_vollstaendig").state != "unavailable"
     assert hass.states.get("binary_sensor.kalender_handy_frisch").state == "off"
@@ -321,6 +325,10 @@ async def test_kalender_nachtschicht_ueber_mitternacht(hass: HomeAssistant, aioc
     await einrichten(hass, freezer, "2026-12-16 02:00:00+00:00")       # 03:00 in Berlin
     assert hass.states.get("sensor.kalender_schicht").state == "Frei"
     assert hass.states.get("sensor.kalender_dienstbeginn").state == "unknown"
+    # Heute und morgen frei: der vollstaendige Kalender steht auf "Frei", und zwar an
+    voll = hass.states.get("calendar.kalender_vollstaendig")
+    assert voll.state == "on" and voll.attributes["message"] == "Frei" and voll.attributes["all_day"] is True
+    assert voll.attributes["start_time"] == "2026-12-16 00:00:00" and voll.attributes["end_time"] == "2026-12-18 00:00:00"
     assert hass.states.get("binary_sensor.kalender_arbeitet").state == "on"
     freezer.move_to("2026-12-16 05:30:00+00:00")                       # 06:30: vorbei
     async_fire_time_changed(hass)
@@ -354,8 +362,16 @@ async def test_kalender_zeitraum_abfragen(hass: HomeAssistant, aioclient_mock, f
         "summary": "Zahnarzt", "description": "Versichertenkarte",
         "location": "Hauptstr. 3, 82515 Wolfratshausen",
     }
+    # Die freien Tage des Schichtplans stehen als ganztaegige Eintraege dabei: der 16. und 17.
+    # als ein Block, der 22. fuer sich - das Wochenende ohne Eintrag nicht
+    assert [(e["start"], e["end"]) for e in ereignisse if e["summary"] == "Frei"] == [
+        ("2026-12-16", "2026-12-18"), ("2026-12-22", "2026-12-23"),
+    ]
+    assert [e["summary"] for e in ereignisse] == ["Anfahrt", "Zahnarzt", "Frei", "Urlaub", "Frei"]
     # Zwei Tage Urlaub: Ende ist in Home Assistant der Tag danach
-    assert ereignisse[2]["start"] == "2026-12-21" and ereignisse[2]["end"] == "2026-12-23"
+    assert ereignisse[3]["start"] == "2026-12-21" and ereignisse[3]["end"] == "2026-12-23"
+    # Im Kalender "Termine" steht kein freier Tag (das gespielte Add-on filtert nicht, darum die Anfahrt)
+    assert "Frei" not in [e["summary"] for e in antwort["calendar.kalender_termine"]["events"]]
 
 
 def test_ganztags_ende() -> None:
@@ -369,6 +385,12 @@ def test_ganztags_ende() -> None:
         e = termin_zu_event(termin(2, "B", "2026-12-21T00:00:00+01:00", "2026-12-21T00:00:00+01:00", ganztags=True))
         assert (e.start, e.end) == (date(2026, 12, 21), date(2026, 12, 22))
         assert termin_zu_event({"id": 3, "titel": "ohne Zeit"}) is None
+        # Wie die App wirklich schickt: Feiertag in Ortszeit bis 23:59:59.999 ...
+        e = termin_zu_event(termin(5, "Feiertag", "2026-12-25T00:00:00+01:00", "2026-12-25T23:59:59.999+01:00", ganztags=True))
+        assert (e.start, e.end) == (date(2026, 12, 25), date(2026, 12, 26))
+        # ... und ein Geburtstag aus dem Android-Kalender in UTC: ein Tag, der 16.
+        e = termin_zu_event(termin(6, "Geburtstag", "2026-12-16T01:00:00+01:00", "2026-12-17T00:59:59.999+01:00", ganztags=True))
+        assert (e.start, e.end) == (date(2026, 12, 16), date(2026, 12, 17))
         # Nur die ISO-Form, ohne Millisekunden
         e = termin_zu_event({"id": 4, "titel": "C", "beginn_iso": "2026-12-21T10:00:00+01:00", "ende_iso": "2026-12-21T11:00:00+01:00"})
         assert e.start.isoformat() == "2026-12-21T10:00:00+01:00" and e.uid == "4"
@@ -443,6 +465,9 @@ async def test_kalender_termin_aendern_und_loeschen(hass: HomeAssistant, aioclie
     await kalender.async_delete_event("42")
     assert rufe(aioclient_mock, "delete") == [("/termine/42", None)]
 
+    # Ein freier Tag ist kein Termin der App: kein Auftrag, sondern eine Absage mit Hinweis
+    with pytest.raises(HomeAssistantError, match="Schicht setzen"):
+        await kalender.async_delete_event("frei-2026-12-16")
     # Die Anfahrt gehoert der App
     with pytest.raises(HomeAssistantError):
         await kalender.async_delete_event("43")
@@ -519,3 +544,26 @@ async def test_kalender_abbauen(hass: HomeAssistant, aioclient_mock, freezer) ->
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_kalender_freier_tag_heisst_frei(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Die App nennt freie Tage "Arbeit" - der Sensor sagt trotzdem Frei bzw. Feiertag."""
+    bruecke(aioclient_mock, status(arbeit=FREI_2, naechster=None))
+    await einrichten(hass, freezer, "2026-12-17 09:00:00+00:00")
+    assert hass.states.get("sensor.kalender_schicht").state == "Frei"
+    assert hass.states.get("binary_sensor.kalender_arbeitet").state == "off"
+
+    feiertag = dict(schichttag("2026-12-25", "frei", "Arbeit"), feiertag="1. Weihnachtsfeiertag")
+    bruecke(aioclient_mock, status(arbeit=feiertag, naechster=None))
+    freezer.tick(timedelta(seconds=61))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.kalender_schicht").state == "Feiertag"
+
+
+async def test_kalender_ganztags_beginn_ist_mitternacht_hier(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Ein Geburtstag liegt in UTC - "Naechster Beginn" ist trotzdem Mitternacht in Berlin."""
+    geburtstag = termin(776, "Mein Geburtstag", "2026-12-16T01:00:00+01:00", "2026-12-17T00:59:59.999+01:00", ganztags=True)
+    bruecke(aioclient_mock, status(naechster=geburtstag))
+    await einrichten(hass, freezer)
+    assert hass.states.get("sensor.kalender_naechster_beginn").state == "2026-12-15T23:00:00+00:00"

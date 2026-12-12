@@ -1299,7 +1299,7 @@ einem Handy.
 | Entitaet | Inhalt |
 |---|---|
 | `calendar.kalender_termine` | nur echte Termine |
-| `calendar.kalender_vollstaendig` | dazu Anfahrt, Heimweg, geblockte Zeit, Arbeitszeit |
+| `calendar.kalender_vollstaendig` | dazu Anfahrt, Heimweg, geblockte Zeit, Arbeitszeit - und die freien Tage des Schichtplans als „Frei" (2.35.0) |
 | `sensor.kalender_naechster_termin` | Titel; Attribute Beginn, Ende, Adresse, Fahrzeit |
 | `sensor.kalender_naechster_beginn` | Zeitpunkt |
 | `sensor.kalender_schicht` | heutige Schicht („Fruehdienst", „Frei" ...) |

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time as uhrzeit, timedelta
 from typing import Any
 
 import aiohttp
@@ -83,6 +83,9 @@ ARTEN_DER_APP = ("block_anfahrt", "block_heimweg", "info")
 # gesetzten Eintrag zurueck (die Schnittstelle will dafuer null).
 SCHICHTEN = ("frueh", "spaet", "nacht", "tag12", "nacht12", "frei")
 SCHICHT_PLAN = "plan"
+SCHICHT_FREI = "frei"
+# So nennt die App jeden Tag, fuer den sie keinen eigenen Namen hat - auch freie
+TITEL_OHNE_NAMEN = "Arbeit"
 
 DIENST_SCHICHT = "kalender_schicht_setzen"
 DIENST_ARBEIT = "kalender_arbeit_melden"
@@ -154,6 +157,52 @@ def zeitpunkt(eintrag: dict[str, Any] | None, feld: str) -> datetime | None:
         if wert is not None:
             return dt_util.as_utc(wert)
     return None
+
+
+def ganztags_tage(termin: dict[str, Any]) -> tuple[date, date] | None:
+    """Erster Tag eines ganztaegigen Eintrags und der Tag **nach** dem letzten.
+
+    Die App schickt zwei Sorten (am 12.12.2026 am echten Stand gesehen): ihre
+    eigenen (Feiertage) laufen von Mitternacht bis 23:59:59.999 **Ortszeit**,
+    die aus dem Android-Kalender uebernommenen (Geburtstage) von Mitternacht
+    bis 23:59:59.999 **UTC** - so legt Android ganztaegige Termine ab. In
+    Ortszeit gelesen fing ein Geburtstag um ein Uhr an und reichte in den
+    naechsten Tag. Darum: beginnt der Eintrag um Mitternacht UTC, zaehlen die
+    Tage in UTC, sonst in Ortszeit. Endet er genau um Mitternacht, ist das
+    schon der Tag danach; sonst kommt einer dazu.
+    """
+    beginn, ende = zeitpunkt(termin, "beginn"), zeitpunkt(termin, "ende")
+    if beginn is None or ende is None:
+        return None
+    zone = UTC if beginn.astimezone(UTC).time() == uhrzeit(0) else dt_util.get_default_time_zone()
+    lokal = ende.astimezone(zone)
+    start = beginn.astimezone(zone).date()
+    schluss = lokal.date() if lokal.time() == uhrzeit(0) else lokal.date() + timedelta(days=1)
+    return start, max(schluss, start + timedelta(days=1))
+
+
+def frei_bloecke(schichten: list[dict[str, Any]]) -> list[tuple[date, date]]:
+    """Die als frei eingetragenen Tage, aufeinanderfolgende zusammengefasst.
+
+    Je Block der erste Tag und der Tag nach dem letzten. Gemeint sind nur
+    Tage, an denen im Schichtplan ausdruecklich "frei" steht - nicht jedes
+    Wochenende.
+    """
+    tage: list[date] = []
+    for eintrag in schichten:
+        if eintrag.get("schicht") != SCHICHT_FREI:
+            continue
+        try:
+            tage.append(date.fromisoformat(str(eintrag.get("tag"))))
+        except ValueError:
+            continue
+    bloecke: list[tuple[date, date]] = []
+    for tag in sorted(set(tage)):
+        if bloecke and bloecke[-1][1] == tag:
+            bloecke[-1] = (bloecke[-1][0], tag + timedelta(days=1))
+        else:
+            bloecke.append((tag, tag + timedelta(days=1)))
+    return bloecke
 
 
 def _ms(wert: datetime | None) -> int | None:
@@ -280,6 +329,11 @@ class KalenderCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def schichten(self) -> list[dict[str, Any]]:
         return (self.data or {}).get("schichten") or []
+
+    @property
+    def frei(self) -> list[tuple[date, date]]:
+        """Die freien Tage des Schichtplans als Bloecke, siehe frei_bloecke."""
+        return frei_bloecke(self.schichten)
 
     @property
     def aufgaben(self) -> list[dict[str, Any]]:
@@ -476,6 +530,9 @@ class ZeitSensor(KalenderEntity, SensorEntity):
         # Ein freier Tag traegt keine Zeiten (Abschnitt 4.4)
         if self._quelle == "arbeit" and not eintrag.get("arbeitstag"):
             return None
+        # Ganztaegig: der Tag beginnt um Mitternacht hier, nicht in UTC
+        if eintrag.get("ganztags") and (tage := ganztags_tage(eintrag)) is not None:
+            return dt_util.start_of_local_day(tage[0 if self._feld == "beginn" else 1])
         return zeitpunkt(eintrag, self._feld)
 
 
@@ -486,7 +543,15 @@ class SchichtSensor(KalenderEntity, SensorEntity):
     @property
     def native_value(self) -> str | None:
         heute = self.coordinator.schicht_heute
-        return None if heute is None else str(heute.get("titel") or "")
+        if heute is None:
+            return None
+        titel = str(heute.get("titel") or "")
+        # Die App nennt auch freie Tage "Arbeit" (12.12.2026 gesehen, die
+        # Spezifikation verspricht "Frei" und "Feiertag"). Ein Sensor, der an
+        # einem freien Tag "Arbeit" sagt, waere eine Falle fuer Automationen.
+        if not heute.get("arbeitstag") and titel in ("", TITEL_OHNE_NAMEN):
+            return "Feiertag" if heute.get("feiertag") else "Frei"
+        return titel
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

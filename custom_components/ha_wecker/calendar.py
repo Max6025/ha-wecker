@@ -6,6 +6,11 @@ dazu Anfahrt, Heimweg, geblockte Zeit und Arbeitszeit. Anfahrt, Termin und
 Heimweg sind drei getrennte Eintraege - verschachteln kann ein Kalender in Home
 Assistant nicht.
 
+Im vollstaendigen Kalender stehen ausserdem die **freien Tage** des Schichtplans
+als ganztaegige Eintraege "Frei" (Max am 12.12.2026). Die App schickt sie nicht
+als Termine - Arbeitstage ja, freie Tage nicht -, sie werden hier aus
+`/schichten` gebaut. Aufeinanderfolgende Tage sind ein Eintrag.
+
 Anlegen, aendern und loeschen legen nur einen Auftrag in die Warteschlange des
 Add-ons: der Termin erscheint (oder verschwindet), wenn das Handy abgeglichen
 hat. Nichts wird vorab in die Liste gemalt.
@@ -13,7 +18,7 @@ hat. Nichts wird vorab in die Liste gemalt.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime
 from typing import Any
 
 from homeassistant.components.calendar import (
@@ -32,6 +37,7 @@ from .kalender import (
     ARTEN_DER_APP,
     KalenderCoordinator,
     KalenderEntity,
+    ganztags_tage,
     zeit_text,
     zeitpunkt,
 )
@@ -56,9 +62,7 @@ def termin_zu_event(termin: dict[str, Any]) -> CalendarEvent | None:
     """Ein Termin der App als Kalendereintrag; None, wenn ihm die Zeiten fehlen.
 
     Ganztaegige Eintraege bekommen ein Datum statt eines Zeitpunkts, und ihr
-    Ende ist in Home Assistant der Tag **danach**. Endet der Eintrag der App
-    genau um Mitternacht, ist das schon dieser Tag; endet er irgendwann am
-    letzten Tag, kommt einer dazu.
+    Ende ist in Home Assistant der Tag **danach** - siehe `ganztags_tage`.
     """
     beginn, ende = zeitpunkt(termin, "beginn"), zeitpunkt(termin, "ende")
     if beginn is None or ende is None:
@@ -66,11 +70,10 @@ def termin_zu_event(termin: dict[str, Any]) -> CalendarEvent | None:
     start: date | datetime
     schluss: date | datetime
     if termin.get("ganztags"):
-        start = dt_util.as_local(beginn).date()
-        lokal = dt_util.as_local(ende)
-        schluss = lokal.date() if lokal.time() == time(0) else lokal.date() + timedelta(days=1)
-        if schluss <= start:
-            schluss = start + timedelta(days=1)
+        tage = ganztags_tage(termin)
+        if tage is None:
+            return None
+        start, schluss = tage
     else:
         start = dt_util.as_local(beginn)
         schluss = max(dt_util.as_local(ende), start)
@@ -86,6 +89,22 @@ def termin_zu_event(termin: dict[str, Any]) -> CalendarEvent | None:
     except (TypeError, ValueError) as err:
         _LOGGER.debug("Termin %s lässt sich nicht darstellen: %s", termin.get("id"), err)
         return None
+
+
+FREI_UID = "frei-"
+
+
+def frei_zu_event(start: date, schluss: date) -> CalendarEvent:
+    """Ein Block freier Tage aus dem Schichtplan als ganztaegiger Eintrag."""
+    return CalendarEvent(start=start, end=schluss, summary="Frei", uid=f"{FREI_UID}{start.isoformat()}")
+
+
+def _anfang(ereignis: CalendarEvent) -> datetime:
+    return ereignis.start_datetime_local
+
+
+def _schluss(ereignis: CalendarEvent) -> datetime:
+    return ereignis.end_datetime_local
 
 
 class KalenderKalender(KalenderEntity, CalendarEntity):
@@ -108,14 +127,20 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
     @property
     def event(self) -> CalendarEvent | None:
         """Der laufende, sonst der naechste Eintrag."""
-        jetzt = dt_util.utcnow()
-        for termin in self.coordinator.termine(self._mit_bloecken):   # nach Beginn sortiert
-            ende = zeitpunkt(termin, "ende")
-            if ende is not None and ende > jetzt:
-                ereignis = termin_zu_event(termin)
-                if ereignis is not None:
-                    return ereignis
-        return None
+        jetzt = dt_util.now()
+        kommend = [
+            e
+            for t in self.coordinator.termine(self._mit_bloecken)
+            if (e := termin_zu_event(t)) is not None and _schluss(e) > jetzt
+        ]
+        kommend += [e for e in self._frei() if _schluss(e) > jetzt]
+        return min(kommend, key=_anfang, default=None)
+
+    def _frei(self) -> list[CalendarEvent]:
+        """Die freien Tage des Schichtplans - nur im vollstaendigen Kalender."""
+        if not self._mit_bloecken:
+            return []
+        return [frei_zu_event(start, schluss) for start, schluss in self.coordinator.frei]
 
     async def async_get_events(
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
@@ -134,8 +159,10 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
         daten = await self.coordinator.async_lesen("/termine", params)
         liste = daten.get("termine")
         if not isinstance(liste, list):
-            return []
-        return [e for t in liste if isinstance(t, dict) and (e := termin_zu_event(t)) is not None]
+            liste = []
+        ereignisse = [e for t in liste if isinstance(t, dict) and (e := termin_zu_event(t)) is not None]
+        ereignisse += [e for e in self._frei() if _schluss(e) > start_date and _anfang(e) < end_date]
+        return sorted(ereignisse, key=_anfang)
 
     # --- Schreiben: nur Auftraege -------------------------------------
 
@@ -161,6 +188,11 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
 
     def _kennung(self, uid: str) -> int:
         """Die Kennung der App aus der uid - und die Absage fuer Eintraege, die die App selbst baut."""
+        if str(uid).startswith(FREI_UID):
+            raise HomeAssistantError(
+                "Freie Tage kommen aus dem Schichtplan - ändern lässt sich das über "
+                "die Aktion „Kalender: Schicht setzen“"
+            )
         try:
             kennung = int(uid)
         except (TypeError, ValueError) as err:
