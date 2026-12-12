@@ -85,11 +85,11 @@ def status(**mehr: Any) -> dict[str, Any]:
     }
 
 
-def bruecke(aioclient_mock, st: dict[str, Any] | None = None) -> None:
+def bruecke(aioclient_mock, st: dict[str, Any] | None = None, termine: list[dict[str, Any]] | None = None) -> None:
     """Das Add-on mit einem vollen Stand."""
     aioclient_mock.clear_requests()
     aioclient_mock.get(f"{URL}/status", json=st or status())
-    aioclient_mock.get(f"{URL}/termine", json={"termine": [ANFAHRT, ZAHNARZT, URLAUB]})
+    aioclient_mock.get(f"{URL}/termine", json={"termine": termine or [ANFAHRT, ZAHNARZT, URLAUB]})
     aioclient_mock.get(f"{URL}/schichten", json={"tage": [FRUEH, NACHT, FREI, FREI_2, WOCHENENDE, FREI_SPAETER]})
     aioclient_mock.get(
         f"{URL}/aufgaben",
@@ -567,3 +567,49 @@ async def test_kalender_ganztags_beginn_ist_mitternacht_hier(hass: HomeAssistant
     bruecke(aioclient_mock, status(naechster=geburtstag))
     await einrichten(hass, freezer)
     assert hass.states.get("sensor.kalender_naechster_beginn").state == "2026-12-15T23:00:00+00:00"
+
+
+async def test_kalender_abfahrt_und_heimkehr(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Losfahren ist der Beginn der Anfahrt zur Arbeit, zu Hause das Ende des Heimwegs - nach der Uhr gesucht."""
+    def arbeit(kennung: int, titel: str, beginn: str, ende: str, los: str, daheim: str) -> list[dict[str, Any]]:
+        return [
+            termin(kennung + 1, f"Anfahrt: {titel}", los, beginn, art="block_anfahrt", gehoert_zu=kennung, adresse="Werk"),
+            termin(kennung, titel, beginn, ende, art="info"),
+            termin(kennung + 2, f"Heimweg: {titel}", ende, daheim, art="block_heimweg", gehoert_zu=kennung, adresse="Zuhause"),
+        ]
+
+    alle = sorted(
+        [ANFAHRT, ZAHNARZT]
+        + arbeit(100, "Frühdienst", "2026-12-14T05:40:00+01:00", "2026-12-14T14:00:00+01:00",
+                 "2026-12-14T04:50:00+01:00", "2026-12-14T14:50:00+01:00")
+        + arbeit(110, "Nachtdienst", "2026-12-15T21:40:00+01:00", "2026-12-16T06:00:00+01:00",
+                 "2026-12-15T20:50:00+01:00", "2026-12-16T06:50:00+01:00"),
+        key=lambda e: e["beginn"],
+    )
+    bruecke(aioclient_mock, termine=alle)
+    await einrichten(hass, freezer)                                    # Mo 08:00, mitten im Fruehdienst
+
+    # Die Anfahrt zum Zahnarzt um 15:38 zaehlt nicht; die naechste zur Arbeit ist morgen Abend
+    abfahrt = hass.states.get("sensor.kalender_abfahrt")
+    assert abfahrt.state == "2026-12-15T19:50:00+00:00"
+    assert abfahrt.attributes["schicht"] == "Nachtdienst" and abfahrt.attributes["fahrzeit"] == 50
+    assert abfahrt.attributes["ankunft"] == "2026-12-15T21:40:00+01:00"
+    assert abfahrt.attributes["ziel"] == "Werk" and abfahrt.attributes["unterwegs"] is False
+    # Zu Hause: nach dem Fruehdienst von heute
+    heim = hass.states.get("sensor.kalender_heimkehr")
+    assert heim.state == "2026-12-14T13:50:00+00:00" and heim.attributes["schicht"] == "Frühdienst"
+    assert heim.attributes["losfahren"] == "2026-12-14T14:00:00+01:00"
+
+    # Unterwegs zur Nachtschicht: die Abfahrt bleibt stehen, bis man da ist
+    freezer.move_to("2026-12-15 20:10:00+00:00")                       # 21:10
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    abfahrt = hass.states.get("sensor.kalender_abfahrt")
+    assert abfahrt.state == "2026-12-15T19:50:00+00:00" and abfahrt.attributes["unterwegs"] is True
+
+    # Um drei in der Nachtschicht: keine Abfahrt mehr im Plan, zu Hause heute frueh um 06:50
+    freezer.move_to("2026-12-16 02:00:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.kalender_abfahrt").state == "unknown"
+    assert hass.states.get("sensor.kalender_heimkehr").state == "2026-12-16T05:50:00+00:00"

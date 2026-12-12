@@ -954,6 +954,13 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   sie werden aus `/schichten` gebaut (`frei_bloecke`): nur `schicht == "frei"`, also ausdruecklich
   eingetragen, nicht jedes Wochenende; aufeinanderfolgende Tage sind ein Eintrag, uid `frei-<erster Tag>`.
   Aendern/Loeschen wird abgelehnt (Hinweis auf `kalender_schicht_setzen`). Nicht im Kalender "Termine".
+- **Dienstbeginn ist nicht Losfahren** (2.36.0, Max am 12.12.2026: "zwei getrennte Stiefel"). Dienstbeginn =
+  dort sein (Schichtbeginn minus Vorlauf). Losfahren ist der Beginn der Anfahrt, zu Hause das Ende des
+  Heimwegs: `sensor.kalender_abfahrt` und `sensor.kalender_heimkehr` (`arbeitsfahrt()`). Gezaehlt werden nur
+  Fahrten, deren `gehoert_zu` auf einen Eintrag der Art `info` zeigt (Arbeitszeit), nicht die zum Zahnarzt -
+  und gesucht wird nach der Uhr (naechste Fahrt, die noch nicht vorbei ist), nicht nach dem heutigen Tag.
+  Dienstbeginn/Dienstende haengen dagegen am heutigen Tag (`status.arbeit`): nach Mitternacht in der
+  Nachtschicht zeigen sie schon den neuen Tag.
 - **Die App nennt freie Tage "Arbeit"** (`titel`, entgegen der Spezifikation). `sensor.kalender_schicht`
   sagt an einem Tag ohne Arbeit darum selbst "Frei" bzw. "Feiertag". Die Art geblockter Zeit heisst
   `block_manuell`, nicht `block`.

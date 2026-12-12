@@ -1303,7 +1303,9 @@ einem Handy.
 | `sensor.kalender_naechster_termin` | Titel; Attribute Beginn, Ende, Adresse, Fahrzeit |
 | `sensor.kalender_naechster_beginn` | Zeitpunkt |
 | `sensor.kalender_schicht` | heutige Schicht („Fruehdienst", „Frei" ...) |
-| `sensor.kalender_dienstbeginn`, `..._dienstende` | Zeitpunkte, Vorlauf eingerechnet |
+| `sensor.kalender_dienstbeginn`, `..._dienstende` | wann man dort sein muss (Vorlauf eingerechnet) und wann Schluss ist - **nicht** Losfahren und Ankommen |
+| `sensor.kalender_abfahrt` | wann losfahren: Beginn der naechsten Anfahrt zur Arbeit (2.36.0) |
+| `sensor.kalender_heimkehr` | wann zu Hause: Ende des naechsten Heimwegs von der Arbeit |
 | `binary_sensor.kalender_arbeitet` | laeuft gerade eine Schicht (auch die Nachtschicht von gestern) |
 | `sensor.kalender_aufgaben_offen` | Zahl; die Aufgaben von heute als Attribut |
 | `sensor.kalender_schichtplan` | der ganze Plan als Attribut `tage` |

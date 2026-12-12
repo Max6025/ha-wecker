@@ -77,7 +77,10 @@ ZEIT = aiohttp.ClientTimeout(total=8)
 # Arten eines Eintrags (Abschnitt 4.3). Nur "termin" ist ein echter Termin;
 # Anfahrt, Heimweg und Arbeitszeit erzeugt die App selbst.
 ART_TERMIN = "termin"
-ARTEN_DER_APP = ("block_anfahrt", "block_heimweg", "info")
+ART_ANFAHRT = "block_anfahrt"
+ART_HEIMWEG = "block_heimweg"
+ART_ARBEIT = "info"         # der Eintrag der Arbeitszeit, an dem Anfahrt und Heimweg haengen
+ARTEN_DER_APP = (ART_ANFAHRT, ART_HEIMWEG, ART_ARBEIT)
 
 # Schichten (Abschnitt 4.4). "plan" gibt es nur hier: es nimmt einen von Hand
 # gesetzten Eintrag zurueck (die Schnittstelle will dafuer null).
@@ -326,6 +329,28 @@ class KalenderCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def termin(self, kennung: int) -> dict[str, Any] | None:
         return next((t for t in self.termine(True) if t.get("id") == kennung), None)
 
+    def arbeitsfahrt(self, art: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Die naechste Fahrt zur Arbeit (oder von dort heim), die noch nicht vorbei ist - mit ihrer Schicht.
+
+        Gemeint sind nur die Fahrten, die an einem Eintrag der Arbeitszeit
+        haengen (`gehoert_zu`), nicht die Anfahrt zum Zahnarzt. Gesucht wird
+        nach der Uhr, nicht nach dem "heutigen Tag": waehrend der Nachtschicht
+        ist der Heimweg der von heute frueh, nicht der von morgen.
+        """
+        alle = self.termine(True)                       # nach Beginn sortiert
+        nach_id = {t.get("id"): t for t in alle}
+        jetzt = dt_util.utcnow()
+        for fahrt in alle:
+            if fahrt.get("art") != art:
+                continue
+            schicht = nach_id.get(fahrt.get("gehoert_zu"))
+            if schicht is None or schicht.get("art") != ART_ARBEIT:
+                continue
+            ende = zeitpunkt(fahrt, "ende")
+            if ende is not None and ende > jetzt:
+                return fahrt, schicht
+        return None
+
     @property
     def schichten(self) -> list[dict[str, Any]]:
         return (self.data or {}).get("schichten") or []
@@ -536,6 +561,47 @@ class ZeitSensor(KalenderEntity, SensorEntity):
         return zeitpunkt(eintrag, self._feld)
 
 
+class FahrtSensor(KalenderEntity, SensorEntity):
+    """Wann losfahren, wann zu Hause - die beiden Zeiten, die Dienstbeginn und -ende nicht sind.
+
+    "Dienstbeginn" ist der Zeitpunkt, zu dem man dort sein muss. Losfahren
+    muss man frueher: am Beginn der Anfahrt, die die App vor die Arbeitszeit
+    baut. Entsprechend ist man nicht zum Dienstende zu Hause, sondern am Ende
+    des Heimwegs (Max am 12.12.2026: "das sind zwei getrennte Stiefel").
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def __init__(
+        self, coordinator: KalenderCoordinator, key: str, name: str, icon: str,
+        art: str, feld: str,
+    ) -> None:
+        super().__init__(coordinator, "sensor", key, name, icon)
+        self._art = art
+        self._feld = feld
+
+    @property
+    def native_value(self) -> datetime | None:
+        gefunden = self.coordinator.arbeitsfahrt(self._art)
+        return None if gefunden is None else zeitpunkt(gefunden[0], self._feld)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        gefunden = self.coordinator.arbeitsfahrt(self._art)
+        if gefunden is None:
+            return {}
+        fahrt, schicht = gefunden
+        beginn, ende = zeitpunkt(fahrt, "beginn"), zeitpunkt(fahrt, "ende")
+        return {
+            "schicht": schicht.get("titel"),
+            "losfahren": fahrt.get("beginn_iso"),
+            "ankunft": fahrt.get("ende_iso"),
+            "fahrzeit": round((ende - beginn).total_seconds() / 60) if beginn and ende else None,
+            "ziel": fahrt.get("adresse") or None,
+            "unterwegs": bool(beginn and beginn <= dt_util.utcnow()),
+        }
+
+
 class SchichtSensor(KalenderEntity, SensorEntity):
     def __init__(self, coordinator: KalenderCoordinator) -> None:
         super().__init__(coordinator, "sensor", "schicht", "Schicht", "mdi:briefcase-clock")
@@ -689,6 +755,8 @@ def entitaeten(coordinator: KalenderCoordinator, plattform: str) -> list[Kalende
             SchichtSensor(coordinator),
             ZeitSensor(coordinator, "dienstbeginn", "Dienstbeginn", "mdi:clock-start", "arbeit", "beginn"),
             ZeitSensor(coordinator, "dienstende", "Dienstende", "mdi:clock-end", "arbeit", "ende"),
+            FahrtSensor(coordinator, "abfahrt", "Abfahrt", "mdi:car-clock", ART_ANFAHRT, "beginn"),
+            FahrtSensor(coordinator, "heimkehr", "Heimkehr", "mdi:home-clock", ART_HEIMWEG, "ende"),
             AufgabenSensor(coordinator),
             SchichtplanSensor(coordinator),
             AuftraegeSensor(coordinator),
