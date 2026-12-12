@@ -178,3 +178,48 @@ schaltbox_matrix:
           max: 1000
           unit_of_measurement: ms
           mode: box
+
+# Aktionen des Kalenders (kalender.py). Jede legt nur einen Auftrag in die Warteschlange der
+# Kalender-Bruecke; ausgefuehrt wird er, wenn das Handy abgleicht.
+kalender_schicht_setzen:
+  fields:
+    tag:
+      selector:
+        date: {}
+    schicht:
+      required: true
+      selector:
+        select:
+          translation_key: kalender_schicht
+          options:
+            - frueh
+            - spaet
+            - nacht
+            - tag12
+            - nacht12
+            - frei
+            - plan
+kalender_arbeit_melden:
+  fields:
+    tag:
+      selector:
+        date: {}
+    beginn:
+      selector:
+        datetime: {}
+    ende:
+      selector:
+        datetime: {}
+kalender_arbeit_zuruecksetzen:
+  fields:
+    tag:
+      selector:
+        date: {}
+kalender_aufgabe_erledigt:
+  fields:
+    id:
+      required: true
+      selector:
+        number:
+          min: 0
+          mode: box

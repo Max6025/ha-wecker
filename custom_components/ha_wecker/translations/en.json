@@ -7,7 +7,8 @@
           "wecker": "Alarm clock (Android app)",
           "saeule": "Signal tower (Raspberry Pi Pico W)",
           "garage": "Garage (ESP32 at the light barrier)",
-          "box": "Switch box (ESP32-S3)"
+          "box": "Switch box (ESP32-S3)",
+          "kalender": "Calendar (calendar app via the Kalender-Brücke add-on)"
         }
       },
       "wecker": {
@@ -40,6 +41,15 @@
           "name": "Name",
           "host": "Address"
         }
+      },
+      "kalender": {
+        "title": "Set up calendar",
+        "description": "Connects Home Assistant to the “Kalender-Brücke” add-on, which receives the state of the calendar app on the phone. The add-on must be running. The key is the one from the add-on options and the app; leave empty if none is set.",
+        "data": {
+          "name": "Name",
+          "host": "Address of the bridge",
+          "schluessel": "Key"
+        }
       }
     },
     "error": {
@@ -47,7 +57,9 @@
       "nicht_erreichbar": "No relay box answers at this address.",
       "keine_saeule": "No signal tower answers at this address.",
       "keine_garage": "No garage ESP answers at this address.",
-      "keine_box": "No switch box answers at this address."
+      "keine_box": "No switch box answers at this address.",
+      "keine_bruecke": "No Kalender-Brücke answers at this address. Is the add-on running?",
+      "schluessel_falsch": "The key does not match the one in the add-on options."
     },
     "abort": {
       "already_configured": "This device is already configured.",
@@ -92,6 +104,14 @@
         "data": {
           "host": "Address"
         }
+      },
+      "kalender": {
+        "title": "Calendar",
+        "description": "Currently: {url}\n\nThe calendar app on the phone owns the data and is the only writer. Whatever is created, changed or deleted here waits as a job in the add-on until the phone syncs next. The sensor “Wartende Aufträge” shows whether anything is still pending.",
+        "data": {
+          "host": "Address of the bridge",
+          "schluessel": "Key"
+        }
       }
     },
     "error": {
@@ -101,7 +121,9 @@
       "ablauf_fehler": "The sequence file is invalid.",
       "stromplan_fehler": "Der Stromplan ist nicht in Ordnung – siehe Beschreibung oben.",
       "keine_garage": "No garage ESP answers at this address.",
-      "keine_box": "No switch box answers at this address."
+      "keine_box": "No switch box answers at this address.",
+      "keine_bruecke": "No Kalender-Brücke answers at this address. Is the add-on running?",
+      "schluessel_falsch": "The key does not match the one in the add-on options."
     }
   },
   "entity": {
@@ -188,6 +210,17 @@
         "herz": "Herz",
         "smiley": "Smiley",
         "voll": "Alles an"
+      }
+    },
+    "kalender_schicht": {
+      "options": {
+        "frueh": "Early",
+        "spaet": "Late",
+        "nacht": "Night",
+        "tag12": "Day 12 h",
+        "nacht12": "Night 12 h",
+        "frei": "Off",
+        "plan": "As planned"
       }
     }
   },
@@ -351,6 +384,58 @@
         "tempo": {
           "name": "Lauftempo",
           "description": "Millisekunden je Spalte bei laufendem Text (kleiner = schneller, Standard 90)."
+        }
+      }
+    },
+    "kalender_schicht_setzen": {
+      "name": "Calendar: set shift",
+      "description": "Sets a shift for a day. The request waits as a job until the phone syncs.",
+      "fields": {
+        "tag": {
+          "name": "Day",
+          "description": "Empty = today."
+        },
+        "schicht": {
+          "name": "Shift",
+          "description": "“As planned” removes a manual entry."
+        }
+      }
+    },
+    "kalender_arbeit_melden": {
+      "name": "Calendar: report working time",
+      "description": "Reports the actual time. Reported times take precedence over the plan. Start or end alone is enough.",
+      "fields": {
+        "tag": {
+          "name": "Day",
+          "description": "The shift day. Empty = the shift the time falls into, otherwise the date of the time."
+        },
+        "beginn": {
+          "name": "Start",
+          "description": "When work really started."
+        },
+        "ende": {
+          "name": "End",
+          "description": "When it really ended."
+        }
+      }
+    },
+    "kalender_arbeit_zuruecksetzen": {
+      "name": "Calendar: discard reported working time",
+      "description": "Discards the reported times of a day; the plan applies again.",
+      "fields": {
+        "tag": {
+          "name": "Day",
+          "description": "Empty = today."
+        }
+      }
+    },
+    "kalender_aufgabe_erledigt": {
+      "name": "Calendar: task done",
+      "description": "Ticks off one of today's tasks.",
+      "fields": {
+        "id": {
+          "name": "Task number",
+          "description": "The id from the task list."
         }
       }
     }

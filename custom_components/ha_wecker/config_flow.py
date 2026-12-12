@@ -39,19 +39,24 @@ from .const import (
     CONF_ABLAUF,
     CONF_HAUPTLICHT,
     CONF_HOST,
+    CONF_SCHLUESSEL,
     CONF_STROM,
     CONF_STROMPLAN,
     CONF_TASTER_EVENT,
     CONF_TASTER_MODUS,
     CONF_TYP,
     DOMAIN,
+    KALENDER_ADRESSE,
+    KALENDER_KENNUNG,
     TYP_BOX,
     TYP_GARAGE,
+    TYP_KALENDER,
     TYP_SAEULE,
     TYP_WECKER,
 )
 from .box import box_abfragen
 from .garage import garage_abfragen
+from .kalender import SchluesselFalsch, bruecke_pruefen
 from .strom import stromplan_lesen
 from .saeule import host_zu_url, saeule_abfragen
 
@@ -59,6 +64,25 @@ DEFAULT_NAME_WECKER = "HA Wecker"
 DEFAULT_NAME_SAEULE = "Signalsäule"
 DEFAULT_NAME_GARAGE = "Garage"
 DEFAULT_NAME_BOX = "Schaltbox"
+DEFAULT_NAME_KALENDER = "Kalender"
+
+# Der Schluessel der Kalender-Bruecke: verdeckt eingeben
+SCHLUESSEL_FELD = selector.TextSelector(
+    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+)
+
+
+async def _bruecke_fehler(hass, host: str, schluessel: str) -> dict[str, str]:
+    """Adresse und Schluessel der Kalender-Bruecke pruefen; leer = alles gut."""
+    if not host:
+        return {CONF_HOST: "host_fehlt"}
+    try:
+        await bruecke_pruefen(hass, host, schluessel)
+    except SchluesselFalsch:
+        return {CONF_SCHLUESSEL: "schluessel_falsch"}
+    except Exception:  # noqa: BLE001 - jede Art von Nichterreichbarkeit
+        return {CONF_HOST: "keine_bruecke"}
+    return {}
 
 
 
@@ -221,7 +245,7 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="user", menu_options=["wecker", "saeule", "garage", "box"])
+        return self.async_show_menu(step_id="user", menu_options=["wecker", "saeule", "garage", "box", "kalender"])
 
     # --- Wecker (Android-App) -------------------------------------------
 
@@ -382,10 +406,52 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return self.async_show_form(step_id="box", data_schema=schema, errors=errors)
 
+    # --- Kalender (Add-on Kalender-Bruecke) -------------------------------
+
+    async def async_step_kalender(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Adresse des Add-ons und der Schluessel, den auch die App benutzt.
+
+        Das Add-on muss dafuer laufen - es wird gleich gefragt. Es gibt nur
+        einen Kalender: die Bruecke haelt einen Stand von einem Handy.
+        """
+        errors: dict[str, str] = {}
+        host = KALENDER_ADRESSE
+
+        if user_input is not None:
+            host = (user_input.get(CONF_HOST) or "").strip()
+            schluessel = (user_input.get(CONF_SCHLUESSEL) or "").strip()
+            errors = await _bruecke_fehler(self.hass, host, schluessel)
+            if not errors:
+                await self.async_set_unique_id(KALENDER_KENNUNG)
+                self._abort_if_unique_id_configured()
+                name = (user_input.get(CONF_NAME) or DEFAULT_NAME_KALENDER).strip() or DEFAULT_NAME_KALENDER
+                return self.async_create_entry(
+                    title=name,
+                    data={
+                        CONF_TYP: TYP_KALENDER,
+                        CONF_NAME: name,
+                        CONF_HOST: host,
+                        CONF_SCHLUESSEL: schluessel,
+                    },
+                )
+
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_NAME, default=DEFAULT_NAME_KALENDER): str,
+                vol.Required(CONF_HOST, default=host or KALENDER_ADRESSE): str,
+                vol.Optional(CONF_SCHLUESSEL): SCHLUESSEL_FELD,
+            }
+        )
+        return self.async_show_form(step_id="kalender", data_schema=schema, errors=errors)
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         typ = config_entry.data.get(CONF_TYP, TYP_WECKER)
+        if typ == TYP_KALENDER:
+            return KalenderOptionsFlow(config_entry)
         if typ == TYP_BOX:
             return BoxOptionsFlow(config_entry)
         if typ == TYP_SAEULE:
@@ -601,4 +667,46 @@ class BoxOptionsFlow(OptionsFlow):
             data_schema=vol.Schema({vol.Required(CONF_HOST, default=current): str}),
             errors=errors,
             description_placeholders={"url": host_zu_url(current)},
+        )
+
+
+class KalenderOptionsFlow(OptionsFlow):
+    """Adresse der Kalender-Bruecke und ihr Schluessel."""
+
+    def __init__(self, config_entry: ConfigEntry) -> None:
+        self._entry = config_entry
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self.async_step_kalender(user_input)
+
+    async def async_step_kalender(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        opt = self._entry.options
+        host = opt.get(CONF_HOST, self._entry.data.get(CONF_HOST, KALENDER_ADRESSE))
+        schluessel = opt.get(CONF_SCHLUESSEL, self._entry.data.get(CONF_SCHLUESSEL, ""))
+
+        if user_input is not None:
+            host = (user_input.get(CONF_HOST) or "").strip()
+            schluessel = (user_input.get(CONF_SCHLUESSEL) or "").strip()
+            errors = await _bruecke_fehler(self.hass, host, schluessel)
+            if not errors:
+                return self.async_create_entry(
+                    title="", data={CONF_HOST: host, CONF_SCHLUESSEL: schluessel}
+                )
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_HOST, default=host): str,
+                vol.Optional(CONF_SCHLUESSEL, description={"suggested_value": schluessel}): SCHLUESSEL_FELD,
+            }
+        )
+        return self.async_show_form(
+            step_id="kalender",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"url": host_zu_url(host)},
         )

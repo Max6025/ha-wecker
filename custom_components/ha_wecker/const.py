@@ -8,6 +8,17 @@ TYP_WECKER = "wecker"
 TYP_SAEULE = "saeule"
 TYP_GARAGE = "garage"      # Garagen-ESP "VAN206 LS" an der Lichtschranke, siehe garage.py
 TYP_BOX = "box"            # Schaltbox (ESP32-S3): Hauptschalter, Starttaster, Not-Aus, siehe box.py
+TYP_KALENDER = "kalender"  # Kalender-App auf dem Handy ueber das Add-on Kalender-Bruecke, siehe kalender.py
+
+# Kalender (kalender.py). Die Adresse ist die des Add-ons "Kalender-Bruecke" auf demselben Rechner:
+# 127.0.0.1, nicht "localhost" - das loest im Kern von Home Assistant nach IPv6 auf, und dort hoert
+# der durchgereichte Port nicht (am 12.12.2026 an einem anderen Add-on gemessen).
+CONF_SCHLUESSEL = "schluessel"
+KALENDER_ADRESSE = "http://127.0.0.1:8130"
+KALENDER_KENNUNG = "kalender_bruecke"   # unique_id: es gibt nur einen Stand, also nur einen Eintrag
+KALENDER_STATUS_S = 60                  # /status
+KALENDER_LISTEN_S = 300                 # Termine, Schichten, Aufgaben - und sofort bei neuem Stand
+KALENDER_NACHFASSEN_S = 60              # nach einem Auftrag noch einmal nachsehen
 BOX_ABFRAGE_S = 15
 
 # Signalsaeule (Raspberry Pi Pico W, frueher Arduino UNO R4 WiFi). Sie schiebt jede Aenderung ueber den

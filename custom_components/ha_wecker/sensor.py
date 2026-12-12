@@ -21,6 +21,7 @@ from . import WeckerData
 from .const import DOMAIN
 from .drucker import LAGE_ALLE, LAGE_TEXT
 from .entity import GarageEntity, SaeuleEntity, WeckerEntity
+from .kalender import KalenderCoordinator, entitaeten as kalender_entitaeten
 from .garage import AMPEL_ALLE, GarageCoordinator
 from .saeule import SaeuleCoordinator
 
@@ -29,6 +30,10 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     obj = hass.data[DOMAIN][entry.entry_id]
+    # Der Kalender bringt seine Entitaeten selbst mit (kalender.py)
+    if isinstance(obj, KalenderCoordinator):
+        async_add_entities(kalender_entitaeten(obj, "sensor"))
+        return
     if isinstance(obj, SaeuleCoordinator):
         async_add_entities(
             [

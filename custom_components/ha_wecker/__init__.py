@@ -1,6 +1,6 @@
 """HA Wecker - Weckerliste der Android-App und Signalsaeule in Home Assistant.
 
-Drei Geraetetypen in einer Integration:
+Mehrere Geraetetypen in einer Integration:
 - Wecker: die App meldet ihren Stand per Webhook (kein Dienst im Hintergrund,
           kein lokaler Server, nichts zum Abfragen). An ihm haengt der
           Weckablauf, der Hauptlicht und Saeule steuert - siehe ablauf.py.
@@ -12,6 +12,10 @@ Drei Geraetetypen in einer Integration:
 - Garage: der Garagen-ESP des Peugeot 206 (Lichtschranke, rote Lampe, Funk zum
           Auto-ESP) - Ampel, Tor, Auto zu hoeren, verriegelt, Zuendung. Er
           meldet sich selbst an, siehe garage.py.
+- Schaltbox: Hauptschalter, Starttaster, Not-Aus - siehe box.py.
+- Kalender: die Kalender-App auf dem Handy, gelesen ueber das Add-on
+          "Kalender-Bruecke" - zwei Kalender, Schicht, naechster Termin,
+          Aufgaben; Schreiben geht als Auftrag an die App. Siehe kalender.py.
 
 Bis November 2026 gab es eine dritte: die Relaisbox (ESP32). Sie ist draussen,
 die Saeule hat ihre Aufgabe uebernommen.
@@ -41,6 +45,7 @@ from .const import (
     STORAGE_VERSION,
     TYP_BOX,
     TYP_GARAGE,
+    TYP_KALENDER,
     TYP_SAEULE,
     TYP_WECKER,
 )
@@ -50,6 +55,7 @@ from .drucker import Druckermodus
 from .box import BoxCoordinator
 from .quittung import Quittierung, dienste_einrichten
 from .garage import GarageCoordinator
+from .kalender import KalenderCoordinator, kalender_dienste
 from .saeule import SaeuleCoordinator
 from .strom import Stromplan
 from .weckbefehl import Weckbefehl, weckbefehl_dienste
@@ -88,6 +94,12 @@ PLATFORMS_BOX: list[Platform] = [
     Platform.TEXT,
 ]
 
+PLATFORMS_KALENDER: list[Platform] = [
+    Platform.CALENDAR,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+]
+
 
 def entry_typ(entry: ConfigEntry) -> str:
     """Geraetetyp eines Eintrags; alte Eintraege ohne Feld sind Wecker."""
@@ -102,6 +114,8 @@ def platforms_fuer(entry: ConfigEntry) -> list[Platform]:
         return PLATFORMS_GARAGE
     if typ == TYP_BOX:
         return PLATFORMS_BOX
+    if typ == TYP_KALENDER:
+        return PLATFORMS_KALENDER
     return PLATFORMS_WECKER
 
 
@@ -269,6 +283,17 @@ async def _setup_box(hass: HomeAssistant, entry: ConfigEntry) -> None:
     coordinator.async_start_events()
 
 
+async def _setup_kalender(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    # Laeuft das Add-on nicht, scheitert der erste Abruf und Home Assistant
+    # versucht es von selbst wieder ("Einrichtung wird wiederholt").
+    coordinator = KalenderCoordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    hass.data[DOMAIN][entry.entry_id] = coordinator
+    entry.async_on_unload(coordinator.nachfassen_abbrechen)
+    kalender_dienste(hass)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_KALENDER)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Eintrag einrichten."""
     hass.data.setdefault(DOMAIN, {})
@@ -279,6 +304,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await _setup_garage(hass, entry)
     elif typ == TYP_BOX:
         await _setup_box(hass, entry)
+    elif typ == TYP_KALENDER:
+        await _setup_kalender(hass, entry)
     else:
         await _setup_wecker(hass, entry)
 

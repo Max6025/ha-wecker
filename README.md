@@ -1281,6 +1281,51 @@ Die alten, per REST gesetzten `binary_sensor.garage_*` der Firmware bis
 
 ---
 
+## 9. Kalender (Kalender-App ueber das Add-on „Kalender-Bruecke")
+
+Seit 2.34.0 haengt als fuenftes Geraet der **Kalender** dran: die Kalender-App
+auf dem Handy (`de.max.kalender`). Sie haelt alle Daten und schreibt als
+Einzige. Ein Handy ist ein schlechter Server, darum dreht sich die Richtung um:
+die App schiebt ihren Stand in das Add-on **Kalender-Bruecke** (Port 8130, auf
+demselben Rechner wie Home Assistant), und diese Integration liest dort. Die
+Schnittstelle steht in `docs/kalender-bruecke-SPEZIFIKATION.md`.
+
+**Einrichten:** Add-on starten und in seinen Optionen einen `schluessel`
+setzen; denselben in der App eintragen. Dann *Integration hinzufuegen -> HA
+Wecker -> Kalender*: Adresse `http://127.0.0.1:8130` (Vorgabe) und der
+Schluessel. Es gibt nur einen Kalender - die Bruecke haelt einen Stand von
+einem Handy.
+
+| Entitaet | Inhalt |
+|---|---|
+| `calendar.kalender_termine` | nur echte Termine |
+| `calendar.kalender_vollstaendig` | dazu Anfahrt, Heimweg, geblockte Zeit, Arbeitszeit |
+| `sensor.kalender_naechster_termin` | Titel; Attribute Beginn, Ende, Adresse, Fahrzeit |
+| `sensor.kalender_naechster_beginn` | Zeitpunkt |
+| `sensor.kalender_schicht` | heutige Schicht („Fruehdienst", „Frei" ...) |
+| `sensor.kalender_dienstbeginn`, `..._dienstende` | Zeitpunkte, Vorlauf eingerechnet |
+| `binary_sensor.kalender_arbeitet` | laeuft gerade eine Schicht (auch die Nachtschicht von gestern) |
+| `sensor.kalender_aufgaben_offen` | Zahl; die Aufgaben von heute als Attribut |
+| `sensor.kalender_schichtplan` | der ganze Plan als Attribut `tage` |
+| `sensor.kalender_wartende_auftraege` | was bestellt und noch nicht ausgefuehrt ist; 0 = alles durch |
+| `binary_sensor.kalender_handy_frisch` | Handy hat sich in den letzten zwei Stunden gemeldet |
+| `sensor.kalender_letzter_abgleich` | wann zuletzt |
+
+**Schreiben ist ein Auftrag, kein Schreiben.** Ein in Home Assistant
+angelegter, geaenderter oder geloeschter Termin wartet im Add-on, bis das Handy
+abgleicht - sofort, wenn die App offen ist, sonst im Viertelstundentakt. Erst
+dann steht er im Kalender. Fahrten und Arbeitszeit baut die App selbst; sie
+lassen sich hier nicht aendern. Serien kennt die Schnittstelle nicht.
+
+Aktionen: `ha_wecker.kalender_schicht_setzen` (tag, schicht; „plan" nimmt einen
+Eintrag zurueck), `ha_wecker.kalender_arbeit_melden` (beginn und/oder ende -
+fuer Werkstor, NFC-Tag, Schalter), `ha_wecker.kalender_arbeit_zuruecksetzen`,
+`ha_wecker.kalender_aufgabe_erledigt` (id).
+
+Zustaende: Add-on weg = alles „nicht verfuegbar"; Handy hat noch nie
+abgeglichen = „unbekannt"; Handy laenger als zwei Stunden still = die Inhalte
+„nicht verfuegbar", die drei Diagnose-Entitaeten bleiben.
+
 ## 7. Warum nicht die Companion App
 
 Die Home Assistant Companion App liest ueber den Sensor "Next Alarm" nur das

@@ -24,6 +24,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import WeckerData
 from .const import DOMAIN, SIGNAL_UPDATE
 from .entity import GarageEntity, SaeuleEntity, WeckerEntity
+from .kalender import KalenderCoordinator, entitaeten as kalender_entitaeten
 from .garage import GarageCoordinator
 from .saeule import SaeuleCoordinator
 
@@ -47,6 +48,10 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     obj = hass.data[DOMAIN][entry.entry_id]
+    # Der Kalender bringt seine Entitaeten selbst mit (kalender.py)
+    if isinstance(obj, KalenderCoordinator):
+        async_add_entities(kalender_entitaeten(obj, "binary_sensor"))
+        return
     if isinstance(obj, SaeuleCoordinator):
         saeule: list[BinarySensorEntity] = [
             SaeuleWechselBinarySensor(obj),

@@ -7,7 +7,8 @@
           "wecker": "Wecker (Android-App)",
           "saeule": "Signalsäule (Raspberry Pi Pico W)",
           "garage": "Garage (ESP32 an der Lichtschranke)",
-          "box": "Schaltbox (Hauptschalter, Starttaster, Not-Aus)"
+          "box": "Schaltbox (Hauptschalter, Starttaster, Not-Aus)",
+          "kalender": "Kalender (Kalender-App über die Kalender-Brücke)"
         }
       },
       "wecker": {
@@ -40,6 +41,15 @@
           "name": "Name",
           "host": "Adresse"
         }
+      },
+      "kalender": {
+        "title": "Kalender einrichten",
+        "description": "Verbindet Home Assistant mit dem Add-on „Kalender-Brücke“, in das die Kalender-App auf dem Handy ihren Stand schiebt. Das Add-on muss laufen. Die Adresse stimmt, wenn es auf diesem Home Assistant installiert ist. Der Schlüssel ist derselbe wie in den Optionen des Add-ons und in der App; leer lassen, wenn dort keiner gesetzt ist.",
+        "data": {
+          "name": "Name",
+          "host": "Adresse der Kalender-Brücke",
+          "schluessel": "Schlüssel"
+        }
       }
     },
     "error": {
@@ -47,7 +57,9 @@
       "nicht_erreichbar": "Unter dieser Adresse antwortet keine Signalsäule.",
       "keine_saeule": "Unter dieser Adresse antwortet keine Signalsäule.",
       "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP.",
-      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox."
+      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox.",
+      "keine_bruecke": "Unter dieser Adresse antwortet keine Kalender-Brücke. Läuft das Add-on?",
+      "schluessel_falsch": "Der Schlüssel stimmt nicht mit dem in den Optionen des Add-ons überein."
     },
     "abort": {
       "already_configured": "Dieses Gerät ist bereits eingerichtet.",
@@ -92,6 +104,14 @@
         "data": {
           "host": "Adresse"
         }
+      },
+      "kalender": {
+        "title": "Kalender",
+        "description": "Derzeit: {url}\n\nDie Kalender-App auf dem Handy hält alle Daten und schreibt als Einzige. Was hier in Home Assistant angelegt, geändert oder gelöscht wird, wartet als Auftrag im Add-on, bis das Handy das nächste Mal abgleicht (sofort beim Öffnen der App, sonst alle 15 Minuten). Der Sensor „Wartende Aufträge“ zeigt, ob noch etwas offen ist.",
+        "data": {
+          "host": "Adresse der Kalender-Brücke",
+          "schluessel": "Schlüssel"
+        }
       }
     },
     "error": {
@@ -101,7 +121,9 @@
       "ablauf_fehler": "Die Ablaufdatei ist nicht in Ordnung – siehe Beschreibung oben.",
       "stromplan_fehler": "Der Stromplan ist nicht in Ordnung – siehe Beschreibung oben.",
       "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP.",
-      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox."
+      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox.",
+      "keine_bruecke": "Unter dieser Adresse antwortet keine Kalender-Brücke. Läuft das Add-on?",
+      "schluessel_falsch": "Der Schlüssel stimmt nicht mit dem in den Optionen des Add-ons überein."
     }
   },
   "entity": {
@@ -169,6 +191,17 @@
         "herz": "Herz",
         "smiley": "Smiley",
         "voll": "Alles an"
+      }
+    },
+    "kalender_schicht": {
+      "options": {
+        "frueh": "Früh",
+        "spaet": "Spät",
+        "nacht": "Nacht",
+        "tag12": "Tag 12 h",
+        "nacht12": "Nacht 12 h",
+        "frei": "Frei",
+        "plan": "Laut Plan"
       }
     }
   },
@@ -332,6 +365,58 @@
         "tempo": {
           "name": "Lauftempo",
           "description": "Millisekunden je Spalte bei laufendem Text (kleiner = schneller, Standard 90)."
+        }
+      }
+    },
+    "kalender_schicht_setzen": {
+      "name": "Kalender: Schicht setzen",
+      "description": "Trägt für einen Tag eine Schicht ein. Der Wunsch wartet als Auftrag, bis das Handy abgleicht; erst danach steht er im Schichtplan.",
+      "fields": {
+        "tag": {
+          "name": "Tag",
+          "description": "Leer = heute."
+        },
+        "schicht": {
+          "name": "Schicht",
+          "description": "„Laut Plan“ nimmt einen von Hand gesetzten Eintrag zurück."
+        }
+      }
+    },
+    "kalender_arbeit_melden": {
+      "name": "Kalender: Arbeitszeit melden",
+      "description": "Meldet die tatsächliche Zeit – gedacht für das Werkstor, einen NFC-Tag oder einen Schalter. Gemeldete Zeiten gehen dem Plan vor. Nur Beginn oder nur Ende genügt; der andere Wert bleibt stehen.",
+      "fields": {
+        "tag": {
+          "name": "Tag",
+          "description": "Der Schichttag. Leer = die Schicht, in die die Zeit fällt (eine Nachtschicht zählt zum Tag, an dem sie beginnt), sonst das Datum der Zeit."
+        },
+        "beginn": {
+          "name": "Beginn",
+          "description": "Wann die Arbeit wirklich angefangen hat."
+        },
+        "ende": {
+          "name": "Ende",
+          "description": "Wann sie wirklich aufgehört hat."
+        }
+      }
+    },
+    "kalender_arbeit_zuruecksetzen": {
+      "name": "Kalender: gemeldete Arbeitszeit verwerfen",
+      "description": "Wirft die gemeldeten Zeiten eines Tages weg; es gilt wieder der Plan.",
+      "fields": {
+        "tag": {
+          "name": "Tag",
+          "description": "Leer = heute."
+        }
+      }
+    },
+    "kalender_aufgabe_erledigt": {
+      "name": "Kalender: Aufgabe erledigt",
+      "description": "Hakt eine Aufgabe von heute ab. Die Nummer steht in den Attributen des Sensors „Offene Aufgaben“.",
+      "fields": {
+        "id": {
+          "name": "Nummer der Aufgabe",
+          "description": "Die id aus der Aufgabenliste."
         }
       }
     }

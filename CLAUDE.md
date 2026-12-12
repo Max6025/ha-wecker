@@ -921,3 +921,33 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   wenn die Box nach einem Ausfall wieder antwortet (`events_anstossen`): Home Assistant sah die Freigabe
   danach 1 s nach der Box statt 13 s.
 
+## Kalender (kalender.py, calendar.py, 2.34.0, 12.12.2026)
+
+- **Fuenfter Geraetetyp: die Kalender-App ueber das Add-on „Kalender-Bruecke".** Max wollte keine eigene
+  Integration dafuer („nicht tausende Custom-Integrationen"). Das Add-on liegt nicht hier, sondern in
+  `~/projekte/kalender-bruecke` (auf dem HA unter `/addons/kalender_bruecke`, Slug `local_kalender_bruecke`,
+  Port 8130); seine Schnittstelle steht in `docs/kalender-bruecke-SPEZIFIKATION.md`.
+- **Nur die App schreibt.** Jeder Schreibvorgang hier ist ein Auftrag in der Warteschlange des Add-ons und
+  antwortet nur mit einer Auftragsnummer. **Nichts optimistisch in die Liste malen:** die App vergibt die
+  Kennung und darf einen Termin verschieben. Nach einem Auftrag wird gleich und nach 60 s nachgesehen;
+  die Wartezeit zeigt `sensor.kalender_wartende_auftraege`.
+- **Nichts nachrechnen.** Fahrzeit, Anfahrt, Heimweg, Schichtplan kommen fertig aus der App. Die eine
+  Ausnahme ist `tag_fuer()`: `POST /arbeit/{tag}` will den Schichttag, und das Ende einer Nachtschicht
+  gehoert zum Tag davor.
+- **Die Entitaets-IDs stehen fest** (`self.entity_id = "<plattform>.kalender_<schluessel>"`, wie in der
+  Spezifikation) und haengen nicht am Namen des Eintrags.
+- **Adresse `127.0.0.1`, nie `localhost`.** Im Kern von Home Assistant loest `localhost` nach IPv6 auf, und
+  dort antwortet ein durchgereichter Add-on-Port nicht (am 12.12.2026 an Port 8099 gemessen: 127.0.0.1 -> 200,
+  localhost -> keine Verbindung).
+- **Ein Takt:** `/status` jede Minute; Termine (immer mit `blockierungen=1`, der Kalender „Termine" filtert
+  selbst), Schichten und Aufgaben alle fuenf Minuten, bei geaendertem `stand` und nach einem Auftrag.
+- **Ganztaegig:** Home Assistant will ein Datum und als Ende den Tag danach. Ob die App ihr Ende auf
+  Mitternacht oder auf 23:59 legt, steht nicht in der Spezifikation - `termin_zu_event` nimmt beides.
+  **Am echten Handy noch nicht gesehen** (Stand 12.12.2026: Add-on installiert, nicht gestartet; die
+  Integration ist nur gegen ein gespieltes Add-on geprueft, `tests/test_kalender.py`).
+- **Schreiben an Fahrten und Arbeitszeit wird abgelehnt** (`ARTEN_DER_APP`): die App baut sie selbst, ein
+  Auftrag dagegen scheiterte nach zehn Zustellungen still.
+- **Das Add-on aus dem ZIP baute nicht** - zwei Gruende, beide in 1.0.1 behoben: der Supervisor 2026.12 gibt
+  `BUILD_FROM` nicht mehr mit (Basisbild steht jetzt als Vorgabe im Dockerfile), und `pip install
+  aiohttp==3.10.11` wollte unter Python 3.14 uebersetzen (jetzt `apk add py3-aiohttp`). Der Dienst selbst
+  besteht eine Pruefung gegen die Spezifikation (30 Punkte, lokal und im gebauten Container).
