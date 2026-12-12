@@ -949,6 +949,12 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   eigene Eintraege der App (Feiertage) von Mitternacht bis 23:59:59.999 Ortszeit, aus dem Android-Kalender
   uebernommene (Geburtstage) von Mitternacht bis 23:59:59.999 **UTC**. In Ortszeit gelesen dauerte ein
   Geburtstag zwei Tage. Beginnt ein Eintrag um Mitternacht UTC, zaehlen seine Tage in UTC.
+- **Zwei Kalender: Arbeit und Persoenlich** (2.37.0, Max am 12.12.2026 - statt "Termine"/"Vollstaendig" aus
+  der Spezifikation). `zur_arbeit()` teilt: Art `info` (Arbeitszeit, Feiertage) und die Fahrten, die an einer
+  Arbeitszeit haengen, sind Arbeit; Termine, `block_manuell` und Fahrten zu Terminen sind persoenlich. Geholt wird
+  immer mit `blockierungen=1`. "Arbeit" ist nur zum Ansehen (keine Features, Schreiben wird abgelehnt). Die alten
+  Entitaeten werden beim Einrichten aus der Registry entfernt. Wo unten "vollstaendiger Kalender" steht, ist
+  seither "Arbeit" gemeint.
 - **Freie Tage stehen im vollstaendigen Kalender** (2.35.0, Max am 12.12.2026: "wenn ich frei eingetragen
   habe, muss das im Kalender stehen"). Die App schickt Arbeitstage als Eintraege (`info`), freie Tage nicht -
   sie werden aus `/schichten` gebaut (`frei_bloecke`): nur `schicht == "frei"`, also ausdruecklich

@@ -1,19 +1,20 @@
-"""Die beiden Kalender der Kalender-App (siehe kalender.py).
+"""Die beiden Kalender der Kalender-App (siehe kalender.py): Arbeit und Persoenlich.
 
-Zwei Stueck, weil man beides braucht, aber nicht gleichzeitig:
-`calendar.kalender_termine` zeigt nur echte Termine, `calendar.kalender_vollstaendig`
-dazu Anfahrt, Heimweg, geblockte Zeit und Arbeitszeit. Anfahrt, Termin und
-Heimweg sind drei getrennte Eintraege - verschachteln kann ein Kalender in Home
-Assistant nicht.
+Max am 12.12.2026: "zwei Kalender, einmal Arbeit und einmal persoenlich" - statt
+der Teilung in "Termine" und "Vollstaendig" aus der Spezifikation.
 
-Im vollstaendigen Kalender stehen ausserdem die **freien Tage** des Schichtplans
-als ganztaegige Eintraege "Frei" (Max am 12.12.2026). Die App schickt sie nicht
-als Termine - Arbeitstage ja, freie Tage nicht -, sie werden hier aus
-`/schichten` gebaut. Aufeinanderfolgende Tage sind ein Eintrag.
+- `calendar.kalender_arbeit`: was aus dem Schichtplan kommt - Arbeitszeit mit
+  Anfahrt und Heimweg, Feiertage, und die freien Tage als ganztaegige Eintraege
+  "Frei" (die App schickt freie Tage nicht als Eintraege, sie werden hier aus
+  `/schichten` gebaut; aufeinanderfolgende Tage sind ein Eintrag). Nur zum
+  Ansehen: geaendert wird der Schichtplan ueber `ha_wecker.kalender_schicht_setzen`.
+- `calendar.kalender_persoenlich`: alles andere - Termine, geblockte Zeit und
+  die Fahrten zu Terminen. Hier laesst sich anlegen, aendern und loeschen; das
+  legt nur einen Auftrag in die Warteschlange des Add-ons, der Termin erscheint
+  (oder verschwindet), wenn das Handy abgeglichen hat. Nichts wird vorab in die
+  Liste gemalt.
 
-Anlegen, aendern und loeschen legen nur einen Auftrag in die Warteschlange des
-Add-ons: der Termin erscheint (oder verschwindet), wenn das Handy abgeglichen
-hat. Nichts wird vorab in die Liste gemalt.
+Welcher Eintrag wohin gehoert, entscheidet `KalenderCoordinator.zur_arbeit`.
 """
 from __future__ import annotations
 
@@ -52,8 +53,8 @@ async def async_setup_entry(
     if isinstance(obj, KalenderCoordinator):
         async_add_entities(
             [
-                KalenderKalender(obj, "termine", "Termine", False),
-                KalenderKalender(obj, "vollstaendig", "Vollständig", True),
+                KalenderKalender(obj, "arbeit", "Arbeit", True),
+                KalenderKalender(obj, "persoenlich", "Persönlich", False),
             ]
         )
 
@@ -110,17 +111,18 @@ def _schluss(ereignis: CalendarEvent) -> datetime:
 class KalenderKalender(KalenderEntity, CalendarEntity):
     """Ein Kalender ueber der Kopie im Add-on."""
 
-    _attr_supported_features = (
-        CalendarEntityFeature.CREATE_EVENT
-        | CalendarEntityFeature.DELETE_EVENT
-        | CalendarEntityFeature.UPDATE_EVENT
-    )
-
     def __init__(
-        self, coordinator: KalenderCoordinator, key: str, name: str, mit_bloecken: bool
+        self, coordinator: KalenderCoordinator, key: str, name: str, arbeit: bool
     ) -> None:
         super().__init__(coordinator, "calendar", key, name)
-        self._mit_bloecken = mit_bloecken
+        self._arbeit = arbeit
+        # Der Kalender "Arbeit" ist nur zum Ansehen: er kommt aus dem Schichtplan
+        if not arbeit:
+            self._attr_supported_features = (
+                CalendarEntityFeature.CREATE_EVENT
+                | CalendarEntityFeature.DELETE_EVENT
+                | CalendarEntityFeature.UPDATE_EVENT
+            )
 
     # --- Lesen --------------------------------------------------------
 
@@ -130,15 +132,15 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
         jetzt = dt_util.now()
         kommend = [
             e
-            for t in self.coordinator.termine(self._mit_bloecken)
+            for t in self.coordinator.termine_fuer(self._arbeit)
             if (e := termin_zu_event(t)) is not None and _schluss(e) > jetzt
         ]
         kommend += [e for e in self._frei() if _schluss(e) > jetzt]
         return min(kommend, key=_anfang, default=None)
 
     def _frei(self) -> list[CalendarEvent]:
-        """Die freien Tage des Schichtplans - nur im vollstaendigen Kalender."""
-        if not self._mit_bloecken:
+        """Die freien Tage des Schichtplans - nur im Kalender "Arbeit"."""
+        if not self._arbeit:
             return []
         return [frei_zu_event(start, schluss) for start, schluss in self.coordinator.frei]
 
@@ -153,14 +155,14 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
         params = {
             "von": str(int(start_date.timestamp() * 1000)),
             "bis": str(int(end_date.timestamp() * 1000)),
+            "blockierungen": "1",       # immer alles holen, geteilt wird hier
         }
-        if self._mit_bloecken:
-            params["blockierungen"] = "1"
         daten = await self.coordinator.async_lesen("/termine", params)
         liste = daten.get("termine")
-        if not isinstance(liste, list):
-            liste = []
-        ereignisse = [e for t in liste if isinstance(t, dict) and (e := termin_zu_event(t)) is not None]
+        liste = [t for t in liste if isinstance(t, dict)] if isinstance(liste, list) else []
+        ereignisse = [
+            e for t in self.coordinator.termine_fuer(self._arbeit, liste) if (e := termin_zu_event(t)) is not None
+        ]
         ereignisse += [e for e in self._frei() if _schluss(e) > start_date and _anfang(e) < end_date]
         return sorted(ereignisse, key=_anfang)
 
@@ -172,6 +174,7 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
         Keine Anfahrt mitschicken: die Adresse genuegt, Anfahrt und Heimweg
         baut die App selbst.
         """
+        self._nur_persoenlich()
         beginn, ende = kwargs["dtstart"], kwargs["dtend"]
         await self.coordinator.async_auftrag(
             "POST",
@@ -186,8 +189,16 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
             },
         )
 
+    def _nur_persoenlich(self) -> None:
+        if self._arbeit:
+            raise HomeAssistantError(
+                "Der Kalender „Arbeit“ kommt aus dem Schichtplan - Termine gehören in „Persönlich“, "
+                "eine Schicht ändert die Aktion „Kalender: Schicht setzen“"
+            )
+
     def _kennung(self, uid: str) -> int:
         """Die Kennung der App aus der uid - und die Absage fuer Eintraege, die die App selbst baut."""
+        self._nur_persoenlich()
         if str(uid).startswith(FREI_UID):
             raise HomeAssistantError(
                 "Freie Tage kommen aus dem Schichtplan - ändern lässt sich das über "

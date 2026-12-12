@@ -1298,8 +1298,8 @@ einem Handy.
 
 | Entitaet | Inhalt |
 |---|---|
-| `calendar.kalender_termine` | nur echte Termine |
-| `calendar.kalender_vollstaendig` | dazu Anfahrt, Heimweg, geblockte Zeit, Arbeitszeit - und die freien Tage des Schichtplans als „Frei" (2.35.0) |
+| `calendar.kalender_persoenlich` | Termine, geblockte Zeit und die Fahrten zu Terminen - hier wird angelegt, geaendert, geloescht (2.37.0) |
+| `calendar.kalender_arbeit` | was aus dem Schichtplan kommt: Arbeitszeit mit Anfahrt und Heimweg, Feiertage, freie Tage als „Frei" - nur zum Ansehen |
 | `sensor.kalender_naechster_termin` | Titel; Attribute Beginn, Ende, Adresse, Fahrzeit |
 | `sensor.kalender_naechster_beginn` | Zeitpunkt |
 | `sensor.kalender_schicht` | heutige Schicht („Fruehdienst", „Frei" ...) |

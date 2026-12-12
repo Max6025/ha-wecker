@@ -81,6 +81,7 @@ ART_ANFAHRT = "block_anfahrt"
 ART_HEIMWEG = "block_heimweg"
 ART_ARBEIT = "info"         # der Eintrag der Arbeitszeit, an dem Anfahrt und Heimweg haengen
 ARTEN_DER_APP = (ART_ANFAHRT, ART_HEIMWEG, ART_ARBEIT)
+QUELLE_ARBEIT = "Arbeitszeit"   # so nennt die App die Quelle ihrer Arbeitszeit-Eintraege
 
 # Schichten (Abschnitt 4.4). "plan" gibt es nur hier: es nimmt einen von Hand
 # gesetzten Eintrag zurueck (die Schnittstelle will dafuer null).
@@ -325,6 +326,31 @@ class KalenderCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if mit_bloecken:
             return alle
         return [t for t in alle if t.get("art") == ART_TERMIN]
+
+    def zur_arbeit(self, termin: dict[str, Any]) -> bool:
+        """Gehoert ein Eintrag in den Kalender "Arbeit" - oder in "Persoenlich"?
+
+        Arbeit ist, was aus dem Schichtplan kommt: die Arbeitszeit selbst und
+        die Feiertage (Art `info`) sowie Anfahrt und Heimweg, die an einer
+        Arbeitszeit haengen. Alles andere ist persoenlich - Termine, geblockte
+        Zeit und die Fahrten zu Terminen. Fehlt der Eintrag, an dem eine Fahrt
+        haengt (er liegt ausserhalb des abgefragten Zeitraums), entscheidet
+        die Quelle "Arbeitszeit".
+        """
+        art = termin.get("art")
+        if art == ART_ARBEIT:
+            return True
+        if art in (ART_ANFAHRT, ART_HEIMWEG):
+            ziel = self.termin(termin.get("gehoert_zu"))
+            if ziel is not None:
+                return ziel.get("art") == ART_ARBEIT
+            return termin.get("quelle") == QUELLE_ARBEIT
+        return False
+
+    def termine_fuer(self, arbeit: bool, liste: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Die Eintraege des einen oder des anderen Kalenders, aus dem Stand oder aus einer abgefragten Liste."""
+        quelle = self.termine(True) if liste is None else liste
+        return [t for t in quelle if self.zur_arbeit(t) == arbeit]
 
     def termin(self, kennung: int) -> dict[str, Any] | None:
         return next((t for t in self.termine(True) if t.get("id") == kennung), None)

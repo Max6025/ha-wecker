@@ -33,6 +33,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_WEBHOOK_ID, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -290,6 +291,12 @@ async def _setup_kalender(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await coordinator.async_config_entry_first_refresh()
     hass.data[DOMAIN][entry.entry_id] = coordinator
     entry.async_on_unload(coordinator.nachfassen_abbrechen)
+    # Bis 2.36 hiessen die Kalender "Termine" und "Vollstaendig"; seit 2.37.0 gibt es "Arbeit" und
+    # "Persoenlich". Die alten Eintraege blieben sonst als tote Entitaeten stehen.
+    registry = er.async_get(hass)
+    for alt in ("termine", "vollstaendig"):
+        if kennung := registry.async_get_entity_id("calendar", DOMAIN, f"{entry.entry_id}_{alt}"):
+            registry.async_remove(kennung)
     kalender_dienste(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_KALENDER)
 

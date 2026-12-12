@@ -231,13 +231,12 @@ async def test_kalender_entitaeten(hass: HomeAssistant, aioclient_mock, freezer)
     abgleich = hass.states.get("sensor.kalender_letzter_abgleich")
     assert abgleich.state == "2026-12-14T06:56:00+00:00" and abgleich.attributes["app"] == "2026.12.12"
 
-    # Zwei Kalender: der eine nur mit echten Terminen, der andere mit allem
-    termine = hass.states.get("calendar.kalender_termine")
-    assert termine.attributes["message"] == "Zahnarzt"
-    assert termine.attributes["location"] == "Hauptstr. 3, 82515 Wolfratshausen"
-    assert termine.state == "off"          # er laeuft noch nicht
-    voll = hass.states.get("calendar.kalender_vollstaendig")
-    assert voll.attributes["message"] == "Anfahrt"
+    # Zwei Kalender: Persoenlich (Termine samt ihrer Anfahrt) und Arbeit (hier nur die freien Tage)
+    privat = hass.states.get("calendar.kalender_persoenlich")
+    assert privat.attributes["message"] == "Anfahrt" and privat.state == "off"      # sie laeuft noch nicht
+    arbeit = hass.states.get("calendar.kalender_arbeit")
+    assert arbeit.attributes["message"] == "Frei" and arbeit.attributes["start_time"] == "2026-12-16 00:00:00"
+    assert hass.states.get("calendar.kalender_termine") is None
 
     # Die Listen kommen in einem Zug mit Blockierungen
     assert ("/termine?blockierungen=1", None) in rufe(aioclient_mock, "get")
@@ -275,8 +274,8 @@ async def test_kalender_handy_lange_still(hass: HomeAssistant, aioclient_mock, f
     assert hass.states.get("sensor.kalender_schicht").state == "Frühdienst"
     assert hass.states.get("binary_sensor.kalender_arbeitet").state == "on"
     assert hass.states.get("sensor.kalender_schichtplan").state == "6"
-    assert hass.states.get("calendar.kalender_termine").attributes["message"] == "Zahnarzt"
-    assert hass.states.get("calendar.kalender_vollstaendig").state != "unavailable"
+    assert hass.states.get("calendar.kalender_persoenlich").attributes["message"] == "Anfahrt"
+    assert hass.states.get("calendar.kalender_arbeit").state != "unavailable"
     assert hass.states.get("binary_sensor.kalender_handy_frisch").state == "off"
     assert hass.states.get("sensor.kalender_wartende_auftraege").state == "2"
     assert hass.states.get("sensor.kalender_letzter_abgleich").state == "2026-12-14T06:56:00+00:00"
@@ -327,8 +326,8 @@ async def test_kalender_nachtschicht_ueber_mitternacht(hass: HomeAssistant, aioc
     assert hass.states.get("sensor.kalender_schicht").state == "Nachtdienst"
     assert hass.states.get("sensor.kalender_dienstbeginn").state == "2026-12-15T20:40:00+00:00"
     assert hass.states.get("sensor.kalender_dienstende").state == "2026-12-16T05:00:00+00:00"
-    # Heute und morgen frei: der vollstaendige Kalender steht auf "Frei", und zwar an
-    voll = hass.states.get("calendar.kalender_vollstaendig")
+    # Heute und morgen frei: der Kalender "Arbeit" steht auf "Frei", und zwar an
+    voll = hass.states.get("calendar.kalender_arbeit")
     assert voll.state == "on" and voll.attributes["message"] == "Frei" and voll.attributes["all_day"] is True
     assert voll.attributes["start_time"] == "2026-12-16 00:00:00" and voll.attributes["end_time"] == "2026-12-18 00:00:00"
     assert hass.states.get("binary_sensor.kalender_arbeitet").state == "on"
@@ -351,7 +350,7 @@ async def test_kalender_zeitraum_abfragen(hass: HomeAssistant, aioclient_mock, f
     antwort = await hass.services.async_call(
         "calendar", "get_events",
         {
-            "entity_id": ["calendar.kalender_termine", "calendar.kalender_vollstaendig"],
+            "entity_id": ["calendar.kalender_persoenlich", "calendar.kalender_arbeit"],
             "start_date_time": "2026-12-14T00:00:00+01:00",
             "end_date_time": "2026-12-31T00:00:00+01:00",
         },
@@ -359,24 +358,22 @@ async def test_kalender_zeitraum_abfragen(hass: HomeAssistant, aioclient_mock, f
     )
     von, bis = _ms("2026-12-14T00:00:00+01:00"), _ms("2026-12-31T00:00:00+01:00")
     pfade = [p for p, _ in rufe(aioclient_mock, "get")]
-    assert f"/termine?von={von}&bis={bis}" in pfade
-    assert f"/termine?von={von}&bis={bis}&blockierungen=1" in pfade
-    ereignisse = antwort["calendar.kalender_vollstaendig"]["events"]
+    assert f"/termine?von={von}&bis={bis}&blockierungen=1" in pfade      # immer alles, geteilt wird in der Integration
+    ereignisse = antwort["calendar.kalender_persoenlich"]["events"]
     assert ereignisse[1] == {
         "start": "2026-12-14T16:00:00+01:00", "end": "2026-12-14T17:00:00+01:00",
         "summary": "Zahnarzt", "description": "Versichertenkarte",
         "location": "Hauptstr. 3, 82515 Wolfratshausen",
     }
-    # Die freien Tage des Schichtplans stehen als ganztaegige Eintraege dabei: der 16. und 17.
-    # als ein Block, der 22. fuer sich - das Wochenende ohne Eintrag nicht
-    assert [(e["start"], e["end"]) for e in ereignisse if e["summary"] == "Frei"] == [
-        ("2026-12-16", "2026-12-18"), ("2026-12-22", "2026-12-23"),
-    ]
-    assert [e["summary"] for e in ereignisse] == ["Anfahrt", "Zahnarzt", "Frei", "Urlaub", "Frei"]
+    # Persoenlich: der Termin mit seiner Anfahrt und der Urlaub - kein freier Tag des Schichtplans
+    assert [e["summary"] for e in ereignisse] == ["Anfahrt", "Zahnarzt", "Urlaub"]
     # Zwei Tage Urlaub: Ende ist in Home Assistant der Tag danach
-    assert ereignisse[3]["start"] == "2026-12-21" and ereignisse[3]["end"] == "2026-12-23"
-    # Im Kalender "Termine" steht kein freier Tag (das gespielte Add-on filtert nicht, darum die Anfahrt)
-    assert "Frei" not in [e["summary"] for e in antwort["calendar.kalender_termine"]["events"]]
+    assert ereignisse[2]["start"] == "2026-12-21" and ereignisse[2]["end"] == "2026-12-23"
+    # Arbeit: die freien Tage als ganztaegige Eintraege - der 16. und 17. als ein Block, der 22. fuer
+    # sich, das Wochenende ohne Eintrag nicht
+    assert [(e["summary"], e["start"], e["end"]) for e in antwort["calendar.kalender_arbeit"]["events"]] == [
+        ("Frei", "2026-12-16", "2026-12-18"), ("Frei", "2026-12-22", "2026-12-23"),
+    ]
 
 
 def test_ganztags_ende() -> None:
@@ -413,7 +410,7 @@ async def test_kalender_termin_anlegen(hass: HomeAssistant, aioclient_mock, free
     await hass.services.async_call(
         "calendar", "create_event",
         {
-            "entity_id": "calendar.kalender_termine", "summary": "Impfpass",
+            "entity_id": "calendar.kalender_persoenlich", "summary": "Impfpass",
             "start_date_time": "2026-12-20T15:00:00+01:00", "end_date_time": "2026-12-20T16:00:00+01:00",
             "location": "Hauptstr. 3",
         },
@@ -437,7 +434,7 @@ async def test_kalender_termin_anlegen(hass: HomeAssistant, aioclient_mock, free
     # Ganztaegig: reine Daten, Ende wie in Home Assistant der Tag danach
     await hass.services.async_call(
         "calendar", "create_event",
-        {"entity_id": "calendar.kalender_termine", "summary": "Frei", "start_date": "2026-12-28", "end_date": "2026-12-30"},
+        {"entity_id": "calendar.kalender_persoenlich", "summary": "Frei", "start_date": "2026-12-28", "end_date": "2026-12-30"},
         blocking=True,
     )
     assert rufe(aioclient_mock, "post")[-1][1] == {
@@ -449,7 +446,7 @@ async def test_kalender_termin_aendern_und_loeschen(hass: HomeAssistant, aioclie
     """Aendern und loeschen gehen an die Kennung der App; was die App selbst baut, bleibt unberuehrt."""
     bruecke(aioclient_mock)
     await einrichten(hass, freezer)
-    kalender = hass.data["calendar"].get_entity("calendar.kalender_vollstaendig")
+    kalender = hass.data["calendar"].get_entity("calendar.kalender_persoenlich")
 
     await kalender.async_update_event(
         "42",
@@ -594,6 +591,28 @@ async def test_kalender_abfahrt_und_heimkehr(hass: HomeAssistant, aioclient_mock
     bruecke(aioclient_mock, termine=alle)
     await einrichten(hass, freezer)                                    # Mo 08:00, mitten im Fruehdienst
 
+    # Der Kalender "Arbeit" zeigt die laufende Schicht, "Persoenlich" die Anfahrt zum Zahnarzt
+    arbeit = hass.states.get("calendar.kalender_arbeit")
+    assert arbeit.state == "on" and arbeit.attributes["message"] == "Frühdienst"
+    assert hass.states.get("calendar.kalender_persoenlich").attributes["message"] == "Anfahrt"
+    antwort = await hass.services.async_call(
+        "calendar", "get_events",
+        {"entity_id": ["calendar.kalender_arbeit", "calendar.kalender_persoenlich"],
+         "start_date_time": "2026-12-14T00:00:00+01:00", "end_date_time": "2026-12-15T00:00:00+01:00"},
+        blocking=True, return_response=True,
+    )
+    # (das gespielte Add-on schneidet nicht auf den Zeitraum zu, darum auch die Nachtschicht)
+    assert [e["summary"] for e in antwort["calendar.kalender_arbeit"]["events"]] == [
+        "Anfahrt: Frühdienst", "Frühdienst", "Heimweg: Frühdienst",
+        "Anfahrt: Nachtdienst", "Nachtdienst", "Heimweg: Nachtdienst"]
+    assert [e["summary"] for e in antwort["calendar.kalender_persoenlich"]["events"]] == ["Anfahrt", "Zahnarzt"]
+    # Der Kalender "Arbeit" ist nur zum Ansehen
+    kalender = hass.data["calendar"].get_entity("calendar.kalender_arbeit")
+    assert not kalender.supported_features
+    with pytest.raises(HomeAssistantError, match="Persönlich"):
+        await kalender.async_create_event(summary="x", dtstart=dt_util.now(), dtend=dt_util.now())
+    with pytest.raises(HomeAssistantError):
+        await kalender.async_delete_event("100")
     # Die Anfahrt zum Zahnarzt um 15:38 zaehlt nicht; die naechste zur Arbeit ist morgen Abend
     abfahrt = hass.states.get("sensor.kalender_abfahrt")
     assert abfahrt.state == "2026-12-15T19:50:00+00:00"
