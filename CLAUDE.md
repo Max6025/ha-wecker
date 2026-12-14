@@ -967,6 +967,15 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   und gesucht wird nach der Uhr (naechste Fahrt, die noch nicht vorbei ist), nicht nach dem heutigen Tag.
   Schicht, Dienstbeginn und Dienstende gelten seit 2.36.1 fuer die **laufende Schicht** (`schicht_aktuell`),
   sonst fuer den heutigen Tag - nach Mitternacht in der Nachtschicht also weiter fuer sie, nicht fuer den neuen Tag.
+- **Auf die Arbeitszeit-Eintraege der App ist kein Verlass - der Schichtplan gilt** (2.38.0, 14.12.2026). Am
+  12.12. schickte die App 35 Arbeitszeit-Eintraege (`info`) samt Anfahrt und Heimweg, am 14.12. nur noch die
+  vergangenen (und zwei davon doppelt); alle kommenden Dienste und die Feiertage fehlten, waehrend `/schichten`
+  vollstaendig war. Max: "wieso zeigt Arbeit nicht den Schichtplan an?" Der Kalender "Arbeit" ergaenzt darum
+  aus dem Plan (`aus_dem_schichtplan()`): jeder Arbeitstag, mit dem sich kein Eintrag der App ueberschneidet,
+  und jeder Feiertag ohne Eintrag (uid `schicht-<tag>` / `feiertag-<tag>`). Was die App schickt, geht vor;
+  doppelte Eintraege werden beim Abfragen zusammengelegt. **Abfahrt und Heimkehr lassen sich so nicht
+  ersetzen**: ohne Anfahrt-Eintrag der App bleibt `sensor.kalender_abfahrt` unbekannt (die Fahrzeit kennt nur
+  die App) - und damit bleiben Abfahrt-Seite und Abfahrt-Szene aus. Nicht schaetzen.
 - **Die App nennt freie Tage "Arbeit"** (`titel`, entgegen der Spezifikation). `sensor.kalender_schicht`
   sagt an einem Tag ohne Arbeit darum selbst "Frei" bzw. "Feiertag". Die Art geblockter Zeit heisst
   `block_manuell`, nicht `block`.

@@ -135,8 +135,15 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
             for t in self.coordinator.termine_fuer(self._arbeit)
             if (e := termin_zu_event(t)) is not None and _schluss(e) > jetzt
         ]
-        kommend += [e for e in self._frei() if _schluss(e) > jetzt]
+        kommend += [e for e in self._ergaenzt() if _schluss(e) > jetzt]
         return min(kommend, key=_anfang, default=None)
+
+    def _ergaenzt(self) -> list[CalendarEvent]:
+        """Was nicht als Eintrag von der App kommt: freie Tage, und Dienste und Feiertage, die sie nicht schickt."""
+        if not self._arbeit:
+            return []
+        dienste = [e for t in self.coordinator.aus_dem_schichtplan() if (e := termin_zu_event(t)) is not None]
+        return dienste + self._frei()
 
     def _frei(self) -> list[CalendarEvent]:
         """Die freien Tage des Schichtplans - nur im Kalender "Arbeit"."""
@@ -163,8 +170,16 @@ class KalenderKalender(KalenderEntity, CalendarEntity):
         ereignisse = [
             e for t in self.coordinator.termine_fuer(self._arbeit, liste) if (e := termin_zu_event(t)) is not None
         ]
-        ereignisse += [e for e in self._frei() if _schluss(e) > start_date and _anfang(e) < end_date]
-        return sorted(ereignisse, key=_anfang)
+        ereignisse += [e for e in self._ergaenzt() if _schluss(e) > start_date and _anfang(e) < end_date]
+        # Die App schickt manche Arbeitszeit doppelt (am 14.12.2026 gesehen): gleiche Eintraege nur einmal
+        gesehen: set[tuple[Any, Any, str]] = set()
+        einmal = []
+        for e in sorted(ereignisse, key=_anfang):
+            marke = (e.start, e.end, e.summary)
+            if marke not in gesehen:
+                gesehen.add(marke)
+                einmal.append(e)
+        return einmal
 
     # --- Schreiben: nur Auftraege -------------------------------------
 

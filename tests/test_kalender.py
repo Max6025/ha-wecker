@@ -231,11 +231,13 @@ async def test_kalender_entitaeten(hass: HomeAssistant, aioclient_mock, freezer)
     abgleich = hass.states.get("sensor.kalender_letzter_abgleich")
     assert abgleich.state == "2026-12-14T06:56:00+00:00" and abgleich.attributes["app"] == "2026.12.12"
 
-    # Zwei Kalender: Persoenlich (Termine samt ihrer Anfahrt) und Arbeit (hier nur die freien Tage)
+    # Zwei Kalender: Persoenlich (Termine samt ihrer Anfahrt) und Arbeit. Die App hat hier keine
+    # Arbeitszeit-Eintraege geschickt - der laufende Fruehdienst kommt aus dem Schichtplan
     privat = hass.states.get("calendar.kalender_persoenlich")
     assert privat.attributes["message"] == "Anfahrt" and privat.state == "off"      # sie laeuft noch nicht
     arbeit = hass.states.get("calendar.kalender_arbeit")
-    assert arbeit.attributes["message"] == "Frei" and arbeit.attributes["start_time"] == "2026-12-16 00:00:00"
+    assert arbeit.state == "on" and arbeit.attributes["message"] == "Frühdienst"
+    assert arbeit.attributes["start_time"] == "2026-12-14 05:40:00"
     assert hass.states.get("calendar.kalender_termine") is None
 
     # Die Listen kommen in einem Zug mit Blockierungen
@@ -326,10 +328,9 @@ async def test_kalender_nachtschicht_ueber_mitternacht(hass: HomeAssistant, aioc
     assert hass.states.get("sensor.kalender_schicht").state == "Nachtdienst"
     assert hass.states.get("sensor.kalender_dienstbeginn").state == "2026-12-15T20:40:00+00:00"
     assert hass.states.get("sensor.kalender_dienstende").state == "2026-12-16T05:00:00+00:00"
-    # Heute und morgen frei: der Kalender "Arbeit" steht auf "Frei", und zwar an
+    # ... auch im Kalender "Arbeit": der laufende Dienst (aus dem Schichtplan) geht vor dem freien Tag
     voll = hass.states.get("calendar.kalender_arbeit")
-    assert voll.state == "on" and voll.attributes["message"] == "Frei" and voll.attributes["all_day"] is True
-    assert voll.attributes["start_time"] == "2026-12-16 00:00:00" and voll.attributes["end_time"] == "2026-12-18 00:00:00"
+    assert voll.state == "on" and voll.attributes["message"] == "Nachtdienst"
     assert hass.states.get("binary_sensor.kalender_arbeitet").state == "on"
     freezer.move_to("2026-12-16 05:30:00+00:00")                       # 06:30: vorbei
     async_fire_time_changed(hass)
@@ -338,6 +339,10 @@ async def test_kalender_nachtschicht_ueber_mitternacht(hass: HomeAssistant, aioc
     assert hass.states.get("sensor.kalender_schicht").state == "Frei"
     assert hass.states.get("sensor.kalender_dienstbeginn").state == "unknown"
     assert hass.states.get("sensor.kalender_dienstende").state == "unknown"
+    # Jetzt steht der Kalender "Arbeit" auf "Frei" (heute und morgen), und zwar an
+    voll = hass.states.get("calendar.kalender_arbeit")
+    assert voll.state == "on" and voll.attributes["message"] == "Frei" and voll.attributes["all_day"] is True
+    assert voll.attributes["start_time"] == "2026-12-16 00:00:00" and voll.attributes["end_time"] == "2026-12-18 00:00:00"
 
 
 # --- Kalenderansicht ------------------------------------------------------
@@ -369,9 +374,11 @@ async def test_kalender_zeitraum_abfragen(hass: HomeAssistant, aioclient_mock, f
     assert [e["summary"] for e in ereignisse] == ["Anfahrt", "Zahnarzt", "Urlaub"]
     # Zwei Tage Urlaub: Ende ist in Home Assistant der Tag danach
     assert ereignisse[2]["start"] == "2026-12-21" and ereignisse[2]["end"] == "2026-12-23"
-    # Arbeit: die freien Tage als ganztaegige Eintraege - der 16. und 17. als ein Block, der 22. fuer
-    # sich, das Wochenende ohne Eintrag nicht
+    # Arbeit: die Dienste aus dem Schichtplan (die App hat keine Eintraege dafuer geschickt) und die freien
+    # Tage als ganztaegige Eintraege - der 16. und 17. als ein Block, der 22. fuer sich, das Wochenende nicht
     assert [(e["summary"], e["start"], e["end"]) for e in antwort["calendar.kalender_arbeit"]["events"]] == [
+        ("Frühdienst", "2026-12-14T05:40:00+01:00", "2026-12-14T14:00:00+01:00"),
+        ("Nachtdienst", "2026-12-15T21:40:00+01:00", "2026-12-16T06:00:00+01:00"),
         ("Frei", "2026-12-16", "2026-12-18"), ("Frei", "2026-12-22", "2026-12-23"),
     ]
 
@@ -637,3 +644,32 @@ async def test_kalender_abfahrt_und_heimkehr(hass: HomeAssistant, aioclient_mock
     await hass.async_block_till_done()
     assert hass.states.get("sensor.kalender_abfahrt").state == "unknown"
     assert hass.states.get("sensor.kalender_heimkehr").state == "2026-12-16T05:50:00+00:00"
+
+
+async def test_kalender_arbeit_ergaenzt_aus_dem_schichtplan(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Die App schickt nur manche Dienste als Eintrag (und einen doppelt) - der Rest kommt aus dem Schichtplan."""
+    frueh = termin(100, "Frühdienst", "2026-12-14T05:35:00+01:00", "2026-12-14T13:55:00+01:00", art="info", quelle="Arbeitszeit")
+    doppelt = dict(frueh, id=101)
+    heim = termin(102, "Heimweg: Frühdienst", "2026-12-14T13:55:00+01:00", "2026-12-14T14:45:00+01:00",
+                  art="block_heimweg", gehoert_zu=100, quelle="Arbeitszeit")
+    bruecke(aioclient_mock, termine=[frueh, doppelt, heim, ZAHNARZT])
+    feiertag = dict(schichttag("2026-12-25", "frei", "Arbeit"), feiertag="1. Weihnachtsfeiertag")
+    aioclient_mock.get(f"{URL}/schichten", json={"tage": [FRUEH, NACHT, FREI, feiertag]})
+    aioclient_mock._mocks.insert(0, aioclient_mock._mocks.pop())  # noqa: SLF001 - dieser Plan gilt
+    await einrichten(hass, freezer)
+    antwort = await hass.services.async_call(
+        "calendar", "get_events",
+        {"entity_id": "calendar.kalender_arbeit",
+         "start_date_time": "2026-12-14T00:00:00+01:00", "end_date_time": "2026-12-27T00:00:00+01:00"},
+        blocking=True, return_response=True,
+    )
+    assert [(e["summary"], e["start"]) for e in antwort["calendar.kalender_arbeit"]["events"]] == [
+        # der Fruehdienst wie ihn die App schickt (gemeldete Zeit), einmal - nicht noch einmal aus dem Plan
+        ("Frühdienst", "2026-12-14T05:35:00+01:00"),
+        ("Heimweg: Frühdienst", "2026-12-14T13:55:00+01:00"),
+        # den Nachtdienst und den Feiertag schickt sie nicht: aus dem Schichtplan
+        ("Nachtdienst", "2026-12-15T21:40:00+01:00"),
+        ("Frei", "2026-12-16"),
+        ("Feiertag: 1. Weihnachtsfeiertag", "2026-12-25"),
+        ("Frei", "2026-12-25"),
+    ]

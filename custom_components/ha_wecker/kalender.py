@@ -82,6 +82,7 @@ ART_HEIMWEG = "block_heimweg"
 ART_ARBEIT = "info"         # der Eintrag der Arbeitszeit, an dem Anfahrt und Heimweg haengen
 ARTEN_DER_APP = (ART_ANFAHRT, ART_HEIMWEG, ART_ARBEIT)
 QUELLE_ARBEIT = "Arbeitszeit"   # so nennt die App die Quelle ihrer Arbeitszeit-Eintraege
+QUELLE_SCHICHTPLAN = "Schichtplan"   # hier aus /schichten ergaenzt, siehe aus_dem_schichtplan
 
 # Schichten (Abschnitt 4.4). "plan" gibt es nur hier: es nimmt einen von Hand
 # gesetzten Eintrag zurueck (die Schnittstelle will dafuer null).
@@ -351,6 +352,50 @@ class KalenderCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Die Eintraege des einen oder des anderen Kalenders, aus dem Stand oder aus einer abgefragten Liste."""
         quelle = self.termine(True) if liste is None else liste
         return [t for t in quelle if self.zur_arbeit(t) == arbeit]
+
+    def aus_dem_schichtplan(self) -> list[dict[str, Any]]:
+        """Dienste und Feiertage aus `/schichten`, fuer die die App keinen eigenen Eintrag geschickt hat.
+
+        Verlassen kann man sich nur auf den Schichtplan: am 14.12.2026 schickte
+        die App ihre Arbeitszeit-Eintraege (Art `info`, mit Anfahrt und
+        Heimweg) nur noch fuer vergangene Tage, alle kommenden Dienste und die
+        Feiertage fehlten - der Kalender "Arbeit" zeigte nur "Frei". Darum
+        wird hier ergaenzt, was im Plan steht und in den Eintraegen fehlt.
+        Was die App selbst schickt, geht vor (nur dort haengen die Fahrten
+        dran); ein Dienst gilt als vorhanden, wenn sich ein Arbeitszeit-Eintrag
+        mit ihm ueberschneidet. Die Form ist die eines Termins der App, die
+        Kennung `schicht-<tag>` bzw. `feiertag-<tag>`.
+        """
+        vorhanden = [t for t in self.termine(True) if t.get("art") == ART_ARBEIT]
+        zeiten = [
+            (b, e) for t in vorhanden if not t.get("ganztags")
+            if (b := _ms(zeitpunkt(t, "beginn"))) is not None and (e := _ms(zeitpunkt(t, "ende"))) is not None
+        ]
+        feiertage = {tage[0] for t in vorhanden if t.get("ganztags") and (tage := ganztags_tage(t)) is not None}
+        ergebnis: list[dict[str, Any]] = []
+        for tag in self.schichten:
+            kennung = str(tag.get("tag") or "")
+            beginn, ende = _ms(zeitpunkt(tag, "beginn")), _ms(zeitpunkt(tag, "ende"))
+            if tag.get("arbeitstag") and beginn is not None and ende is not None:
+                if not any(b < ende and e > beginn for b, e in zeiten):
+                    ergebnis.append({
+                        "id": f"schicht-{kennung}", "titel": str(tag.get("titel") or "Arbeit"),
+                        "beginn": beginn, "ende": ende, "ganztags": False,
+                        "art": ART_ARBEIT, "quelle": QUELLE_SCHICHTPLAN,
+                    })
+            if tag.get("feiertag"):
+                try:
+                    datum = date.fromisoformat(kennung)
+                except ValueError:
+                    continue
+                if datum not in feiertage:
+                    ergebnis.append({
+                        "id": f"feiertag-{kennung}", "titel": f"Feiertag: {tag['feiertag']}",
+                        "beginn": _ms(dt_util.start_of_local_day(datum)),
+                        "ende": _ms(dt_util.start_of_local_day(datum + timedelta(days=1))),
+                        "ganztags": True, "art": ART_ARBEIT, "quelle": QUELLE_SCHICHTPLAN,
+                    })
+        return ergebnis
 
     def termin(self, kennung: int) -> dict[str, Any] | None:
         return next((t for t in self.termine(True) if t.get("id") == kennung), None)
