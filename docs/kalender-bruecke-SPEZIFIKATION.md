@@ -3,7 +3,7 @@
 Vollständige Beschreibung des Add-ons `kalender_bruecke` für Home Assistant.
 Gedacht als Vorlage für die Anbindung an eine bestehende Custom Integration.
 
-**Fassung der Schnittstelle: 1** (`api: 1` in jeder Status-Antwort)
+**Fassung der Schnittstelle: 1** · **Add-on 1.0.1** (`api: 1` in jeder Status-Antwort)
 
 ---
 
@@ -82,7 +82,7 @@ Enthaltene Dateien:
 | Datei | Inhalt |
 |---|---|
 | `config.yaml` | Add-on-Manifest, Optionen, Port |
-| `Dockerfile` | Alpine + Python 3 + aiohttp |
+| `Dockerfile` | Basisbild + Python 3 + `py3-aiohttp` aus dem Paketverwalter. `BUILD_FROM` hat eine Vorgabe, weil der Supervisor sie seit 2026.12 nicht mehr mitgibt. |
 | `run.sh` | Startskript, liest die Optionen über bashio |
 | `bruecke.py` | der gesamte Dienst |
 
@@ -106,7 +106,7 @@ aufbewahrung_tage: 30                        # 1–365
 | Datenbank | `/config/kalender_bruecke.sqlite` (SQLite, überlebt Neustart und Update) |
 | Ingress | nein — die App muss den Port direkt erreichen |
 | Start | `services`, `boot: auto` |
-| Architekturen | `aarch64`, `amd64`, `armv7` |
+| Architekturen | `aarch64`, `amd64` |
 
 ### 2.4 Datenbankschema
 
