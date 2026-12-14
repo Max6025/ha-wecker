@@ -1,6 +1,14 @@
-/* Strichsymbole und die 30 Kategoriebilder, unveraendert aus dem Mockup. */
+/* Strichsymbole und die 30 Kategoriebilder aus dem Mockup; seit 2.13 dazu die Symbole fuer Stoppuhr und Timer. */
 /* ===================== Strichsymbole der Oberfläche ===================== */
 var ICONS={
+ /* Stoppuhr und Timer (App 2.13) */
+ stoppuhr:'<circle cx="12" cy="13.6" r="7"/><path d="M12 13.6V9.8"/><path d="M9.8 3h4.4M12 3v3.6M18 7.2l1.5-1.5"/>',
+ timer:'<path d="M7 3.4h10M7 20.6h10"/><path d="M8 3.4c0 4.6 4 5.2 4 8.6s-4 4-4 8.6M16 3.4c0 4.6-4 5.2-4 8.6s4 4 4 8.6"/>',
+ flagge:'<path d="M6 20.4V4.4"/><path d="M6 4.8h11l-2.4 3.5 2.4 3.5H6"/>',
+ pause:'<path d="M9 5.6v12.8M15 5.6v12.8"/>',
+ stopp:'<rect x="6.4" y="6.4" width="11.2" height="11.2" rx="2.4"/>',
+ start:'<path d="M8.4 5.4l9.6 6.6-9.6 6.6z"/>',
+ neu:'<path d="M5 12a7 7 0 1 0 2.3-5.2"/><path d="M5 4.4v3.6h3.6"/>',
  wecker:'<path d="M12 4.6a6.4 6.4 0 0 1 6.4 6.4v3.4l1.6 2.8H4l1.6-2.8V11A6.4 6.4 0 0 1 12 4.6z"/><path d="M9.6 19.4a2.4 2.4 0 0 0 4.8 0"/><path d="M3.4 5.2 6 3M20.6 5.2 18 3"/>',
  regler:'<path d="M6 3.6v6M6 14.4v6M12 3.6v3.2M12 11.8v8.6M18 3.6v8.6M18 17.4v3"/><circle cx="6" cy="12" r="2.4"/><circle cx="12" cy="9.4" r="2.4"/><circle cx="18" cy="15" r="2.4"/>',
  schild:'<path d="M4 7h16M4 12h16M4 17h9.5"/>',

@@ -48,7 +48,28 @@ $("#ringDate").textContent=DLONG[n.getDay()]+", "+n.getDate()+". "+MON[n.getMont
 var sn=$("#ringSnooze");
 sn.textContent=w.snooze?("Schlummern · "+w.snooze+" Min"):"Schlummern aus";
 sn.disabled=!w.snooze; sn.style.opacity=w.snooze?1:.45;
-sn.addEventListener("click",function(){ if(A)A.schlummern(); });
+sn.addEventListener("click",function(){ if(!A)return; if(w.timer)A.nochmal(); else A.schlummern(); });
+
+/* Abgelaufener Timer (seit 2.13): dieselbe Seite, aber die Zeit laeuft ins Minus,
+   bis man abschaltet (Max, 14.12.2026), und statt Schlummern gibt es "Nochmal". */
+function dauerText(s){
+ var std=Math.floor(s/3600), min=Math.floor(s/60)%60, sek=s%60;
+ return (std?std+":"+pad(min):pad(min))+":"+pad(sek);
+}
+if(w.timer){
+ var ende=w.timer.ende||Date.now(), e=new Date(ende), zeit=$("#ringTime"), letzte=-1;
+ $("#ring").style.setProperty("--rc","#FF9A4D");
+ $("#ringKicker").textContent="Timer abgelaufen";
+ $("#ringChip").innerHTML=icon("timer",22,1.8)+"Timer";
+ $("#ringDate").textContent="abgelaufen um "+pad(e.getHours())+":"+pad(e.getMinutes())+" Uhr";
+ sn.textContent="Nochmal · "+dauerText(w.timer.grund||0);
+ sn.disabled=!w.timer.grund; sn.style.opacity=w.timer.grund?1:.45;
+ var ueber=function(){
+  var s=Math.max(0,Math.floor((Date.now()-ende)/1000));
+  if(s!==letzte){ letzte=s; zeit.textContent="\u2212"+dauerText(s); zeit.classList.toggle("lang",s>=3600); }
+ };
+ ueber(); setInterval(ueber,200);
+}
 
 var knob=$("#knob"),slider=$("#slider"),fill=$("#sliderFill"),dragging=false,startX=0,maxX=0,fertig=false;
 function resetKnob(){knob.style.left="6px";fill.style.width="0px"}

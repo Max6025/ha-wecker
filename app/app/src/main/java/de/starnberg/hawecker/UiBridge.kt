@@ -81,6 +81,35 @@ class UiBridge(private val act: MainActivity) {
         }
     }
 
+    // ---- Timer (Kurzzeit.kt): jede Bedienung antwortet mit dem neuen Stand
+
+    @JavascriptInterface
+    fun timer(): String = Kurzzeit.json(ctx)
+
+    @JavascriptInterface
+    fun timerStarten(sekunden: Int): String {
+        Kurzzeit.starten(ctx, sekunden)
+        return Kurzzeit.json(ctx)
+    }
+
+    @JavascriptInterface
+    fun timerPause(): String {
+        Kurzzeit.pause(ctx)
+        return Kurzzeit.json(ctx)
+    }
+
+    @JavascriptInterface
+    fun timerWeiter(): String {
+        Kurzzeit.weiter(ctx)
+        return Kurzzeit.json(ctx)
+    }
+
+    @JavascriptInterface
+    fun timerAbbrechen(): String {
+        Kurzzeit.beenden(ctx)
+        return Kurzzeit.json(ctx)
+    }
+
     @JavascriptInterface
     fun berechtigung(name: String) = act.runOnUiThread { act.berechtigung(name) }
 }

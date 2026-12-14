@@ -297,7 +297,7 @@ function closeSheet(s){var e=$(s);e.classList.remove("on");e.setAttribute("aria-
 window.zurueck=function(){
  var offen=$$(".sheet.on");
  if(!offen.length){
-  if($("#v-settings").classList.contains("on")){ show("alarms"); return true; }
+  if(!$("#v-alarms").classList.contains("on")){ show("alarms"); return true; }
   return false;
  }
  offen.sort(function(a,b){return (parseInt(getComputedStyle(b).zIndex)||0)-(parseInt(getComputedStyle(a).zIndex)||0)});
@@ -684,6 +684,317 @@ function klickTon(){
  }catch(e){}
 }
 
+/* ===================== Stoppuhr und Timer (seit 2.13) ===================== */
+/* Zeiten haengen an der Uhr, nicht an einem Zaehler: Stoppuhr und Timer laufen
+   weiter, waehrend eine andere Seite offen oder die App zu ist.
+   Die Stoppuhr lebt nur in der Seite (gemerkt im localStorage). Der Timer liegt
+   im Backend (Kurzzeit.kt), denn er muss auch bei geschlossener App klingeln;
+   abgelaufen oeffnet Android die Weckruf-Seite (ring.html), nicht diese hier. */
+function zeitTeile(ms){
+ var hs=Math.floor(ms/10), s=Math.floor(hs/100), std=Math.floor(s/3600);
+ return {g:(std?std+":":"")+pad(Math.floor(s/60)%60)+":"+pad(s%60), k:","+pad(hs%100), lang:std>0};
+}
+function zeitText(ms){ var t=zeitTeile(ms); return t.g+t.k }
+function uhrText(t){ var d=new Date(t); return pad(d.getHours())+":"+pad(d.getMinutes()) }
+function reiterPunkt(v,an){ var b=$('#nav button[data-v="'+v+'"]'); if(b)b.classList.toggle("aktiv",!!an) }
+function rundInhalt(el,symbol,text,gross){
+ el.innerHTML='<span class="kreis">'+icon(symbol,gross?32:24,gross?2:1.8)+'</span><span>'+esc(text)+'</span>';
+}
+
+/* Ring: Mitte 140/140, Halbmesser 118. Der Bogen laeuft im Uhrzeigersinn ab 12 Uhr. */
+var RING_R=118, RING_U=2*Math.PI*RING_R;
+function striche(el){
+ var s="";
+ for(var i=0;i<60;i++){
+  var lang=i%5===0, a=i*6*Math.PI/180, r1=lang?93:99, r2=105;
+  s+='<line'+(lang?' class="lang"':'')+' x1="'+(140+r1*Math.sin(a)).toFixed(2)+'" y1="'+(140-r1*Math.cos(a)).toFixed(2)+
+   '" x2="'+(140+r2*Math.sin(a)).toFixed(2)+'" y2="'+(140-r2*Math.cos(a)).toFixed(2)+'"/>';
+ }
+ el.innerHTML=s;
+}
+function ringStellen(bogen,kopf,f){
+ f=Math.max(0,Math.min(1,f));
+ bogen.style.strokeDasharray=(f*RING_U).toFixed(1)+" "+(RING_U+20).toFixed(1);
+ var a=f*2*Math.PI;
+ kopf.setAttribute("cx",(140+RING_R*Math.sin(a)).toFixed(2));
+ kopf.setAttribute("cy",(140-RING_R*Math.cos(a)).toFixed(2));
+}
+striche($("#sw-striche")); striche($("#tm-striche"));
+
+/* ---------- Stoppuhr ---------- */
+/* seit = Uhrzeit des letzten Starts, summe = davor gelaufene Zeit; so ueberlebt
+   der Lauf auch, wenn Android die Seite im Hintergrund wegraeumt. */
+var SW={laeuft:false,seit:0,summe:0,runden:[]};
+var SW_MERKER="hawecker_stoppuhr";
+function swSichern(){ try{ localStorage.setItem(SW_MERKER,JSON.stringify(SW)); }catch(e){} }
+(function(){
+ try{
+  var n=JSON.parse(localStorage.getItem(SW_MERKER)||"null");
+  if(!n||typeof n.summe!=="number"||!Array.isArray(n.runden))return;
+  SW.summe=Math.max(0,n.summe); SW.laeuft=!!n.laeuft;
+  /* eine Startzeit in der Zukunft gibt es nur nach einer verstellten Uhr */
+  SW.seit=Math.min(+n.seit||0,Date.now());
+  SW.runden=n.runden.filter(function(x){ return x&&x.zeit>0&&x.gesamt>0 });
+ }catch(e){}
+})();
+function swJetzt(){ return Math.floor((SW.summe+(SW.laeuft?Date.now()-SW.seit:0))/10)*10 }
+function swLetzte(){ return SW.runden.length?SW.runden[SW.runden.length-1].gesamt:0 }
+function swLaengste(){ var m=0; SW.runden.forEach(function(x){ if(x.zeit>m)m=x.zeit }); return m }
+function swZeit(){
+ var jetzt=swJetzt(), t=zeitTeile(jetzt), lauf=jetzt-swLetzte();
+ $("#sw-gross").textContent=t.g; $("#sw-klein").textContent=t.k;
+ $("#sw-zeit").classList.toggle("lang",t.lang);
+ $("#sw-runde").textContent="Runde "+(SW.runden.length+1)+" · "+zeitText(lauf);
+ /* der Bogen ist der Sekundenzeiger: eine Umdrehung je Minute */
+ ringStellen($("#sw-bogen"),$("#sw-kopf"),(jetzt%60000)/60000);
+ var rz=$("#sw-akt-rz"), gz=$("#sw-akt-gz"), b=$("#sw-akt-balken");
+ if(rz)rz.textContent=zeitText(lauf);
+ if(gz)gz.textContent=zeitText(jetzt);
+ if(b){ var m=swLaengste(); b.style.width=Math.min(100,m?lauf/m*100:(lauf%60000)/600)+"%"; }
+}
+function swZeichnen(frisch){
+ var jetzt=swJetzt(), null_=!SW.laeuft&&jetzt===0, n=SW.runden.length;
+ var min=-1,max=-1;
+ SW.runden.forEach(function(x,i){
+  if(min<0||x.zeit<SW.runden[min].zeit)min=i;
+  if(max<0||x.zeit>SW.runden[max].zeit)max=i;
+ });
+ $("#sw-sub").textContent=null_?"Bereit":(SW.laeuft?"Läuft":"Angehalten");
+ $("#sw-blatt").classList.toggle("null",null_);
+
+ var runde=$("#sw-k-runde"), haupt=$("#sw-k-haupt"), neu=$("#sw-k-neu");
+ runde.disabled=!SW.laeuft;
+ neu.disabled=SW.laeuft||null_;
+ haupt.classList.toggle("stopp",SW.laeuft);
+ rundInhalt(haupt,SW.laeuft?"stopp":"start",SW.laeuft?"Stopp":(null_?"Start":"Weiter"),true);
+
+ /* Liste: oben die laufende Runde, darunter die fertigen, neueste zuerst.
+    Der Balken zeigt die Rundenzeit im Verhaeltnis zur laengsten Runde. */
+ var zeilen=[], laengste=n?SW.runden[max].zeit:0, marken=n>=2&&SW.runden[min].zeit!==SW.runden[max].zeit;
+ if(!null_){
+  zeilen.push('<div class="rzeile"><span class="rnr">'+pad(n+1)+'</span><span class="rbalken"><i class="akt" id="sw-akt-balken"></i></span>'+
+   '<span class="rz" id="sw-akt-rz"></span><span class="gz" id="sw-akt-gz"></span></div>');
+ }
+ for(var i=n-1;i>=0;i--){
+  var x=SW.runden[i], art=marken&&i===min?"gut":(marken&&i===max?"schlecht":""),
+      wort=art==="gut"?", schnellste Runde":(art==="schlecht"?", langsamste Runde":"");
+  zeilen.push('<div class="rzeile'+(frisch&&i===n-1?" frisch":"")+'" aria-label="Runde '+(i+1)+wort+'"><span class="rnr">'+pad(i+1)+
+   '</span><span class="rbalken"><i class="'+art+'" style="width:'+Math.max(4,x.zeit/laengste*100).toFixed(1)+'%"></i></span>'+
+   '<span class="rz">'+zeitText(x.zeit)+'</span><span class="gz">'+zeitText(x.gesamt)+'</span></div>');
+ }
+ $("#sw-liste").innerHTML=zeilen.join("");
+ $("#sw-rkopf").hidden=!zeilen.length;
+ reiterPunkt("stopwatch",SW.laeuft);
+ swZeit();
+}
+$("#sw-k-haupt").addEventListener("click",function(){
+ if(SW.laeuft){ SW.summe+=Date.now()-SW.seit; SW.laeuft=false; }
+ else{ SW.seit=Date.now(); SW.laeuft=true; }
+ haptik(14); swSichern(); swZeichnen(); zeitTaktStarten();
+});
+$("#sw-k-runde").addEventListener("click",function(){
+ if(!SW.laeuft)return;
+ var jetzt=swJetzt(), zeit=jetzt-swLetzte();
+ if(zeit<=0)return;
+ SW.runden.push({zeit:zeit,gesamt:jetzt});
+ haptik(10); swSichern(); swZeichnen(true);
+});
+$("#sw-k-neu").addEventListener("click",function(){
+ if(SW.laeuft||swJetzt()===0)return;
+ SW.summe=0; SW.seit=0; SW.runden=[];
+ haptik(14); swSichern(); swZeichnen();
+});
+rundInhalt($("#sw-k-runde"),"flagge","Runde");
+rundInhalt($("#sw-k-neu"),"neu","Zurücksetzen");
+
+/* ---------- Timer ---------- */
+/* zustand: neu | laeuft | pause | fertig. "fertig" heisst: er klingelt gerade
+   auf der Weckruf-Seite; hier sieht das aus wie "neu".
+   Ohne Bruecke (Vorschau am Rechner) laeuft der Timer nur in der Seite. */
+var TM={zustand:"neu",wahl:600,dauer:0,grund:0,ende:0,rest:0,zuletzt:[]};
+var TM_ECHT=!!(A&&A.timer);
+if(!TM_ECHT)TM.zuletzt=[180,1200,2700];
+function tmRuf(name,wert){
+ try{
+  var n=JSON.parse(wert===undefined?A[name]():A[name](wert));
+  TM.zustand=n.zustand; TM.dauer=n.dauer; TM.grund=n.grund; TM.ende=n.ende; TM.rest=n.rest; TM.zuletzt=n.zuletzt||[];
+ }catch(e){}
+}
+/* Ringfarbe nach dem Anteil der Restzeit an der Gesamtdauer (Max, 14.12.2026, am Beispiel 1 Minute:
+   bis 15 s Rest keine Aenderung, 15 s -> 10 s Uebergang zu Orange, 10 s -> 3 s Uebergang zu Rot).
+   Als Anteile: 25 %, 1/6 und 5 %. Je Farbe zwei Werte fuer den Verlauf des Bogens. */
+var TM_ORANGE_AB=.25, TM_ORANGE_DA=1/6, TM_ROT_DA=.05;
+var TM_FARBEN=[[[169,210,255],[78,151,245]],[[255,201,138],[255,138,60]],[[255,160,146],[240,72,56]]];
+function tmFarbe(f){
+ var von=0,t=0;
+ if(f<=TM_ROT_DA)von=2;
+ else if(f<TM_ORANGE_DA){ von=1; t=(TM_ORANGE_DA-f)/(TM_ORANGE_DA-TM_ROT_DA); }
+ else if(f<TM_ORANGE_AB){ t=(TM_ORANGE_AB-f)/(TM_ORANGE_AB-TM_ORANGE_DA); }
+ var nach=Math.min(2,von+1);
+ function mischen(i){ return TM_FARBEN[von][i].map(function(v,k){ return Math.round(v+(TM_FARBEN[nach][i][k]-v)*t) }).join(",") }
+ var a=mischen(0), b=mischen(1), stufen=$$("#tmVerlauf stop");
+ stufen[0].setAttribute("stop-color","rgb("+a+")"); stufen[1].setAttribute("stop-color","rgb("+b+")");
+ $("#tm-blatt").style.setProperty("--glut","rgba("+b+",.8)");
+ document.documentElement.style.setProperty("--tmfarbe","rgb("+b+")");
+}
+var SCHNELL=[[300,"5 min"],[600,"10 min"],[900,"15 min"],[1800,"30 min"]];
+var WAHL_MAX=23*3600+59*60+59;
+function dauerText(s){
+ var std=Math.floor(s/3600), min=Math.floor(s/60)%60, sek=s%60;
+ return (std?std+":"+pad(min):pad(min))+":"+pad(sek);
+}
+function tmAktiv(){ return TM.zustand==="laeuft"||TM.zustand==="pause" }
+function tmRest(){ return TM.zustand==="laeuft"?TM.ende-Date.now():TM.rest }
+function tmZeitSetzen(s){ var z=$("#tm-zeit"); z.textContent=dauerText(s); z.classList.toggle("lang",s>=3600); }
+/* Auswahl: der Ring ist eine Stunde, der Griff sitzt bei den gewaehlten Minuten */
+function tmWahlZeichnen(){
+ if(tmAktiv())return;
+ tmZeitSetzen(TM.wahl);
+ tmFarbe(1);
+ ringStellen($("#tm-bogen"),$("#tm-kopf"),TM.wahl/3600);
+ $("#tm-blatt").classList.toggle("null",TM.wahl===0);
+ $("#tm-k-haupt").disabled=!TM.wahl;
+ $$("#tm-schnell button").forEach(function(k){ k.setAttribute("aria-pressed",String(+k.dataset.s===TM.wahl)) });
+}
+function tmWaehlen(s){ TM.wahl=Math.max(0,Math.min(WAHL_MAX,s)); tmWahlZeichnen(); }
+function tmZeit(){
+ if(!tmAktiv()||!TM.dauer)return;
+ var rest=Math.max(0,tmRest());
+ tmZeitSetzen(Math.ceil(rest/1000));
+ /* laufend: der Bogen ist die Restzeit und wird kuerzer */
+ ringStellen($("#tm-bogen"),$("#tm-kopf"),rest/TM.dauer);
+ tmFarbe(rest/TM.dauer);
+}
+/* Zuletzt benutzte Dauern (hoechstens drei): antippen startet sofort */
+function tmZuletzt(){
+ $("#tm-zuletzt-titel").hidden=!TM.zuletzt.length;
+ $("#tm-zuletzt").innerHTML=TM.zuletzt.map(function(s){
+  return '<button data-s="'+s+'" aria-label="Timer '+dauerText(s)+' starten">'+icon("start",16,2)+dauerText(s)+'</button>';
+ }).join("");
+}
+function tmZeichnen(){
+ var aktiv=tmAktiv(), pause=TM.zustand==="pause", blatt=$("#tm-blatt"), h=$("#tm-k-haupt");
+ $("#tm-sub").textContent=!aktiv?"Kein Timer aktiv":(pause?"Angehalten":"Läuft · fertig um "+uhrText(TM.ende)+" Uhr");
+ blatt.classList.toggle("griff",!aktiv);
+ if(aktiv)blatt.classList.remove("null");
+ $("#tm-kopf").setAttribute("r",aktiv?6:11);
+ $("#tm-zeit").disabled=aktiv;
+ $("#tm-neu-unten").hidden=aktiv; $("#tm-aktiv-unten").hidden=!aktiv;
+ if(aktiv){ rundInhalt(h,pause?"start":"pause",pause?"Weiter":"Pause",true); h.disabled=false; tmZeit(); }
+ else{ rundInhalt(h,"start","Start",true); tmZuletzt(); tmWahlZeichnen(); }
+ reiterPunkt("timer",TM.zustand==="laeuft");
+}
+function tmStarten(s){
+ if(!s)return;
+ if(TM_ECHT)tmRuf("timerStarten",s);
+ else{
+  TM.grund=s; TM.dauer=s*1000; TM.ende=Date.now()+TM.dauer; TM.zustand="laeuft";
+  TM.zuletzt=[s].concat(TM.zuletzt.filter(function(x){return x!==s})).slice(0,3);
+ }
+ haptik(14); tmZeichnen(); zeitTaktStarten();
+}
+$("#tm-zuletzt").addEventListener("click",function(e){
+ var b=e.target.closest("button"); if(b&&!tmAktiv())tmStarten(+b.dataset.s);
+});
+$("#tm-k-haupt").addEventListener("click",function(){
+ if(!tmAktiv()){ tmStarten(TM.wahl); return; }
+ if(TM.zustand==="laeuft"){
+  if(TM_ECHT)tmRuf("timerPause"); else{ TM.rest=Math.max(0,TM.ende-Date.now()); TM.zustand="pause"; }
+ }else{
+  if(TM_ECHT)tmRuf("timerWeiter"); else{ TM.ende=Date.now()+TM.rest; TM.zustand="laeuft"; }
+ }
+ haptik(14); tmZeichnen(); zeitTaktStarten();
+});
+$("#tm-k-ab").addEventListener("click",function(){
+ if(TM_ECHT)tmRuf("timerAbbrechen"); else TM.zustand="neu";
+ haptik(14); tmZeichnen();
+});
+
+/* Schnellwahl */
+$("#tm-schnell").innerHTML=SCHNELL.map(function(x){
+ return '<button data-s="'+x[0]+'" aria-pressed="false">'+x[1]+'</button>';
+}).join("");
+$("#tm-schnell").addEventListener("click",function(e){
+ var b=e.target.closest("button"); if(b&&!tmAktiv())tmWaehlen(+b.dataset.s);
+});
+
+/* Am Ring drehen: eine Umdrehung ist eine Stunde, gerastet auf ganze Minuten */
+var zb=$("#tm-zb"), zbZieht=false;
+function zbLage(e){
+ var r=zb.getBoundingClientRect(), dx=e.clientX-(r.left+r.width/2), dy=e.clientY-(r.top+r.height/2);
+ var a=Math.atan2(dx,-dy); if(a<0)a+=2*Math.PI;
+ return {min:Math.round(a/(2*Math.PI)*60), abstand:Math.sqrt(dx*dx+dy*dy)/(r.width/2)};
+}
+zb.addEventListener("pointerdown",function(e){
+ if(tmAktiv())return;
+ var p=zbLage(e), alt=Math.min(60,Math.round(TM.wahl/60));
+ if(p.abstand<.6||p.abstand>1.1)return;           /* nur auf dem Ring, nicht in der Mitte */
+ if(alt<=5&&p.min>=55)p.min=0;                     /* Griff bei null angefasst, knapp links von 12 Uhr */
+ else if(alt>=55&&p.min<=5)p.min=60;
+ zbZieht=true; zb.setPointerCapture(e.pointerId);
+ if(p.min*60!==TM.wahl){ tmWaehlen(p.min*60); klickTon(); }
+ e.preventDefault();
+});
+zb.addEventListener("pointermove",function(e){
+ if(!zbZieht)return;
+ var p=zbLage(e), alt=Math.min(60,Math.round(TM.wahl/60)), min=p.min;
+ if(alt>=45&&min<=15)min=60;                       /* nicht ueber 12 Uhr hinaus springen */
+ else if(alt<=15&&min>=45)min=0;
+ if(min*60!==TM.wahl){ tmWaehlen(min*60); klickTon(); }
+});
+function zbEnde(){ zbZieht=false }
+zb.addEventListener("pointerup",zbEnde);
+zb.addEventListener("pointercancel",zbEnde);
+
+/* Genaue Dauer: Zeit antippen, drei Raeder wie beim Wecker */
+var rad3H=new Rad($("#rad3-h"),23), rad3M=new Rad($("#rad3-m"),59), rad3S=new Rad($("#rad3-s"),59);
+$("#tm-zeit").addEventListener("click",function(){
+ if(tmAktiv())return;
+ rad3H.setzen(Math.floor(TM.wahl/3600)); rad3M.setzen(Math.floor(TM.wahl/60)%60); rad3S.setzen(TM.wahl%60);
+ openSheet("#s-dauer");
+});
+$("#d-cancel").addEventListener("click",function(){ closeSheet("#s-dauer") });
+$("#d-save").addEventListener("click",function(){
+ tmWaehlen(rad3H.wert*3600+rad3M.wert*60+rad3S.wert); closeSheet("#s-dauer");
+});
+
+/* Stand des Timers aus dem Backend holen: beim Oeffnen der App, nach dem
+   Klingeln, und solange er bei null auf die Weckruf-Seite wartet. */
+function tmLaden(){
+ if(!TM_ECHT)return;
+ var vorher=TM.zustand+"|"+TM.ende+"|"+TM.rest+"|"+TM.zuletzt.join(",");
+ tmRuf("timer");
+ if(vorher!==TM.zustand+"|"+TM.ende+"|"+TM.rest+"|"+TM.zuletzt.join(",")) tmZeichnen();
+}
+var tmGefragt=0;
+function tmAbgelaufen(){
+ if(!TM_ECHT){ TM.zustand="neu"; tmZeichnen(); return; }
+ tmZeit();
+ var jetzt=Date.now();
+ if(jetzt-tmGefragt>400){ tmGefragt=jetzt; tmLaden(); }
+}
+
+/* ---------- gemeinsamer Takt, nur solange etwas laeuft ---------- */
+var zeitTaktAn=false;
+function zeitTakt(){
+ if(SW.laeuft)swZeit();
+ if(TM.zustand==="laeuft"){
+  if(TM.ende-Date.now()<=0)tmAbgelaufen(); else tmZeit();
+ }
+ if(SW.laeuft||TM.zustand==="laeuft")requestAnimationFrame(zeitTakt); else zeitTaktAn=false;
+}
+function zeitTaktStarten(){ if(!zeitTaktAn){ zeitTaktAn=true; requestAnimationFrame(zeitTakt); } }
+/* Android meldet: der Timer hat sich geaendert (abgelaufen, gestoppt, "Nochmal") */
+window.timerNeu=function(){ tmLaden(); zeitTaktStarten(); };
+/* Antippen der Timer-Benachrichtigung oeffnet gleich die richtige Seite */
+window.zeigen=function(v){ if($("#v-"+v))show(v); };
+
+if(TM_ECHT)tmRuf("timer");
+if(TM.grund>0)TM.wahl=Math.min(WAHL_MAX,TM.grund);
+swZeichnen();
+tmZeichnen();
+zeitTaktStarten();
+
 /* ===================== Takt und Android-Rueckrufe ===================== */
 var zuletztGeladen=Date.now();
 function tick(){
@@ -704,6 +1015,7 @@ window.aktualisieren=function(erzwingen){
  var nachher=JSON.stringify([S.alarms,S.cats,S.perms,S.sleep]);
  if(erzwingen||vorher!==nachher) renderAlarms();
  if($("#v-settings").classList.contains("on")) renderSettings();
+ tmLaden(); zeitTaktStarten();
 };
 window.setInsets=function(t,r,b,l){
  var s=document.documentElement.style;

@@ -1,0 +1,136 @@
+/* Stoppuhr und Timer ("Zifferblatt", App 2.13): Ergaenzung zur Stilvorlage style.css.
+   Entstanden als bedienbares Mockup, von Max am 14.12.2026 so abgenommen. */
+:root{--gut:#5FE0A8}
+
+/* Leiste mit vier Reitern: nur der aktive traegt Text, ein Punkt zeigt, dass etwas laeuft */
+.nav button{padding:0 15px;gap:0;position:relative;white-space:nowrap}
+.nav button svg{width:21px;height:21px;flex:0 0 auto}
+.nav .nt{max-width:0;margin-left:0;opacity:0;overflow:hidden;
+  transition:max-width .3s cubic-bezier(.3,.8,.3,1), margin-left .3s cubic-bezier(.3,.8,.3,1), opacity .2s ease}
+.nav button[aria-current="page"]{padding:0 18px}
+.nav button[aria-current="page"] .nt{max-width:120px;margin-left:8px;opacity:1}
+.nav button.aktiv::after{content:"";position:absolute;top:9px;right:9px;width:7px;height:7px;border-radius:50%;
+  background:var(--gut);box-shadow:0 0 0 2px rgba(6,14,32,.55)}
+.nav button[data-v="timer"].aktiv::after{background:var(--tmfarbe,#4E97F5)}
+@media (prefers-reduced-motion:reduce){.nav .nt{transition:none}}
+
+/* Eine Anordnung fuer beide Seiten: Blatt, darunter gleich die Tasten, darunter Runden bzw. Auswahl - als ein Block
+   mit festen Abstaenden. Gemessen: Kopf 89px, Leiste samt Rand 82px (--rahmen), alles unter dem Blatt auf der
+   Timer-Seite 292px (--rest). Das Blatt nimmt die Hoehe, die uebrig bleibt; bleibt trotzdem Platz (--frei),
+   steht der Block mittig zwischen Kopf und Leiste. Blatt und Haupttaste stehen dadurch auf Stoppuhr und Timer
+   an derselben Stelle.
+   NICHT die Teile einzeln ueber die Hoehe verteilen (space-between): das war die Fassung, die Max "buggy" nannte -
+   je nach Fenster hingen sie mit verschieden grossen Luecken auseinander. */
+:root{--hoch:100vh;--rest:292px;--auswahl:131px;
+  --rahmen:calc(171px + var(--sat,0px) + var(--sab,0px));
+  --blatt:clamp(170px,min(86vw,var(--hoch) - var(--rahmen) - var(--rest) - 24px),420px);
+  --frei:calc(var(--hoch) - var(--rahmen) - var(--rest) - var(--blatt))}
+@supports (height:100dvh){:root{--hoch:100dvh}}
+.blatt{position:relative;width:var(--blatt);aspect-ratio:1;margin:max(2px,var(--frei)/2) auto 0;container-type:inline-size}
+.blatt.gruen{--glut:rgba(95,224,168,.75)}
+.blatt.blau{--glut:rgba(78,151,245,.8)}   /* der Timer faerbt den Ring gegen Ende selbst um (tmFarbe in app.js) */
+.blatt::before{content:"";position:absolute;inset:11%;border-radius:50%;
+  background:radial-gradient(circle at 50% 22%,rgba(255,255,255,.1),rgba(255,255,255,.025) 68%);
+  border:1px solid rgba(255,255,255,.09);box-shadow:0 30px 50px -30px rgba(0,0,0,.9)}
+.blatt svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.blatt .spur{fill:none;stroke:rgba(255,255,255,.11);stroke-width:8}
+.blatt .bogen{fill:none;stroke-width:8;stroke-linecap:round;filter:drop-shadow(0 0 7px var(--glut))}
+.blatt .kopf{fill:#fff;filter:drop-shadow(0 0 6px var(--glut))}
+.blatt line{stroke:rgba(255,255,255,.2);stroke-width:1.4;stroke-linecap:round}
+.blatt line.lang{stroke:rgba(255,255,255,.55);stroke-width:2}
+.blatt.null .bogen,.blatt.null .kopf{opacity:0}
+.blatt.griff svg{touch-action:none;cursor:grab}
+.blatt.griff .kopf{stroke:rgba(6,14,32,.35);stroke-width:1}
+.blatt.griff.null .kopf{opacity:1}
+.mitte{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  pointer-events:none;text-align:center}
+/* Die Schrift im Zifferblatt waechst mit ihm (Anteile der Blattbreite); die Pixelwerte davor gelten,
+   wo eine WebView die Einheit cqw nicht kennt */
+.mzeit{font-family:var(--display);font-weight:200;font-size:54px;line-height:1;letter-spacing:-2px;
+  font-variant-numeric:tabular-nums;color:var(--ink);padding:0}
+.mzeit{font-size:19.3cqw;letter-spacing:-.7cqw}
+.mzeit.lang{font-size:40px;letter-spacing:-1.2px}
+.mzeit.lang{font-size:14.3cqw;letter-spacing:-.43cqw}
+.mzeit .hundert{font-size:25px;letter-spacing:-.4px;color:var(--dim)}
+.mzeit .hundert{font-size:8.9cqw}
+.mzeit.lang .hundert{font-size:19px}
+.mzeit.lang .hundert{font-size:6.8cqw}
+button.mzeit{pointer-events:auto}
+button.mzeit[disabled]{cursor:default}
+.munten{font-size:13px;font-weight:600;margin-top:8px;color:var(--ink);font-variant-numeric:tabular-nums}
+.munten{font-size:max(13px,4.6cqw);margin-top:2.9cqw}
+
+/* Runde Tasten: links, gross in der Mitte, rechts */
+.steuer{display:flex;justify-content:center;align-items:flex-start;gap:26px;margin-top:22px}
+.rund{display:flex;flex-direction:column;align-items:center;gap:7px;width:80px;padding-top:12px;
+  font-size:11px;font-weight:700;color:var(--dim);white-space:nowrap}
+.rund .kreis{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;color:var(--ink);
+  background:linear-gradient(120deg,rgba(255,255,255,.2),rgba(255,255,255,.07));border:1px solid rgba(255,255,255,.24);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);transition:transform .14s ease, background .2s ease}
+.rund .kreis svg{width:24px;height:24px}
+.rund:active .kreis{transform:scale(.93)}
+.rund.gross{width:96px;padding-top:0;font-size:12px;color:var(--ink)}
+.rund.gross .kreis{width:88px;height:88px;background:var(--accent);border-color:var(--accent);color:#06142E;
+  box-shadow:0 18px 34px -16px rgba(116,180,255,.85)}
+.rund.gross .kreis svg{width:32px;height:32px}
+.rund.gross.stopp .kreis{background:rgba(255,122,107,.15);border:1.5px solid rgba(255,122,107,.6);color:#FF9C8F;box-shadow:none}
+.rund[disabled]{opacity:.35;cursor:not-allowed}
+.rund[disabled]:active .kreis{transform:none}
+
+/* Runden: Nummer, Balken, Rundenzeit, Gesamtzeit */
+.rkopf{display:flex;align-items:center;gap:10px;margin:22px 2px 7px;font-size:10.5px;letter-spacing:1.3px;
+  text-transform:uppercase;color:var(--dim);font-weight:700}
+.rkopf span:first-child{margin-right:auto}
+.rkopf .s1{min-width:64px;text-align:right}
+.rkopf .s2{min-width:58px;text-align:right}
+.rzeile{display:flex;align-items:center;gap:10px;padding:13px 2px;border-top:1px solid rgba(255,255,255,.1);
+  font-size:14.5px;font-weight:600}
+.rzeile.frisch{animation:rundeRein .34s cubic-bezier(.22,1.2,.36,1) both}
+@keyframes rundeRein{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.rzeile.frisch{animation:none}}
+.rnr{width:24px;font-family:var(--display);font-weight:300;font-size:17px;color:var(--dim);font-variant-numeric:tabular-nums}
+.rbalken{flex:1;height:6px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}
+.rbalken i{display:block;height:100%;border-radius:3px;background:rgba(116,180,255,.75)}
+.rbalken i.gut{background:var(--gut)}
+.rbalken i.schlecht{background:#FF8A7B}
+.rbalken i.akt{background:rgba(255,255,255,.88)}
+.rzeile .rz{min-width:64px;text-align:right;font-variant-numeric:tabular-nums}
+.rzeile .gz{min-width:58px;text-align:right;color:var(--dim);font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums}
+
+/* Timer: Schnellwahl (vier) und zuletzt benutzt (drei) als Plaettchen. Beide Gruppen unter der Taste liegen im
+   selben Feld, damit beim Starten nichts springt; "Abbrechen" steht dort, wo vorher die Schnellwahl stand.
+   Das Feld behaelt seine Hoehe (--auswahl), auch solange "Zuletzt" noch leer ist. */
+#v-timer .body{padding-bottom:calc(84px + var(--sab,0px))}
+.unten{display:grid;margin-top:26px;min-height:var(--auswahl)}
+.unten>div{grid-area:1/1;min-width:0}
+.unten>div[hidden]{display:block!important;visibility:hidden}
+#tm-aktiv-unten{align-self:start}
+.chips{display:grid;gap:8px}
+.chips.vier{grid-template-columns:repeat(4,minmax(0,1fr))}
+.chips.drei{grid-template-columns:repeat(3,minmax(0,1fr))}
+.chips button{height:44px;padding:0;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;
+  justify-content:center;gap:6px;background:rgba(255,255,255,.07);border:1px solid var(--line);color:var(--ink);
+  font-variant-numeric:tabular-nums}
+.chips button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#06142E}
+.chips button svg{width:16px;height:16px;color:var(--accent)}
+.leise{display:block;margin:0 auto;height:44px;padding:0 24px;border-radius:999px;font-size:13.5px;font-weight:700;
+  color:#FF9C8F;background:rgba(255,122,107,.1);border:1px solid rgba(255,122,107,.28)}
+
+/* Genaue Dauer: drei Raeder wie beim Wecker */
+.einheiten{display:flex;justify-content:center;gap:22px;padding:0 0 4px}
+.einheiten span{width:84px;text-align:center;font-size:10.5px;letter-spacing:1.3px;text-transform:uppercase;
+  color:var(--dim);font-weight:700}
+.picker.drei .rad{flex:0 0 84px}
+.picker.drei .colon{width:14px;text-align:center}
+
+/* Niedrige Fenster: alles unter dem Blatt etwas knapper, damit das Blatt nicht winzig wird */
+@media (max-height:740px){
+  :root{--rest:256px;--auswahl:123px}
+  .steuer{margin-top:14px}
+  .rund{padding-top:4px}
+  .rund.gross{padding-top:0}
+  .rund.gross .kreis{width:72px;height:72px}
+  .rund.gross .kreis svg{width:28px;height:28px}
+  .unten{margin-top:18px}
+  #tm-neu-unten .sectitle{margin:14px 2px 8px}
+}

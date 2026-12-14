@@ -27,6 +27,10 @@ object Notifications {
     const val CH_SLEEP = "hawecker_sleep_v3"
 
     /** Benachrichtigungs-IDs der Vorwarnungen: Basis plus Wecker-ID. */
+    /** Stille Anzeige des laufenden oder angehaltenen Timers. */
+    const val CH_TIMER = "hawecker_timer"
+    const val TIMER_NOTIF_ID = 4810
+
     const val PRE_NOTIF_BASE = 5000
     const val SLEEP_NOTIF_ID = 4800
 
@@ -63,6 +67,18 @@ object Notifications {
         manager.createNotificationChannel(
             NotificationChannel(CH_SLEEP, "Schlafenszeit", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Stille Anzeige waehrend der Schlafenszeit"
+                setSound(null, null)
+                enableVibration(false)
+                vibrationPattern = null
+                enableLights(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+        )
+
+        manager.createNotificationChannel(
+            NotificationChannel(CH_TIMER, "Timer", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Stille Anzeige, solange ein Timer läuft"
                 setSound(null, null)
                 enableVibration(false)
                 vibrationPattern = null
@@ -126,6 +142,7 @@ object Notifications {
 
     fun buildRinging(ctx: Context, alarm: Alarm): Notification {
         ensureChannels(ctx)
+        if (alarm.id == AlarmReceiver.TIMER_ID) return buildTimerRinging(ctx, alarm)
 
         val full = PendingIntent.getActivity(
             ctx, 900 + alarm.id,
@@ -228,6 +245,88 @@ object Notifications {
     fun cancelPrewarn(ctx: Context, id: Int) {
         VorwarnService.stop(ctx)
         runCatching { nm(ctx).cancel(PRE_NOTIF_BASE + id) }
+    }
+
+    // ------------------------------------------------------------------
+    //  Timer
+    // ------------------------------------------------------------------
+
+    private fun dauerText(sekunden: Long): String {
+        val std = sekunden / 3600
+        val min = sekunden / 60 % 60
+        val sek = sekunden % 60
+        return if (std > 0) String.format(java.util.Locale.GERMANY, "%d:%02d:%02d", std, min, sek)
+        else String.format(java.util.Locale.GERMANY, "%02d:%02d", min, sek)
+    }
+
+    /** Der abgelaufene Timer klingelt: dieselbe Vollbild-Benachrichtigung wie beim Weckruf. */
+    private fun buildTimerRinging(ctx: Context, alarm: Alarm): Notification {
+        val full = PendingIntent.getActivity(
+            ctx, 900 + alarm.id,
+            Intent(ctx, RingActivity::class.java)
+                .putExtra(AlarmReceiver.EXTRA_ID, alarm.id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val grund = Kurzzeit.stand(ctx).grund.toLong()
+        val b = Notification.Builder(ctx, CH_RING)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle("Timer abgelaufen")
+            .setContentText("${dauerText(grund)} · abgelaufen um ${alarm.timeString()} Uhr")
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(full, true)
+            .setContentIntent(full)
+            .addAction(action("Nochmal", broadcast(ctx, 961, AlarmReceiver.ACTION_TIMER_AGAIN, alarm.id)))
+            .addAction(action("Stopp", broadcast(ctx, 962, AlarmReceiver.ACTION_TIMER_STOP, alarm.id)))
+        promote(b, "Timer")
+        return b.build()
+    }
+
+    /**
+     * Stille Anzeige, solange der Timer laeuft oder angehalten ist. Den
+     * Countdown zaehlt das System selbst (Chronometer) - dafuer laeuft kein
+     * Dienst und nichts wird im Takt neu geschickt.
+     */
+    fun showTimer(ctx: Context, s: Kurzzeit.Stand) {
+        ensureChannels(ctx)
+        val laeuft = s.zustand == Kurzzeit.LAEUFT
+        if (!laeuft && s.zustand != Kurzzeit.PAUSE) {
+            cancelTimer(ctx)
+            return
+        }
+        val id = AlarmReceiver.TIMER_ID
+        val b = Notification.Builder(ctx, CH_TIMER)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setCategory(Notification.CATEGORY_STOPWATCH)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(Kurzzeit.zeigen(ctx))
+        if (laeuft) {
+            val um = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(s.ende))
+            b.setContentTitle("Timer · ${dauerText(s.grund.toLong())}")
+                .setContentText("Fertig um $um Uhr")
+                .setShowWhen(true)
+                .setWhen(s.ende)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+                .addAction(action("Pause", broadcast(ctx, 963, AlarmReceiver.ACTION_TIMER_PAUSE, id)))
+        } else {
+            b.setContentTitle("Timer angehalten")
+                .setContentText("Noch ${dauerText((s.rest + 999L) / 1000L)}")
+                .setShowWhen(false)
+                .addAction(action("Weiter", broadcast(ctx, 964, AlarmReceiver.ACTION_TIMER_WEITER, id)))
+        }
+        b.addAction(action("Abbrechen", broadcast(ctx, 962, AlarmReceiver.ACTION_TIMER_STOP, id)))
+        runCatching { nm(ctx).notify(TIMER_NOTIF_ID, b.build()) }
+    }
+
+    fun cancelTimer(ctx: Context) {
+        runCatching { nm(ctx).cancel(TIMER_NOTIF_ID) }
     }
 
     // ------------------------------------------------------------------

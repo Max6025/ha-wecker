@@ -91,6 +91,17 @@ ha-wecker/
   ein kurzer Dienst, davor nichts. Schlafenszeit, „heute ueberspringen"
 - Ueberlebt Neustart (BOOT_COMPLETED), Zeit- und Zeitzonenwechsel
 
+**Stoppuhr und Timer** (seit 2.13, eigene Seiten in der Leiste unten)
+- Stoppuhr mit Hundertsteln und Runden (Balken je Runde, schnellste gruen, langsamste rot);
+  laeuft weiter, wenn die App zu ist
+- Timer: am Ring drehen (eine Umdrehung = 60 Minuten), Schnellwahl 5 / 10 / 15 / 30 Minuten,
+  die Zeit antippen fuer Stunden, Minuten, Sekunden; die drei zuletzt benutzten Dauern starten
+  auf einen Tipp. Der Ring wird gegen Ende orange und rot
+- Abgelaufen klingelt der Timer wie ein Weckruf (Vollbild, auch bei geschlossener App und dunklem
+  Bildschirm, Standard-Weckton): die Zeit laeuft ins Minus, bis man schiebt; „Nochmal" startet
+  dieselbe Dauer. Solange er laeuft, steht er als stille Benachrichtigung mit Countdown oben
+- Home Assistant erfaehrt vom Timer nichts (kein `ringing`, kein Weckablauf)
+
 **Home Assistant**
 - Meldet **alle** Wecker per Webhook, mit `enabled: true/false` – also auch die
   deaktivierten, getrennt nach `active_alarms` / `inactive_alarms`; seit 2.0
@@ -99,7 +110,7 @@ ha-wecker/
 - Einzige Ausnahme (seit 2.11): solange ein Weckruf klingelt, fragt die App Home Assistant,
   ob er beendet oder geschlummert werden soll – so kann ein Taster in der Wohnung den Wecker ausmachen
 
-Keine externen Bibliotheken ausser `androidx.core`. Release-APK ca. 470 KB
+Keine externen Bibliotheken ausser `androidx.core`. Release-APK ca. 490 KB
 (davon die zwei Schriften).
 
 ---

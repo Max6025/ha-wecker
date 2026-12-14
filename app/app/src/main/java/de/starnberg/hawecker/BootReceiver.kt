@@ -9,6 +9,7 @@ class BootReceiver : BroadcastReceiver() {
         val ctx = context.applicationContext
         val pending = goAsync()
         AlarmScheduler.scheduleAll(ctx)
+        Kurzzeit.nachStart(ctx)
         HaPush.pushAsync(ctx, pending)
     }
 }

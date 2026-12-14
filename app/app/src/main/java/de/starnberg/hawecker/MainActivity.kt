@@ -33,10 +33,21 @@ import androidx.core.view.WindowInsetsControllerCompat
  */
 class MainActivity : Activity() {
 
+    companion object {
+        /** Seite, die beim Oeffnen gezeigt werden soll (Antippen der Timer-Benachrichtigung). */
+        const val EXTRA_SEITE = "seite"
+    }
+
     private lateinit var web: WebView
     private var lastResumePush = 0L
     private var insetsJs = ""
     private val storeListener: () -> Unit = { js("window.aktualisieren&&window.aktualisieren()") }
+    private val timerListener: () -> Unit = { js("window.timerNeu&&window.timerNeu()") }
+
+    private fun seiteZeigen(intent: Intent?) {
+        val seite = intent?.getStringExtra(EXTRA_SEITE) ?: return
+        if (seite.all { it.isLetter() }) js("window.zeigen&&window.zeigen('$seite')")
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,6 +96,7 @@ class MainActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (insetsJs.isNotEmpty()) js(insetsJs)
+                seiteZeigen(intent)
             }
         }
         setContentView(web)
@@ -112,6 +124,14 @@ class MainActivity : Activity() {
 
         AlarmScheduler.scheduleAll(this)
         AlarmStore.addListener(storeListener)
+        Kurzzeit.nachStart(this)
+        Kurzzeit.addListener(timerListener)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        seiteZeigen(intent)
     }
 
     override fun onResume() {
@@ -135,6 +155,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         AlarmStore.removeListener(storeListener)
+        Kurzzeit.removeListener(timerListener)
         runCatching { web.destroy() }
     }
 

@@ -12,5 +12,13 @@ object RingState {
     @Volatile
     var seiteOffen: Boolean = false
 
+    /**
+     * Fuer welchen Weckruf die Seite offen ist. Loest ein Weckruf den anderen ab
+     * (Wecker und Timer), schliesst die alte Seite erst einen Augenblick spaeter;
+     * ohne die ID hielte der Dienst sie fuer die eigene und oeffnete keine neue.
+     */
+    @Volatile
+    var seiteId: Int = -1
+
     fun isRinging() = ringingId >= 0
 }

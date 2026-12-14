@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="intro.css">
+<link rel="stylesheet" href="zeit.css">
 </head>
 <body>
 <!-- Auftakt beim Oeffnen: Logo auf Schwarz, dann oeffnet sich die Flaeche wie eine Blende (intro.css) -->
@@ -70,9 +71,70 @@
     </div>
   </section>
 
+  <!-- Stoppuhr (zeit.css, Abschnitt "Stoppuhr und Timer" in app.js) -->
+  <section class="view" id="v-stopwatch">
+    <div class="head"><div class="title">Stoppuhr</div><div class="subtitle" id="sw-sub">Bereit</div></div>
+    <div class="body">
+      <div class="blatt gruen null" id="sw-blatt">
+        <svg viewBox="0 0 280 280" id="sw-zb" aria-hidden="true">
+          <defs><linearGradient id="swVerlauf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8BF5CC"/><stop offset="1" stop-color="#1FB08C"/></linearGradient></defs>
+          <g id="sw-striche"></g>
+          <circle class="spur" cx="140" cy="140" r="118"/>
+          <circle class="bogen" id="sw-bogen" cx="140" cy="140" r="118" stroke="url(#swVerlauf)" transform="rotate(-90 140 140)"/>
+          <circle class="kopf" id="sw-kopf" cx="140" cy="22" r="6"/>
+        </svg>
+        <div class="mitte">
+          <div class="mzeit" id="sw-zeit"><span id="sw-gross">00:00</span><span class="hundert" id="sw-klein">,00</span></div>
+          <div class="munten" id="sw-runde">Runde 1 · 00:00,00</div>
+        </div>
+      </div>
+      <div class="steuer">
+        <button class="rund" id="sw-k-runde"></button>
+        <button class="rund gross" id="sw-k-haupt"></button>
+        <button class="rund" id="sw-k-neu"></button>
+      </div>
+      <div class="rkopf" id="sw-rkopf" hidden><span>Runden</span><span class="s1">Runde</span><span class="s2">Gesamt</span></div>
+      <div id="sw-liste"></div>
+    </div>
+  </section>
+
+  <!-- Timer: der Stand liegt im Backend (Kurzzeit.kt), abgelaufen klingelt er ueber die Weckruf-Seite -->
+  <section class="view" id="v-timer">
+    <div class="head"><div class="title">Timer</div><div class="subtitle" id="tm-sub">Kein Timer aktiv</div></div>
+    <div class="body">
+      <div class="blatt blau null" id="tm-blatt">
+        <svg viewBox="0 0 280 280" id="tm-zb" aria-hidden="true">
+          <defs><linearGradient id="tmVerlauf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#A9D2FF"/><stop offset="1" stop-color="#4E97F5"/></linearGradient></defs>
+          <g id="tm-striche"></g>
+          <circle class="spur" cx="140" cy="140" r="118"/>
+          <circle class="bogen" id="tm-bogen" cx="140" cy="140" r="118" stroke="url(#tmVerlauf)" transform="rotate(-90 140 140)"/>
+          <circle class="kopf" id="tm-kopf" cx="140" cy="22" r="6"/>
+        </svg>
+        <div class="mitte">
+          <button class="mzeit" id="tm-zeit" aria-label="Dauer genau einstellen">10:00</button>
+        </div>
+      </div>
+      <div class="steuer">
+        <button class="rund gross" id="tm-k-haupt"></button>
+      </div>
+      <div class="unten">
+        <div id="tm-neu-unten">
+          <div class="chips vier" id="tm-schnell"></div>
+          <p class="sectitle" id="tm-zuletzt-titel">Zuletzt</p>
+          <div class="chips drei" id="tm-zuletzt"></div>
+        </div>
+        <div id="tm-aktiv-unten" hidden>
+          <button class="leise" id="tm-k-ab">Abbrechen</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <nav class="nav" id="nav">
-    <button data-v="alarms" aria-current="page"><span data-icon="wecker"></span>Wecker</button>
-    <button data-v="settings"><span data-icon="regler"></span>Einstellungen</button>
+    <button data-v="alarms" aria-current="page" aria-label="Wecker"><span data-icon="wecker"></span><span class="nt">Wecker</span></button>
+    <button data-v="stopwatch" aria-label="Stoppuhr"><span data-icon="stoppuhr"></span><span class="nt">Stoppuhr</span></button>
+    <button data-v="timer" aria-label="Timer"><span data-icon="timer"></span><span class="nt">Timer</span></button>
+    <button data-v="settings" aria-label="Einstellungen"><span data-icon="regler"></span><span class="nt">Einstellungen</span></button>
   </nav>
 
   <!-- Wecker bearbeiten -->
@@ -141,6 +203,17 @@
         </div>
       </div>
       <p class="hinweis">Während des Fensters zeigt das Handy oben eine stille Live-Benachrichtigung, und Home Assistant sieht „Schlafenszeit“ als Sensor. Liegt das Ende vor dem Beginn, läuft das Fenster über Mitternacht.</p>
+    </div>
+  </section>
+
+  <!-- Timer: Dauer genau einstellen -->
+  <section class="sheet" id="s-dauer" aria-hidden="true" style="z-index:10">
+    <div class="sheethead"><button id="d-cancel">Abbrechen</button><h2>Dauer</h2><button id="d-save">Sichern</button></div>
+    <div class="sheetbody">
+      <div class="einheiten"><span>Stunden</span><span>Minuten</span><span>Sekunden</span></div>
+      <div class="picker drei">
+        <div class="rad" id="rad3-h"></div><div class="colon">:</div><div class="rad" id="rad3-m"></div><div class="colon">:</div><div class="rad" id="rad3-s"></div>
+      </div>
     </div>
   </section>
 

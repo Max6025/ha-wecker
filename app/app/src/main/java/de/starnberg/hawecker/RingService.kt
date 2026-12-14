@@ -86,7 +86,8 @@ class RingService : Service() {
     }
 
     private fun vollbildOeffnen(id: Int) {
-        if (RingState.ringingId != id || RingState.seiteOffen || vollbildVersuche >= 4) return
+        val schonOffen = RingState.seiteOffen && RingState.seiteId == id
+        if (RingState.ringingId != id || schonOffen || vollbildVersuche >= 4) return
         vollbildVersuche++
         runCatching {
             startActivity(
@@ -144,18 +145,23 @@ class RingService : Service() {
         vollbildOeffnen(alarm.id)
 
         timeout?.let { handler.removeCallbacks(it) }
+        // Der Timer ist kein Wecker: er endet ueber seinen eigenen Weg, und Home
+        // Assistant wird weder benachrichtigt noch nach Befehlen gefragt.
+        val timer = alarm.id == AlarmReceiver.TIMER_ID
         val t = Runnable {
             sendBroadcast(
                 Intent(this, AlarmReceiver::class.java)
-                    .setAction(AlarmReceiver.ACTION_DISMISS)
+                    .setAction(if (timer) AlarmReceiver.ACTION_TIMER_STOP else AlarmReceiver.ACTION_DISMISS)
                     .putExtra(AlarmReceiver.EXTRA_ID, alarm.id)
             )
         }
         timeout = t
         handler.postDelayed(t, TIMEOUT_MS)
 
-        HaPush.pushAsync(this)
-        befehleAbholen(alarm.id)
+        if (!timer) {
+            HaPush.pushAsync(this)
+            befehleAbholen(alarm.id)
+        }
         return START_STICKY
     }
 

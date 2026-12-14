@@ -985,3 +985,45 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   `BUILD_FROM` nicht mehr mit (Basisbild steht jetzt als Vorgabe im Dockerfile), und `pip install
   aiohttp==3.10.11` wollte unter Python 3.14 uebersetzen (jetzt `apk add py3-aiohttp`). Der Dienst selbst
   besteht eine Pruefung gegen die Spezifikation (30 Punkte, lokal und im gebauten Container).
+
+## Stoppuhr und Timer in der App (2.13, 14.12.2026)
+
+- **Zwei neue Seiten in der Leiste** (`v-stopwatch`, `v-timer`), Aussehen in `assets/ui/zeit.css`, Logik im
+  Abschnitt „Stoppuhr und Timer" in app.js. Entstanden als bedienbares Mockup, von Max Stueck fuer Stueck
+  entruempelt: **keine Infotexte, kein „+ 1 min", keine Bezeichnung, kein Durchschnitt** - nichts davon
+  ungefragt wieder einbauen. „Zuletzt" zeigt genau drei Dauern.
+- **Die Anordnung ist ein Block mit festen Abstaenden**, mittig zwischen Kopf und Leiste; das Zifferblatt
+  nimmt die Hoehe, die uebrig bleibt (`--blatt`, `--rest`, `--rahmen` in zeit.css, gemessene Werte). Die Teile
+  einzeln ueber die Hoehe zu verteilen war die Fassung, die Max „sehr buggy" nannte. Blatt und Haupttaste
+  stehen auf beiden Seiten an derselben Stelle; beim Starten springt nichts (beide unteren Gruppen liegen im
+  selben Rasterfeld).
+- **Ringfarbe des Timers nach dem Anteil der Restzeit** (Max am Beispiel 1 Minute: bis 15 s nichts, 15 -> 10 s
+  nach Orange, 10 -> 3 s nach Rot): `TM_ORANGE_AB` 25 %, `TM_ORANGE_DA` 1/6, `TM_ROT_DA` 5 %.
+- **Die Stoppuhr lebt nur in der Seite** (Zeitstempel im `localStorage`, darum laeuft sie ueber ein Prozessende
+  weiter). **Der Timer liegt im Backend** (`Kurzzeit.kt`, eigene Einstellungsdatei `hawecker_timer`), weil er bei
+  geschlossener App klingeln muss; die Seite fragt ueber `Android.timer…()` und bekommt jedes Mal den Stand.
+  Ohne Bruecke (Vorschau am Rechner) laeuft er nur in der Seite.
+- **Kein Dienst, solange der Timer laeuft.** Das Ende plant der AlarmManager, die Anzeige oben zaehlt das
+  System selbst (Chronometer). Geplant wird mit `setExactAndAllowWhileIdle`, **nicht** mit `setAlarmClock`:
+  sonst stuende das Timer-Ende im System als „naechster Wecker" (Sperrbildschirm, Sensor der HA-App).
+- **Klingeln geht ueber den Weckruf** mit der kuenstlichen ID `TIMER_ID = -98`: `RingService`, `RingPlayer`
+  (Standard-Weckton), `RingActivity` mit ring.html im Timer-Zustand (Zeit laeuft ins Minus, „Nochmal" statt
+  Schlummern). Die ID ist negativ, damit Home Assistant nichts erfaehrt: kein `ringing`, kein Push, keine
+  Frage nach Befehlen (`if (!timer)` in `RingService`). Beendet wird ueber `ACTION_TIMER_STOP`, nie ueber
+  `ACTION_DISMISS` - sonst bliebe der Stand auf „fertig".
+- **Wecker vor Timer.** Laeuft der Timer ab, waehrend ein Wecker klingelt, wartet er (alle 10 s neu) und
+  klingelt danach; klingelt der Timer und ein Wecker kommt, uebernimmt der Wecker (`Kurzzeit.verdraengt`,
+  `RingActivity.onNewIntent` baut die Seite neu auf).
+- **`RingState.seiteId` gehoert zu `seiteOffen`.** Beim Wechsel Wecker -> Timer schliesst die alte Seite erst
+  einen Augenblick nach dem Stoppen; ohne die ID hielt der Dienst sie fuer die eigene und oeffnete keine neue
+  (im Emulator gemessen: nur der Hinweis oben, 0,3 s nach dem Stoppen des Weckers).
+- **Im Emulator geprueft** (AVD `tacho` mit `-read-only`, `wm size 1080x2340`, `wm density 420`, Debug-Bau):
+  Timer mit offener App, mit beendetem Prozess und dunklem Bildschirm im erzwungenen Ruhezustand
+  (`dumpsys deviceidle force-idle`), Nochmal, Pause/Weiter, Abbrechen, Stopp in der Benachrichtigung, beide
+  Reihenfolgen Wecker/Timer, Stoppuhr ueber ein Prozessende. Den Timer-Ablauf von Hand ausloesen:
+  `adb root`, dann `am broadcast -n de.starnberg.hawecker/.AlarmReceiver -a de.starnberg.hawecker.TIMER`.
+  **Nicht geprueft:** das Samsung-Handy, der Ton, ein Neustart des Handys bei laufendem Timer.
+- **Achtung beim Tippen per adb:** die Leiste zeigt nur am aktiven Reiter den Text, die Symbole stehen darum
+  je nach Seite woanders.
+- Bei entsperrtem Handy legt Android (Emulator, API 34) den Hinweis oben ueber die Weckruf-Seite - beim
+  Wecker genauso wie beim Timer; das war schon vor 2.13 so.

@@ -18,11 +18,23 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_PUSH_RETRY = "de.starnberg.hawecker.PUSH_RETRY"
         const val ACTION_SLEEP_START = "de.starnberg.hawecker.SLEEP_START"
         const val ACTION_SLEEP_END = "de.starnberg.hawecker.SLEEP_END"
+        /** Timer (Kurzzeit.kt): Ende erreicht, und die Bedienung aus Benachrichtigung und Weckruf-Seite. */
+        const val ACTION_TIMER = "de.starnberg.hawecker.TIMER"
+        const val ACTION_TIMER_STOP = "de.starnberg.hawecker.TIMER_STOP"
+        const val ACTION_TIMER_AGAIN = "de.starnberg.hawecker.TIMER_AGAIN"
+        const val ACTION_TIMER_PAUSE = "de.starnberg.hawecker.TIMER_PAUSE"
+        const val ACTION_TIMER_WEITER = "de.starnberg.hawecker.TIMER_WEITER"
         const val EXTRA_ID = "alarm_id"
         const val RING_NOTIFICATION_ID = 4711
 
         /** Kuenstliche ID fuer den Testweckruf aus den Einstellungen. */
         const val TEST_ID = -99
+
+        /**
+         * Kuenstliche ID fuer den abgelaufenen Timer. Negativ, damit er nirgends
+         * als klingelnder Wecker gilt: Home Assistant erfaehrt nichts von ihm.
+         */
+        const val TIMER_ID = -98
 
         fun resolveAlarm(ctx: Context, id: Int): Alarm? = when {
             id == TEST_ID -> Alarm(
@@ -34,6 +46,22 @@ class AlarmReceiver : BroadcastReceiver() {
                 vibe = "Herzschlag",
                 snoozeMinutes = 1
             )
+            id == TIMER_ID -> {
+                val ende = java.util.Calendar.getInstance().apply {
+                    timeInMillis = Kurzzeit.stand(ctx).ende.takeIf { it > 0L } ?: System.currentTimeMillis()
+                }
+                Alarm(
+                    id = TIMER_ID,
+                    label = "Timer",
+                    hour = ende.get(java.util.Calendar.HOUR_OF_DAY),
+                    minute = ende.get(java.util.Calendar.MINUTE),
+                    enabled = true,
+                    catId = CategoryStore.all(ctx).first().id,
+                    tone = Prefs.defTone(ctx),
+                    vibe = "Herzschlag",
+                    snoozeMinutes = 0
+                )
+            }
             id >= 0 -> AlarmStore.get(ctx, id)
             else -> null
         }
@@ -49,6 +77,32 @@ class AlarmReceiver : BroadcastReceiver() {
         when (intent.action) {
             ACTION_PUSH_RETRY -> {
                 HaPush.pushAsync(ctx, pending)
+                return
+            }
+
+            ACTION_TIMER -> {
+                if (Kurzzeit.abgelaufen(ctx)) {
+                    // wie beim Weckruf: nur die CPU wach halten, den Bildschirm weckt die Benachrichtigung
+                    val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hawecker:timer")
+                    runCatching { wl.acquire(30_000L) }
+                    RingState.ringingId = TIMER_ID
+                    RingState.ringingSince = System.currentTimeMillis()
+                    RingService.start(ctx, TIMER_ID)
+                    if (wl.isHeld) runCatching { wl.release() }
+                }
+                runCatching { pending.finish() }
+                return
+            }
+
+            ACTION_TIMER_STOP, ACTION_TIMER_AGAIN, ACTION_TIMER_PAUSE, ACTION_TIMER_WEITER -> {
+                when (intent.action) {
+                    ACTION_TIMER_STOP -> Kurzzeit.beenden(ctx)
+                    ACTION_TIMER_AGAIN -> Kurzzeit.nochmal(ctx)
+                    ACTION_TIMER_PAUSE -> Kurzzeit.pause(ctx)
+                    else -> Kurzzeit.weiter(ctx)
+                }
+                runCatching { pending.finish() }
                 return
             }
 
@@ -131,6 +185,10 @@ class AlarmReceiver : BroadcastReceiver() {
 
         Notifications.cancelPrewarn(ctx, alarm.id)
 
+        // Klingelt gerade der Timer, uebernimmt der Wecker: Ton, Benachrichtigung und Seite
+        // (die offene Timer-Seite baut sich neu auf: RingState.seiteId, RingActivity.onNewIntent)
+        if (RingState.ringingId == TIMER_ID) Kurzzeit.verdraengt(ctx)
+
         RingState.ringingId = alarm.id
         RingState.ringingSince = System.currentTimeMillis()
 
@@ -143,6 +201,7 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 
     private fun stopRinging(ctx: Context) {
+        if (RingState.ringingId == TIMER_ID) Kurzzeit.verdraengt(ctx)
         RingState.ringingId = -1
         RingState.ringingSince = 0L
         RingPlayer.stop()

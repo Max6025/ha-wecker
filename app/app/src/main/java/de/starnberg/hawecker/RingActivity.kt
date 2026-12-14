@@ -26,6 +26,8 @@ import org.json.JSONObject
  * Kategoriefarbe, Schieberegler zum Stoppen, Schlummern. Ton und Vibration
  * macht RingPlayer. Mit EXTRA_VORSCHAU zeigt die Seite einen Entwurf aus der
  * Bearbeiten-Seite („Weckruf testen") und beendet nur sich selbst.
+ * Dieselbe Seite zeigt den abgelaufenen Timer (AlarmReceiver.TIMER_ID): die Zeit
+ * laeuft dort ins Minus, statt Schlummern gibt es „Nochmal".
  */
 class RingActivity : Activity() {
 
@@ -39,6 +41,7 @@ class RingActivity : Activity() {
     private var alarm: Alarm? = null
     private var kategorie: Category? = null
     private var vorschau = false
+    private var timer = false
     private var insetsJs = ""
 
     private val closeReceiver = object : BroadcastReceiver() {
@@ -95,9 +98,10 @@ class RingActivity : Activity() {
         } else {
             alarmId = intent.getIntExtra(AlarmReceiver.EXTRA_ID, RingState.ringingId)
             alarm = AlarmReceiver.resolveAlarm(this, alarmId)
+            timer = alarmId == AlarmReceiver.TIMER_ID
             alarm?.let {
                 RingState.ringingId = it.id
-                kategorie = CategoryStore.get(this, it.catId)
+                kategorie = if (timer) null else CategoryStore.get(this, it.catId)
                 if (!RingPlayer.isPlaying()) RingPlayer.start(this, it)
             }
         }
@@ -162,11 +166,21 @@ class RingActivity : Activity() {
         kat.put("bild", k?.bild ?: "wecker")
         kat.put("c", k?.farbe ?: "#FF9A4D")
         o.put("cat", kat)
+        if (timer) {
+            val s = Kurzzeit.stand(this)
+            o.put("timer", JSONObject().put("ende", s.ende).put("grund", s.grund))
+        }
         return o.toString()
     }
 
+    private fun nochmal() {
+        if (timer) act(AlarmReceiver.ACTION_TIMER_AGAIN)
+    }
+
     private fun schlummern() {
-        if (vorschau) {
+        if (timer) {
+            stoppen()
+        } else if (vorschau) {
             RingPlayer.stop()
             finishAndRemoveTask()
         } else {
@@ -179,7 +193,7 @@ class RingActivity : Activity() {
             RingPlayer.stop()
             finishAndRemoveTask()
         } else {
-            act(AlarmReceiver.ACTION_DISMISS)
+            act(if (timer) AlarmReceiver.ACTION_TIMER_STOP else AlarmReceiver.ACTION_DISMISS)
         }
     }
 
@@ -193,14 +207,30 @@ class RingActivity : Activity() {
         finishAndRemoveTask()
     }
 
+    /**
+     * Die Seite ist offen und ein anderer Weckruf kommt (der Wecker loest den
+     * klingelnden Timer ab): mit dem neuen Auftrag von vorn aufbauen.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getStringExtra(EXTRA_VORSCHAU) != null) return
+        if (intent.getIntExtra(AlarmReceiver.EXTRA_ID, alarmId) != alarmId) {
+            setIntent(intent)
+            recreate()
+        }
+    }
+
     override fun onStart() {
         super.onStart()
-        if (!vorschau) RingState.seiteOffen = true
+        if (!vorschau) {
+            RingState.seiteOffen = true
+            RingState.seiteId = alarmId
+        }
     }
 
     override fun onStop() {
         super.onStop()
-        if (!vorschau) RingState.seiteOffen = false
+        if (!vorschau && RingState.seiteId == alarmId) RingState.seiteOffen = false
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -235,5 +265,9 @@ class RingActivity : Activity() {
 
         @JavascriptInterface
         fun stoppen() = runOnUiThread { this@RingActivity.stoppen() }
+
+        /** Timer: dieselbe Dauer noch einmal. */
+        @JavascriptInterface
+        fun nochmal() = runOnUiThread { this@RingActivity.nochmal() }
     }
 }
