@@ -103,7 +103,8 @@
         "title": "Switch box",
         "description": "Currently: {url}",
         "data": {
-          "host": "Address"
+          "host": "Address",
+          "zimmer": "Room control (entities and values)"
         }
       },
       "kalender": {

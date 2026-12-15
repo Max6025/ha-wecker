@@ -1216,3 +1216,33 @@ ueber ein ESP. Und ich bekomme eigentlich nicht viel davon mit."
   nicht, um einen eigenen Fehler zu reparieren (so geschehen am 15.12., Max war zu Recht veraergert).
 - **Was Claude in Max' Home Assistant darf** (Max am 15.12.2026 abends): neu starten ja, **stoppen nie**; frei
   entscheiden an der Schaltbox, an dieser Integration und am Max-Dashboard - alles andere in Home Assistant ist tabu.
+
+## Zimmersteuerung an der Schaltbox (zimmer.py, 2.44.0, 15.12.2026)
+
+Max: "eine Automatisierung ist immer sehr, wenn man was anderes macht, als die Automatisierung erwartet,
+funktioniert sie dann nicht. Das moechte ich gerne halt, dass das bei der Integration nicht so passiert." Die drei
+Automationen aus `~/projekte/ha-dashboard-max/ki-automationen` (schaltbox-taster, bettlampe, bettlampe-ausgleich)
+sind hier nachgebaut - ihr Kopftext dort beschreibt weiter, was Max wollte.
+
+- **Ein Zustand, daraus das Bild.** `_led_soll()` und `_bett()` rechnen bei jedem Anlass aus der ganzen Lage und
+  senden nur bei Aenderung. Wer etwas dazubaut, haengt es in diese Rechnung und schreibt keine Schrittfolge
+  ("erst blinken, dann zurueckstellen") - genau daran hingen die Automationen.
+- **Eingerichtet in den Optionen der Box** (`zimmer`: Entitaeten und Werte, Vorgaben in `VORGABE`; Max' Stand liegt
+  in `ha-dashboard-max/zimmer.json`). Ohne die Option gibt es nichts. Gearbeitet wird nur, solange
+  `switch.<box>_zimmersteuerung` an ist; aus = mitlesen. Der Optionsdialog der Box behaelt jetzt die uebrigen
+  Optionen (frueher ersetzte er alle).
+- **Der Taster wird am Zaehler der Box gelesen** (`_start`), am Coordinator, nicht ueber Entitaeten: kurz (nach
+  0,4 s ohne zweiten Druck), lang (0,6 s), doppelt. Die Box zaehlt beim Druecken.
+- **Dimmen**: `Light.Set` mit Uebergangszeit bis ans Ende, beim Loslassen ein zweites auf den gerechneten Wert;
+  nennt das Display binnen 0,4 s seine Zahl (`dimmwert`), gilt die. **Nie `Light.DimUp/DimDown/DimStop`**: beim
+  Stopp sprang der Dimmer 2-9 % weiter (gemessen). Die Aufgabe laeuft als Hintergrundaufgabe - sie wartet auf den
+  Menschen, und `async_block_till_done()` wuerde sonst haengen.
+- **Die Uhr der Steuerung ist `zimmer._jetzt()`**, im Test von Hand gestellt (`_Uhr`). Nie `time.monotonic` selbst
+  ersetzen - die Ereignisschleife misst damit.
+- **Im Test brauchen Hauptschalter und Not-Aus steigende Zaehler** (`_Schalter`): ohne haelt `_ordnen` die Meldung
+  fuer veraltet und nichts kommt an.
+- **Merker im Store** (`ha_wecker.zimmer.<entry_id>`); `spiegel` schreibt einzelne in alte Helfer zurueck, solange
+  Rundanzeige, Box und Dashboard sie dort lesen (Sperre, Dimm-Richtung ...). `helfer` holt beim ersten Einschalten
+  einmal den Stand der alten Helfer.
+- "Alles an"/"alles aus" am Arbeitsplatz bleiben die zwei Skripte; die Steuerung startet und bricht sie nur ab.
+- **Hauptschalter und Not-Aus nie vortaeuschen** (der Aus-Ablauf faehrt den PC herunter, auf dem Claude laeuft).

@@ -4385,3 +4385,338 @@ async def test_box_ohne_kopplung_bleibt_wie_bisher(hass: HomeAssistant, aioclien
     coordinator.async_set_updated_data(box_state(hauptschalter=False))     # Zaehler faellt von 1 auf 0: gilt trotzdem
     await hass.async_block_till_done()
     assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "off"
+
+
+# ---------------------------------------------------------------------------
+# Zimmersteuerung an der Schaltbox (zimmer.py)
+# ---------------------------------------------------------------------------
+
+ZIMMER_CFG = {
+    "licht": "light.haupt", "dimmer_geraet": "dimmer1", "bettlampe": "light.bett",
+    "automatik": "switch.automatik", "arbeitslicht": "input_boolean.arbeitslicht",
+    "pc": "switch.pc", "pc_status": "input_select.pc_status",
+    "klingelt": "binary_sensor.klingelt", "timer": "binary_sensor.timer",
+    "auto_drin": "binary_sensor.auto_drin", "fenster": "binary_sensor.fenster",
+    "demo": "input_boolean.demo", "skript_an": "script.an", "skript_aus": "script.aus",
+    "handy_stecker": "sensor.stecker", "handy_akku": "sensor.akku", "dimmwert": "input_text.dimmwert",
+}
+
+
+class _Uhr:
+    """Die Uhr der Zimmersteuerung (time.monotonic) von Hand stellen."""
+
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+async def _zimmer(hass, aioclient_mock, monkeypatch, aktiv=True, licht=None, **kw):
+    """Box mit Display und eingerichteter Zimmersteuerung. Gibt (zimmer, rufe, uhr) zurueck."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+    from homeassistant.const import EVENT_CALL_SERVICE
+
+    uhr = _Uhr()
+    from custom_components.ha_wecker import zimmer as zimmer_modul
+
+    monkeypatch.setattr(zimmer_modul, "_jetzt", uhr)
+    hass.states.async_set("light.haupt", "on" if licht else "off", {"brightness": round(licht * 2.55)} if licht else {})
+    hass.states.async_set("light.bett", "off")
+    hass.states.async_set("switch.automatik", "off")
+    hass.states.async_set("switch.pc", "on")
+    hass.states.async_set("input_select.pc_status", "angemeldet")
+    for e in ("binary_sensor.klingelt", "binary_sensor.timer", "input_boolean.demo", "input_boolean.arbeitslicht",
+              "binary_sensor.fenster", "script.aus", "script.an"):
+        hass.states.async_set(e, "off")
+    hass.states.async_set("binary_sensor.auto_drin", "on")
+    for bereich, dienste in (("light", ("turn_on", "turn_off")), ("shelly", ("command",)),
+                             ("script", ("turn_on", "turn_off")), ("govee_lokal", ("blinkmuster",))):
+        for d in dienste:
+            async_mock_service(hass, bereich, d)
+    rufe: list[tuple[str, dict]] = []
+    hass.bus.async_listen(EVENT_CALL_SERVICE, lambda e: rufe.append(
+        (f"{e.data['domain']}.{e.data['service']}", dict(e.data.get("service_data") or {}))))
+    aioclient_mock.get(f"{BOX_URL}/api/state", json=_box_gekoppelt(**kw))
+    for led in ("start", "nothalt", "alle"):
+        aioclient_mock.post(f"{BOX_URL}/api/led/{led}", json={"ok": True})
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Schaltbox", unique_id="1c:db:d4:5b:d2:d4",
+        data={"typ": "box", "name": "Schaltbox", "host": "192.168.1.61"}, options={"zimmer": ZIMMER_CFG},
+    )
+    entry.add_to_hass(hass)
+    with patch_box_events():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    zimmer = hass.data[DOMAIN][entry.entry_id].zimmer
+    if aktiv:
+        await zimmer.async_aktiv(True)
+        await hass.async_block_till_done()
+    rufe.clear()
+    return zimmer, rufe, uhr
+
+
+async def _weiter(hass, sekunden: float) -> None:
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=sekunden))
+    await hass.async_block_till_done()
+
+
+class _Schalter:
+    """Hauptschalter und Not-Aus ueber das Display stellen - mit Zaehlern, wie die Box sie fuehrt
+    (ohne steigenden Zaehler haelt die Integration eine Meldung fuer veraltet, siehe _ordnen)."""
+
+    def __init__(self, hass, haupt=True) -> None:
+        self.hass, self.haupt, self.nothalt, self.zh, self.zn, self.lauf = hass, haupt, False, 0, 0, 300
+
+    async def __call__(self, haupt=None, nothalt=None, lauf=None) -> None:
+        if haupt is not None and haupt != self.haupt:
+            self.zh += 1 if haupt else 0
+            self.haupt = haupt
+        if nothalt is not None and nothalt != self.nothalt:
+            self.zn += 1 if nothalt else 0
+            self.nothalt = nothalt
+        self.lauf = lauf if lauf is not None else self.lauf + 1
+        _koppel(self.hass, haupt=self.haupt, nothalt=self.nothalt, lauf=self.lauf,
+                zaehler={"start": 0, "hauptschalter": self.zh, "nothalt": self.zn})
+        await self.hass.async_block_till_done()
+
+
+def _nur(rufe, dienst):
+    return [d for n, d in rufe if n == dienst]
+
+
+async def _druck(hass, uhr, druecke: int, haupt=True, halten=False, lauf=301):
+    """Ein kurzer Druck auf Start ueber das Display: gedrueckt, 0,1 s spaeter losgelassen."""
+    _koppel(hass, haupt=haupt, start=True, druecke=druecke, lauf=lauf)
+    await hass.async_block_till_done()
+    if not halten:
+        uhr.t += 0.1
+        _koppel(hass, haupt=haupt, start=False, druecke=druecke, lauf=lauf)
+        await hass.async_block_till_done()
+
+
+async def test_zimmer_ohne_option_gibt_es_nicht(hass: HomeAssistant, aioclient_mock) -> None:
+    entry = await _setup_box(hass, aioclient_mock, _box_gekoppelt())
+    assert hass.data[DOMAIN][entry.entry_id].zimmer is None
+    assert hass.states.get("switch.schaltbox_zimmersteuerung") is None
+
+
+async def test_zimmer_aus_tut_nichts(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Solange der Schalter aus ist, liest die Steuerung nur mit."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, aktiv=False)
+    assert hass.states.get("switch.schaltbox_zimmersteuerung").state == "off"
+    await _druck(hass, uhr, 1)
+    await _weiter(hass, 1)
+    assert not _nur(rufe, "light.turn_on") and not _led_befehle(aioclient_mock)
+
+
+async def test_zimmer_kurz_schaltet_das_licht(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch)
+    await _druck(hass, uhr, 1)
+    assert not _nur(rufe, "light.turn_on")              # erst die Wartezeit auf einen zweiten Druck
+    await _weiter(hass, 0.5)
+    assert _nur(rufe, "light.turn_on") == [{"entity_id": "light.haupt", "transition": 1}]
+    # die Start-LED blinkt, bis das Licht an ist - danach leuchtet sie
+    assert "/api/led/start?an=1&blinken=300" in _led_befehle(aioclient_mock)
+    hass.states.async_set("light.haupt", "on", {"brightness": 128})
+    await hass.async_block_till_done()
+    assert zimmer._led_soll()["start"] == (True, 0, False)  # noqa: SLF001
+    rufe.clear()
+    await _druck(hass, uhr, 2, lauf=302)
+    await _weiter(hass, 0.5)
+    assert _nur(rufe, "light.turn_off") == [{"entity_id": "light.haupt", "transition": 2}]
+    assert zimmer.bett_taster is True
+
+
+async def test_zimmer_doppeldruck_schaltet_die_automatik(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    await _druck(hass, uhr, 1)
+    uhr.t += 0.1
+    await _druck(hass, uhr, 2)
+    await _weiter(hass, 1)
+    assert len(_nur(rufe, "switch.toggle")) == 1
+    assert not _nur(rufe, "light.turn_off")              # der Doppeldruck schaltet das Licht nicht
+    # der zweite Druck kommt an, waehrend der erste fuer Home Assistant noch gehalten ist (nur der Zaehler steigt)
+    rufe.clear()
+    uhr.t += 5
+    _koppel(hass, start=True, druecke=3, lauf=310)
+    await hass.async_block_till_done()
+    uhr.t += 0.2
+    _koppel(hass, start=True, druecke=4, lauf=310)
+    await hass.async_block_till_done()
+    uhr.t += 0.1
+    _koppel(hass, start=False, druecke=4, lauf=310)
+    await hass.async_block_till_done()
+    await _weiter(hass, 1)
+    assert len(_nur(rufe, "switch.toggle")) == 1 and not _nur(rufe, "light.turn_off")
+
+
+async def test_zimmer_dimmen_haelt_beim_loslassen(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Lang halten faehrt die Rampe, loslassen stellt genau den Wert - und die Zahl vom Display gilt."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=35)
+    zimmer.hoch = True
+    await _druck(hass, uhr, 1, halten=True)
+    await _weiter(hass, 0.7)
+    await asyncio.sleep(0.05)
+    befehle = _nur(rufe, "shelly.command")
+    assert befehle[0]["params"] == {"id": 0, "on": True, "brightness": 100, "transition_duration": round(65 / 9.9, 2)}
+    uhr.t += 2.0                                           # zwei Sekunden gehalten: 35 + 19,8
+    hass.states.async_set("input_text.dimmwert", "alt")
+    _koppel(hass, start=False, druecke=1, lauf=303)
+    await asyncio.sleep(0.05)
+    hass.states.async_set("input_text.dimmwert", "12345:57")   # am Display standen 57
+    await asyncio.sleep(0.05)
+    await hass.async_block_till_done()
+    befehle = _nur(rufe, "shelly.command")
+    assert [b["params"]["brightness"] for b in befehle[1:]] == [55, 57]
+    assert befehle[1]["params"]["transition_duration"] == 0.5 and "on" not in befehle[1]["params"]
+    assert zimmer.hoch is False                            # beim naechsten Mal geht es herunter
+
+
+async def test_zimmer_dimmen_nimmt_die_bettlampe_mit(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=60)
+    hass.states.async_set("light.bett", "on", {"brightness": 153})
+    zimmer.bett_stand, zimmer.hoch = "lava:60", False
+    zimmer.cfg["bett_takt_s"] = 0.01
+    await _druck(hass, uhr, 1, halten=True)
+    rufe.clear()
+    await _weiter(hass, 0.7)
+    await asyncio.sleep(0.05)
+    uhr.t += 1.0
+    await asyncio.sleep(0.05)
+    uhr.t += 1.0
+    await asyncio.sleep(0.05)
+    unterwegs = [d["brightness_pct"] for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.bett"]
+    assert 50 in unterwegs and 40 in unterwegs                       # sie laeuft mit, waehrend gehalten wird
+    _koppel(hass, start=False, druecke=1, lauf=303)
+    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    assert _nur(rufe, "shelly.command")[-1]["params"]["brightness"] == 40
+    assert _nur(rufe, "light.turn_on")[-1] == {"entity_id": "light.bett", "brightness_pct": 40}
+    assert zimmer.bett_stand == "lava:40"
+
+
+async def test_zimmer_hauptschalter_und_not_aus(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    hass.states.async_set("switch.automatik", "on")
+    await hass.async_block_till_done()
+    rufe.clear()
+    schalter = _Schalter(hass)
+    await schalter(haupt=False)
+    assert _nur(rufe, "script.turn_on") == [{"entity_id": "script.aus"}]
+    assert _nur(rufe, "script.turn_off") == [{"entity_id": "script.an"}]
+    assert _nur(rufe, "switch.turn_off") == [{"entity_id": "switch.automatik"}]
+    rufe.clear()
+    await schalter(haupt=True)
+    assert _nur(rufe, "script.turn_on") == [{"entity_id": "script.an"}]
+    # Not-Aus: alles aus und Sperre - der Hauptschalter schaltet nichts ein
+    rufe.clear()
+    await schalter(nothalt=True)
+    assert zimmer.sperre and _nur(rufe, "script.turn_on") == [{"entity_id": "script.aus"}]
+    assert hass.states.get("binary_sensor.schaltbox_not_aus_sperre").state == "on"
+    assert zimmer._led_soll()["nothalt"] == (True, 500, False)  # noqa: SLF001
+    rufe.clear()
+    await schalter(nothalt=False)
+    assert zimmer.sperre and not _nur(rufe, "script.turn_on")
+    await schalter(haupt=False)
+    assert not zimmer.sperre and not _nur(rufe, "script.turn_on")   # die Sperre endet, geschaltet wird nichts
+    await schalter(haupt=True)
+    assert _nur(rufe, "script.turn_on") == [{"entity_id": "script.an"}]
+
+
+async def test_zimmer_not_aus_beim_klingeln_beendet_nur_den_wecker(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    hass.states.async_set("binary_sensor.klingelt", "on")
+    await hass.async_block_till_done()
+    assert zimmer.wecker == "klingelt" and zimmer._led_soll() == {"alle": (True, 500, False)}  # noqa: SLF001
+    assert _led_befehle(aioclient_mock)[-1] == "/api/led/alle?an=1&blinken=500"
+    rufe.clear()
+    schalter = _Schalter(hass)
+    await schalter(nothalt=True)
+    assert zimmer.wecker == "loesen" and not zimmer.sperre
+    assert not _nur(rufe, "script.turn_on")               # nichts geht aus
+    assert zimmer._led_soll()["nothalt"] == (True, 150, False)  # noqa: SLF001
+    hass.states.async_set("binary_sensor.klingelt", "off")
+    await schalter(nothalt=False)
+    assert zimmer.wecker == "aus" and zimmer.nach_wecker is True
+
+
+async def test_zimmer_box_kommt_zurueck_ohne_zu_schalten(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Nach einem Neustart der Box wird ihre Stellung uebernommen - keine Flanke, kein Skript."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    _koppel(hass, haupt=False, lauf=5)                    # neu gestartet, Hauptschalter steht jetzt auf Aus
+    await hass.async_block_till_done()
+    assert not _nur(rufe, "script.turn_on") and zimmer.haupt is False
+
+
+async def test_zimmer_bettlampe_folgt_der_lage(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=84)
+    # Hauptlicht an, PC laeuft: Lavalampe, so hell wie das Hauptlicht
+    assert zimmer.bett_stand == "lava:84"
+    hass.states.async_set("light.bett", "on", {"brightness": 214})
+    hass.states.async_set("light.haupt", "on", {"brightness": 128})
+    await hass.async_block_till_done()
+    assert _nur(rufe, "light.turn_on")[-1] == {"entity_id": "light.bett", "brightness_pct": 50}
+    # mit Automatik haelt sie ihre eigene Stufe, auch wenn das Hauptlicht weit heruntergeht
+    hass.states.async_set("switch.automatik", "on")
+    hass.states.async_set("light.haupt", "on", {"brightness": 26})
+    await hass.async_block_till_done()
+    assert zimmer.bett_stand == "lava:50"
+    # am PC mit Automatik: aus
+    hass.states.async_set("input_boolean.arbeitslicht", "on")
+    await hass.async_block_till_done()
+    assert _nur(rufe, "light.turn_off")[-1] == {"entity_id": "light.bett"} and zimmer.bett_stand == "aus"
+    hass.states.async_set("light.bett", "off")
+    hass.states.async_set("input_boolean.arbeitslicht", "off")
+    await hass.async_block_till_done()
+    assert _nur(rufe, "light.turn_on")[-1] == {"entity_id": "light.bett", "brightness_pct": 50, "effect": "ZDP Trio"}
+    # von Hand ausgemacht: sie bleibt aus, auch wenn das Hauptlicht sich aendert
+    hass.states.async_set("light.bett", "on", {"brightness": 128})
+    await hass.async_block_till_done()
+    hass.states.async_set("light.bett", "off")
+    await hass.async_block_till_done()
+    assert zimmer.bett_stand == "hand:lava"
+    rufe.clear()
+    hass.states.async_set("light.haupt", "on", {"brightness": 200})
+    await hass.async_block_till_done()
+    assert not [d for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.bett"]
+    # von Hand wieder an: sie folgt wieder
+    hass.states.async_set("light.bett", "on", {"brightness": 128})
+    await hass.async_block_till_done()
+    assert zimmer.bett_stand.startswith("lava:")
+
+
+async def test_zimmer_hauptlicht_gleicht_die_bettlampe_aus(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=60)
+    hass.states.async_set("light.bett", "on", {"brightness": 153})
+    await hass.async_block_till_done()
+    rufe.clear()
+    hass.states.async_set("light.bett", "unavailable")
+    await hass.async_block_till_done()
+    await _weiter(hass, 6)
+    assert _nur(rufe, "light.turn_on")[-1] == {"entity_id": "light.haupt", "brightness_pct": 72, "transition": 1}
+    assert zimmer.ausgleich == 12
+    hass.states.async_set("light.haupt", "on", {"brightness": 184})
+    hass.states.async_set("light.bett", "on", {"brightness": 153})
+    await hass.async_block_till_done()
+    await _weiter(hass, 3)
+    haupt = [d for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.haupt"]
+    assert haupt[-1]["brightness_pct"] == 60 and zimmer.ausgleich == 0
+
+
+async def test_zimmer_merker_ueberstehen_neuladen(hass: HomeAssistant, aioclient_mock, monkeypatch, hass_storage) -> None:
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    await _Schalter(hass)(nothalt=True)
+    assert zimmer.sperre
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    with patch_box_events():
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    neu = hass.data[DOMAIN][entry.entry_id].zimmer
+    assert neu is not zimmer and neu.aktiv and neu.sperre

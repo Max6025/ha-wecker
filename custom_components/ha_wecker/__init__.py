@@ -54,6 +54,7 @@ from .ablauf import Weckablauf
 from .ampel import Ampelmodus
 from .drucker import Druckermodus
 from .box import BoxCoordinator
+from .zimmer import CONF_ZIMMER, Zimmer
 from .quittung import Quittierung, dienste_einrichten
 from .garage import GarageCoordinator
 from .kalender import KalenderCoordinator, kalender_dienste
@@ -291,6 +292,11 @@ async def _setup_box(hass: HomeAssistant, entry: ConfigEntry) -> None:
     coordinator.quittung = Quittierung(hass, coordinator)
     await coordinator.quittung.async_start()
     dienste_einrichten(hass)
+    # Zimmersteuerung (zimmer.py): Taster, Licht, Bettlampe und LEDs - nur, wenn in den Optionen eingerichtet
+    coordinator.zimmer = None
+    if isinstance(entry.options.get(CONF_ZIMMER), dict) and entry.options[CONF_ZIMMER]:
+        coordinator.zimmer = Zimmer(hass, coordinator, entry.options[CONF_ZIMMER])
+        await coordinator.zimmer.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_BOX)
     coordinator.async_start_events()
     # zweiter Weg: das Display meldet den Stand der Box ueber die Adern (box.py)
@@ -345,6 +351,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await obj.async_stop_events()
     if getattr(obj, "quittung", None) is not None:
         await obj.quittung.async_stop()
+    if getattr(obj, "zimmer", None) is not None:
+        await obj.zimmer.async_stop()
     if isinstance(obj, WeckerData):
         webhook.async_unregister(hass, obj.webhook_id)
         obj.befehl.verwerfen()             # eine offene Frage der App entlassen

@@ -103,7 +103,8 @@
         "title": "Schaltbox",
         "description": "Derzeit: {url}\n\nDie Schaltbox meldet Hauptschalter, Starttaster und Not-Aus und schaltet die LEDs in Starttaster und Not-Aus (an, aus, im Takt). Eingänge und LEDs sind getrennt, kein Eingang schaltet von selbst eine LED. Die Adresse zieht die Box bei einem Wechsel selbst nach.",
         "data": {
-          "host": "Adresse"
+          "host": "Adresse",
+          "zimmer": "Zimmersteuerung (Entitäten und Werte)"
         }
       },
       "kalender": {

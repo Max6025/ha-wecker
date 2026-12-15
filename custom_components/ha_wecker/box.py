@@ -36,7 +36,7 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.components.event import EventEntity
-from homeassistant.components.number import NumberMode, RestoreNumber
+from homeassistant.components.number import NumberEntity, NumberMode, RestoreNumber
 from homeassistant.components.select import SelectEntity
 from homeassistant.components.text import TextEntity
 from homeassistant.components.sensor import (
@@ -1056,8 +1056,111 @@ class BoxNeustart(BoxEntity, ButtonEntity):
             raise HomeAssistantError(str(err)) from err
 
 
+# Zimmersteuerung (zimmer.py): ein Schalter, die Sperre, ein Sensor fuer den Stand, zwei Einstellungen
+
+class _ZimmerEntity(BoxEntity):
+    @property
+    def available(self) -> bool:
+        return True                         # gilt auch, wenn die Box gerade nicht antwortet
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.zimmer.hoeren(self.async_write_ha_state))
+
+
+class ZimmerSchalter(_ZimmerEntity, SwitchEntity):
+    """An: die Integration steuert Taster, Licht, Bettlampe und LEDs. Aus: sie liest nur mit."""
+
+    _attr_name = "Zimmersteuerung"
+    _attr_icon = "mdi:home-lightbulb-outline"
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "zimmersteuerung")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.zimmer.aktiv)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self.coordinator.zimmer.async_aktiv(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self.coordinator.zimmer.async_aktiv(False)
+
+
+class ZimmerSperre(_ZimmerEntity, BinarySensorEntity):
+    """Nach einem Not-Aus: der Hauptschalter schaltet nichts ein, bis die Schalter wieder richtig stehen."""
+
+    _attr_name = "Not-Aus-Sperre"
+    _attr_icon = "mdi:alert-octagon"
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "zimmer_sperre")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.zimmer.sperre)
+
+
+class ZimmerStand(_ZimmerEntity, SensorEntity):
+    """Was die Bettlampe gerade zeigt - und als Attribute alle Merker und das Protokoll."""
+
+    _attr_name = "Zimmersteuerung Stand"
+    _attr_icon = "mdi:lamp"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "zimmer_stand")
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.zimmer.bett_stand or "unbekannt"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self.coordinator.zimmer.attribute()
+
+
+class ZimmerZahl(_ZimmerEntity, NumberEntity):
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 5
+    _attr_native_unit_of_measurement = "%"
+    _attr_mode = NumberMode.SLIDER
+    _attr_icon = "mdi:lamp"
+
+    def __init__(self, coordinator: BoxCoordinator, feld: str, name: str) -> None:
+        super().__init__(coordinator, f"zimmer_{feld}")
+        self.feld = feld
+        self._attr_name = name
+
+    @property
+    def native_value(self) -> float:
+        return float(getattr(self.coordinator.zimmer, self.feld))
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.coordinator.zimmer.wert_setzen(self.feld, value)
+
+
+def _zimmer_entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
+    if getattr(coordinator, "zimmer", None) is None:
+        return []
+    return {
+        "switch": [ZimmerSchalter(coordinator)],
+        "binary_sensor": [ZimmerSperre(coordinator)],
+        "sensor": [ZimmerStand(coordinator)],
+        "number": [ZimmerZahl(coordinator, "anteil", "Bettlampe Anteil am Raumlicht"),
+                   ZimmerZahl(coordinator, "auto_hell", "Bettlampe Helligkeit bei Automatik")],
+    }.get(plattform, [])
+
+
 def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
     """Die Entitaeten der Box je Plattform - die Plattformdateien rufen nur das."""
+    return _box_entitaeten(coordinator, plattform) + _zimmer_entitaeten(coordinator, plattform)
+
+
+def _box_entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
     if plattform == "binary_sensor":
         return [
             *[BoxEingang(coordinator, e["key"]) for e in coordinator.eingaenge()],

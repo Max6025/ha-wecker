@@ -55,6 +55,7 @@ from .const import (
     TYP_WECKER,
 )
 from .box import box_abfragen
+from .zimmer import CONF_ZIMMER
 from .garage import garage_abfragen
 from .kalender import SchluesselFalsch, bruecke_pruefen
 from .strom import stromplan_lesen
@@ -689,11 +690,21 @@ class BoxOptionsFlow(OptionsFlow):
                 except Exception:  # noqa: BLE001
                     errors[CONF_HOST] = "keine_box"
                 else:
-                    return self.async_create_entry(title="", data={CONF_HOST: host})
+                    # die uebrigen Optionen bleiben (frueher ersetzte dieser Dialog alle)
+                    neu = {**opt, CONF_HOST: host}
+                    zimmer = user_input.get(CONF_ZIMMER)
+                    if isinstance(zimmer, dict) and zimmer:
+                        neu[CONF_ZIMMER] = zimmer
+                    else:
+                        neu.pop(CONF_ZIMMER, None)
+                    return self.async_create_entry(title="", data=neu)
 
         return self.async_show_form(
             step_id="box",
-            data_schema=vol.Schema({vol.Required(CONF_HOST, default=current): str}),
+            data_schema=vol.Schema({
+                vol.Required(CONF_HOST, default=current): str,
+                vol.Optional(CONF_ZIMMER, description={"suggested_value": opt.get(CONF_ZIMMER) or {}}): selector.ObjectSelector(),
+            }),
             errors=errors,
             description_placeholders={"url": host_zu_url(current)},
         )

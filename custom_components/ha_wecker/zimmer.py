@@ -1,0 +1,1082 @@
+"""Zimmersteuerung an der Schaltbox: Taster, Licht, Bettlampe, LEDs - in einem Stueck.
+
+Max am 15.12.2026: "eine Automatisierung ist immer sehr, wenn man was anderes macht, als die Automatisierung
+erwartet, funktioniert sie dann nicht. Das moechte ich gerne halt, dass das bei der Integration nicht so passiert."
+
+Bis dahin lag das alles in drei Automationen (Repo ha-dashboard-max, ki-automationen: schaltbox-taster,
+bettlampe, bettlampe-ausgleich) und einem Dutzend Helfern. Die Automationen reagierten auf einzelne Ereignisse
+und schrieben LEDs und Lampen Schritt fuer Schritt; kam etwas in anderer Reihenfolge, blieb ein Bild stehen.
+Hier ist es umgekehrt gebaut:
+
+- **Ein Zustand, daraus das Bild.** Was die LEDs zeigen (`_led_soll`) und was die Bettlampe tut (`_bett`),
+  wird bei jedem Anlass neu aus der ganzen Lage gerechnet und nur gesendet, wenn es sich geaendert hat.
+  Es gibt keinen Schritt, der "danach wieder aufraeumen" muss.
+- **Der Taster wird am Zaehler der Box gelesen**, direkt am Coordinator (kein Umweg ueber Entitaeten):
+  kurz, lang, doppelt. Das Loslassen beim Dimmen kommt so ohne Verzug an.
+- **Die Merker stehen hier** (Store) und nicht in Helfern. Was Geraete noch als Helfer lesen (die Sperre
+  und die Dimm-Richtung: Rundanzeige und Box fragen sie ab), wird dorthin gespiegelt (`spiegel`).
+
+Was die Steuerung nicht selbst macht: "alles an" und "alles aus" am Arbeitsplatz bleiben die zwei Skripte
+(PC hochfahren, herunterfahren) - sie werden nur gestartet und abgebrochen.
+
+Eingerichtet wird ueber die Optionen des Box-Eintrags (`zimmer`: Entitaeten, siehe VORGABE). Ohne diese
+Option gibt es die Steuerung nicht. Sie arbeitet nur, solange der Schalter "Zimmersteuerung" an ist -
+aus heisst: sie liest mit und tut nichts.
+
+**Hauptschalter und Not-Aus nie vortaeuschen**: der Aus-Ablauf faehrt den PC herunter.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any, Callable
+
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+CONF_ZIMMER = "zimmer"
+
+# Was sich einstellen laesst. Entitaeten haben keine Vorgabe: fehlt eine, faellt nur ihr Teil aus.
+VORGABE: dict[str, Any] = {
+    # Zeiten des Tasters
+    "lang_s": 0.6,              # so lange halten = lang
+    "doppel_s": 0.4,            # zweiter Druck innerhalb dieser Zeit = Doppeldruck
+    # Dimmen: Home Assistant faehrt die Rampe selbst (Light.Set mit Uebergangszeit), siehe _dimmen
+    "dimm_rate": 9.9,           # Prozent je Sekunde
+    "dimm_halt_s": 0.5,         # kuerzeste Uebergangszeit, die der Dimmer annimmt
+    "bett_takt_s": 0.15,        # so oft bekommt die Bettlampe beim Dimmen einen neuen Wert
+    # Bettlampe
+    "szene_lava": "ZDP Trio", "szene_abfahrt": "Uranus", "szene_wolken": "Sky", "szene_nacht": "Starry Sky",
+    "warmweiss_k": 2700, "wecker_hell": 80, "nach_wecker_hell": 50, "start_hell": 10, "wolken_hell": 1,
+    "nacht_hell": 30, "rote_reihen": [9, 10, 11], "nachlauf_s": 120,
+    # Nacht (fuer Bettlampe am Taster und die Lade-Erinnerung)
+    "nacht_von": 20, "nacht_bis": 6, "handy_schwelle": 30, "handy_max_s": 600,
+    "spiegel": {},
+}
+
+LED_START = "start"
+LED_NOTHALT = "nothalt"
+LED_ALLE = "alle"
+
+WECKER_AUS = "aus"
+WECKER_KLINGELT = "klingelt"
+WECKER_LOESEN = "loesen"
+
+# Was ueber einen Neustart von Home Assistant hinweg gilt
+MERKER = ("aktiv", "uebernommen", "sperre", "wecker", "hoch", "handy", "nach_wecker", "nacht_szene", "bett_taster",
+          "bett_stand", "ausgleich", "anteil", "auto_hell")
+
+
+def _jetzt() -> float:
+    """Die Uhr der Steuerung (in Tests von Hand gestellt)."""
+    return time.monotonic()
+
+
+def _pct(zustand) -> int:
+    """Helligkeit einer Leuchte in Prozent (0, wenn sie aus ist oder nichts nennt)."""
+    if zustand is None or zustand.state != "on":
+        return 0
+    try:
+        return max(1, round(int(zustand.attributes.get("brightness") or 0) / 2.55))
+    except (TypeError, ValueError):
+        return 0
+
+
+class Zimmer:
+    """Die Steuerung fuer ein Zimmer an einer Schaltbox."""
+
+    def __init__(self, hass: HomeAssistant, box, cfg: dict[str, Any]) -> None:
+        self.hass = hass
+        self.box = box
+        self.cfg: dict[str, Any] = {**VORGABE, **cfg}
+        self._store: Store = Store(hass, 1, f"{DOMAIN}.zimmer.{box.entry.entry_id}")
+        # --- Merker (im Store) ---
+        self.aktiv = False
+        self.uebernommen = False         # der Stand der alten Helfer ist einmal geholt
+        self.sperre = False              # Not-Aus ausgeloest: der Hauptschalter schaltet nichts ein
+        self.wecker = WECKER_AUS         # aus / klingelt / loesen (Not-Aus hat den Wecker beendet und steckt noch)
+        self.hoch = True                 # Richtung des naechsten Dimmens
+        self.handy = False               # Lade-Erinnerung laeuft
+        self.nach_wecker = False         # Bettlampe brennt nach dem Wecker weiter
+        self.nacht_szene = False         # Bettlampe am Taster eingeschaltet (abends, alles aus)
+        self.bett_taster = False         # Hauptlicht am Starttaster ausgeschaltet: Bettlampe bleibt gedimmt
+        self.bett_stand = ""             # was die Bettlampe zuletzt bekam ("lava:84", "hand:lava", "aus" ...)
+        self.ausgleich = 0               # um so viel Prozent steht das Hauptlicht hoeher, weil die Bettlampe fehlt
+        self.anteil = 20                 # Anteil der Bettlampe am Raumlicht (Prozent ihrer Helligkeit)
+        self.auto_hell = 50              # Mindesthelligkeit der Bettlampe bei Helligkeits-Automatik
+        # --- fluechtig ---
+        self._lage: dict[str, tuple[bool, int]] = {}      # letzte bekannte Stellung der Box-Eingaenge
+        self._box_war_da = False
+        self._lauf_s: float | None = None
+        self._gemeldet_um = 0.0
+        self._taste: dict[str, Any] | None = None          # der Druck, der gerade laeuft
+        self._lang_timer: CALLBACK_TYPE | None = None
+        self._kurz_timer: CALLBACK_TYPE | None = None
+        self._schlucken_bis = 0.0
+        self._doppel_um = 0.0
+        self._los: asyncio.Event | None = None
+        self._los_um = 0.0
+        self._dimmt = False
+        self._dimmwert: asyncio.Future | None = None
+        self._meldung_bis = 0.0
+        self._overlay: tuple[str, int] | None = None       # (Name, Takt) - kurzes Bild an der Start-LED
+        self._overlay_timer: CALLBACK_TYPE | None = None
+        self._led_gesendet: dict[str, tuple] = {}
+        self._led_laeuft = False
+        self._led_nochmal = False
+        self._led_timer: CALLBACK_TYPE | None = None
+        self._licht_aus_um: float | None = None
+        self._haupt_aus_um: float | None = None
+        self._sperre_aus_um: float | None = None
+        self._bett_hell = 0
+        self._bett_ruhe_bis = 0.0
+        self._zeitgeber: dict[str, CALLBACK_TYPE] = {}
+        self._ab: list[CALLBACK_TYPE] = []
+        self._hoerer: list[Callable[[], None]] = []
+        self._aufgaben: set[asyncio.Task] = set()
+        self.protokoll: list[str] = []
+
+    # ------------------------------------------------------------------ Aufbau und Abbau
+
+    async def async_start(self) -> None:
+        alt = await self._store.async_load() or {}
+        for k in MERKER:
+            if k in alt:
+                setattr(self, k, alt[k])
+        self._lage_lesen()
+        self._box_war_da = self._box_gilt()
+        self._ab.append(self.box.async_add_listener(self._box_gemeldet))
+        folgen = {
+            "licht": self._licht_gemeldet, "bettlampe": self._bettlampe_gemeldet,
+            "automatik": self._automatik_gemeldet, "klingelt": self._klingeln_gemeldet,
+            "timer": self._klingeln_gemeldet, "auto_drin": self._auto_gemeldet,
+            "dimmwert": self._dimmwert_gemeldet, "demo": self._demo_gemeldet,
+        }
+        for key, ruf in folgen.items():
+            if eid := self.cfg.get(key):
+                self._ab.append(async_track_state_change_event(self.hass, [eid], ruf))
+        # alles, was nur die Lage aendert: neu rechnen
+        rest = [self.cfg[k] for k in ("pc", "pc_status", "arbeitslicht", "fenster", "skript_aus",
+                                      "handy_stecker", "handy_akku") if self.cfg.get(k)]
+        if rest:
+            self._ab.append(async_track_state_change_event(self.hass, rest, self._lage_gemeldet))
+        if st := self._st("bettlampe"):
+            self._bett_hell = _pct(st)
+        self._aufraeumen_nach_start()
+        self._neu(bett_neu=True)
+
+    async def async_stop(self) -> None:
+        for ab in self._ab:
+            ab()
+        self._ab.clear()
+        for ab in (self._lang_timer, self._kurz_timer, self._overlay_timer, self._led_timer, *self._zeitgeber.values()):
+            if ab:
+                ab()
+        self._zeitgeber.clear()
+        for a in list(self._aufgaben):
+            a.cancel()
+        await self._store.async_save(self._daten())
+
+    def _daten(self) -> dict[str, Any]:
+        return {k: getattr(self, k) for k in MERKER}
+
+    def _merken(self) -> None:
+        self._store.async_delay_save(self._daten, 2)
+        for h in list(self._hoerer):
+            h()
+
+    def hoeren(self, ruf: Callable[[], None]) -> CALLBACK_TYPE:
+        self._hoerer.append(ruf)
+        return lambda: self._hoerer.remove(ruf)
+
+    def _notiz(self, text: str) -> None:
+        self.protokoll = [f"{dt_util.now().strftime('%H:%M:%S')} {text}", *self.protokoll][:25]
+        _LOGGER.debug("Zimmer: %s", text)
+
+    def _los_damit(self, coro, lang: bool = False) -> None:
+        """Etwas nebenher laufen lassen. lang = es wartet auf den Menschen (Dimmen): Home Assistant
+        soll darauf nicht warten (Abbau, Tests mit async_block_till_done)."""
+        if lang:
+            aufgabe = self.box.entry.async_create_background_task(self.hass, coro, f"{DOMAIN}_zimmer")
+        else:
+            aufgabe = self.hass.async_create_task(coro)
+        self._aufgaben.add(aufgabe)
+        aufgabe.add_done_callback(self._aufgaben.discard)
+
+    def _spaeter(self, name: str, sekunden: float, ruf: Callable[[], None]) -> None:
+        """Ein benannter Zeitgeber - ein neuer mit demselben Namen ersetzt den alten."""
+        if alt := self._zeitgeber.pop(name, None):
+            alt()
+
+        @callback
+        def _faellig(_jetzt) -> None:
+            self._zeitgeber.pop(name, None)
+            ruf()
+
+        self._zeitgeber[name] = async_call_later(self.hass, sekunden, _faellig)
+
+    def _spaeter_weg(self, name: str) -> None:
+        if alt := self._zeitgeber.pop(name, None):
+            alt()
+
+    async def async_aktiv(self, an: bool) -> None:
+        """Die Steuerung ein- oder ausschalten. Aus = sie liest mit und tut nichts."""
+        if an and not self.uebernommen:
+            # Umstieg von den Automationen: einmal den Stand ihrer Helfer holen (Option "helfer")
+            self.uebernommen = True
+            if self.cfg.get("helfer"):
+                await self.async_uebernehmen(self.cfg["helfer"])
+        self.aktiv = bool(an)
+        self._notiz("Steuerung " + ("ein" if an else "aus"))
+        self._led_gesendet.clear()
+        self._merken()
+        if an:
+            self._neu(bett_neu=True)
+
+    async def async_uebernehmen(self, helfer: dict[str, str]) -> dict[str, Any]:
+        """Den Stand aus den alten Helfern holen (einmal, beim Umstieg von den Automationen)."""
+        def an(key: str) -> bool | None:
+            st = self.hass.states.get(helfer.get(key, ""))
+            return None if st is None or st.state not in ("on", "off") else st.state == "on"
+
+        for key in ("sperre", "hoch", "handy", "nach_wecker", "nacht_szene", "bett_taster"):
+            if (w := an(key)) is not None:
+                setattr(self, key, w)
+        for key, typ in (("wecker", str), ("bett_stand", str), ("anteil", float), ("auto_hell", float), ("ausgleich", float)):
+            st = self.hass.states.get(helfer.get(key, ""))
+            if st is None or st.state in ("unknown", "unavailable"):
+                continue
+            try:
+                setattr(self, key, st.state if typ is str else int(float(st.state)))
+            except ValueError:
+                pass
+        if self.wecker not in (WECKER_AUS, WECKER_KLINGELT, WECKER_LOESEN):
+            self.wecker = WECKER_AUS
+        self._merken()
+        return self._daten()
+
+    # ------------------------------------------------------------------ Lage lesen
+
+    def _st(self, key: str):
+        eid = self.cfg.get(key)
+        return self.hass.states.get(eid) if eid else None
+
+    def _ist(self, key: str, wert: str = "on") -> bool:
+        st = self._st(key)
+        return st is not None and st.state == wert
+
+    @property
+    def licht_an(self) -> bool:
+        return self._ist("licht")
+
+    @property
+    def licht_pct(self) -> int:
+        return _pct(self._st("licht"))
+
+    @property
+    def automatik(self) -> bool:
+        return self._ist("automatik")
+
+    @property
+    def klingelt(self) -> bool:
+        return self._ist("klingelt") or self._ist("timer")
+
+    @property
+    def demo(self) -> bool:
+        return self._ist("demo")
+
+    @property
+    def haupt(self) -> bool:
+        return self._lage.get("hauptschalter", (False, 0))[0]
+
+    @property
+    def notaus(self) -> bool:
+        return self._lage.get("nothalt", (False, 0))[0]
+
+    @property
+    def nacht(self) -> bool:
+        h = dt_util.now().hour
+        return h >= self.cfg["nacht_von"] or h < self.cfg["nacht_bis"]
+
+    @property
+    def aus_laeuft(self) -> bool:
+        return self._ist("skript_aus")
+
+    @property
+    def pc_an(self) -> bool:
+        st = self._st("pc_status")
+        return self._ist("pc") and (st is None or st.state not in ("aus", "herunterfahren"))
+
+    @property
+    def meldung(self) -> bool:
+        """Eine Meldung der Box ist offen (oder eben quittiert): Start quittiert dann nur."""
+        q = getattr(self.box, "quittung", None)
+        if q is not None and q.anzahl:
+            self._meldung_bis = _jetzt() + 3
+            return True
+        return _jetzt() < self._meldung_bis
+
+    @property
+    def erinnerung(self) -> bool:
+        """Blaue LED: die Helligkeits-Automatik laeuft - oder das Licht ist aus und der PC laeuft noch."""
+        if self.licht_an:
+            return self.automatik
+        seit = None if self._licht_aus_um is None else _jetzt() - self._licht_aus_um
+        return self.pc_an and not self.aus_laeuft and (seit is None or seit >= 2)
+
+    def _handy_leer(self) -> bool:
+        stecker, akku = self._st("handy_stecker"), self._st("handy_akku")
+        if stecker is None or akku is None or stecker.state != "none":
+            return False
+        try:
+            return float(akku.state) < self.cfg["handy_schwelle"]
+        except ValueError:
+            return False
+
+    def _box_gilt(self) -> bool:
+        return bool(self.box.last_update_success and self.box.data and not self.box.im_anlauf)
+
+    def _lage_lesen(self) -> None:
+        for e in self.box.eingaenge():
+            self._lage[e["key"]] = (bool(e.get("an")), int(e.get("zaehler") or 0))
+        self._lauf_s = (self.box.data or {}).get("uptime_s")
+
+    def attribute(self) -> dict[str, Any]:
+        return {**self._daten(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
+                "led": {k: list(v) for k, v in self._led_soll().items()}, "protokoll": self.protokoll[:12]}
+
+    # ------------------------------------------------------------------ Anlaesse
+
+    def _tut_was(self) -> bool:
+        return self.aktiv and not self.demo
+
+    @callback
+    def _neu(self, bett_neu: bool = False) -> None:
+        """Nach jedem Anlass: Bettlampe und LEDs aus der Lage neu rechnen."""
+        if not self.aktiv:
+            return
+        self._bett(neu=bett_neu)
+        self._led_stellen()
+
+    def _aufraeumen_nach_start(self) -> None:
+        """Home Assistant war weg: Lagen, die nicht mehr stimmen, verwerfen."""
+        if self.wecker == WECKER_KLINGELT and not self.klingelt:
+            self.wecker = WECKER_AUS
+        if self._box_gilt():
+            if self.wecker == WECKER_LOESEN and not self.notaus:
+                self.wecker = WECKER_AUS
+            if self.sperre and not self.notaus and not self.haupt:
+                self._sperre_setzen(False)
+        self._spiegeln()
+
+    def _sperre_setzen(self, an: bool) -> None:
+        if self.sperre == an:
+            return
+        self.sperre = an
+        if not an:
+            self._sperre_aus_um = _jetzt()
+            self._spaeter("bett_nachlauf_s", self.cfg["nachlauf_s"] + 1, self._neu)
+        self._notiz("Not-Aus-Sperre " + ("gesetzt" if an else "vorbei"))
+        self._spiegeln()
+        self._merken()
+
+    def _spiegeln(self) -> None:
+        """Was Geraete noch als Helfer lesen (Rundanzeige, Box), dorthin schreiben."""
+        for key, eid in (self.cfg.get("spiegel") or {}).items():
+            wert = getattr(self, key, None)
+            st = self.hass.states.get(eid)
+            if st is None or wert is None:
+                continue
+            bereich = eid.split(".")[0]
+            if bereich == "input_boolean":
+                if (st.state == "on") != bool(wert):
+                    self._ruf(bereich, "turn_on" if wert else "turn_off", {"entity_id": eid})
+            elif st.state != str(wert):
+                dienst, feld = ("select_option", "option") if bereich == "input_select" else ("set_value", "value")
+                self._ruf(bereich, dienst, {"entity_id": eid, feld: str(wert)})
+
+    def _ruf(self, bereich: str, dienst: str, daten: dict[str, Any]) -> None:
+        """Einen Dienst anstossen, ohne zu warten. Fehler landen im Protokoll, nicht im Ablauf."""
+        async def _tun() -> None:
+            try:
+                await self.hass.services.async_call(bereich, dienst, daten, blocking=True)
+            except Exception as err:  # noqa: BLE001
+                self._notiz(f"{bereich}.{dienst} gescheitert: {err}")
+
+        self._los_damit(_tun())
+
+    # --- die Box
+
+    @callback
+    def _box_gemeldet(self) -> None:
+        if not self._box_gilt():
+            if self._box_war_da:
+                self._box_war_da = False
+                self._taste_weg()
+            return
+        jetzt = _jetzt()
+        abstand, self._gemeldet_um = jetzt - self._gemeldet_um, jetzt
+        alt, lauf_alt = dict(self._lage), self._lauf_s
+        self._lage_lesen()
+        neustart = lauf_alt is not None and self._lauf_s is not None and self._lauf_s + 3 < lauf_alt
+        if not self._box_war_da or neustart or not alt:
+            # Die Box ist (wieder) da: ihre Stellung wird uebernommen, geschaltet wird nichts.
+            self._box_war_da = True
+            self._taste_weg()
+            self._led_gesendet.clear()
+            if self.sperre and not self.notaus and not self.haupt:
+                self._sperre_setzen(False)
+            if self.wecker == WECKER_LOESEN and not self.notaus:
+                self.wecker = WECKER_AUS
+                self._merken()
+            self._spaeter("box_da", 2, self._neu)
+            return
+        if not self._tut_was():
+            return
+        if self.notaus != alt.get("nothalt", (False, 0))[0]:
+            self._notaus_gewechselt(self.notaus)
+        if self.haupt != alt.get("hauptschalter", (False, 0))[0]:
+            self._haupt_gewechselt(self.haupt)
+        if "start" in alt and "start" in self._lage and alt["start"] != self._lage["start"]:
+            self._start(alt["start"], self._lage["start"], abstand)
+        q = getattr(self.box, "quittung", None)
+        if q is not None and not q.anzahl and self._led_gesendet.get("_quittung"):
+            self._led_gesendet.clear()                     # die Quittierung hat die LEDs gestellt: neu senden
+        self._led_stellen()
+
+    def _notaus_gewechselt(self, gedrueckt: bool) -> None:
+        if gedrueckt:
+            if self.wecker == WECKER_KLINGELT:
+                # Es klingelt: der Not-Aus beendet nur das Klingeln und schaltet nichts aus
+                self._notiz("Not-Aus beendet das Klingeln")
+                self._ruf(DOMAIN, "weckruf_beenden", {})
+                self._ruf(DOMAIN, "timer_stoppen", {})
+                self.wecker = WECKER_LOESEN
+                self._spiegeln()
+                self._merken()
+                self._neu()
+                return
+            self._notiz("Not-Aus: alles aus")
+            self._automatik_aus()
+            self._sperre_setzen(True)
+            self._alles_aus()
+            return
+        if self.wecker == WECKER_LOESEN:
+            self.wecker = WECKER_AUS
+            self._spiegeln()
+            self._merken()
+        elif self.sperre and not self.haupt:
+            self._sperre_setzen(False)
+        self._neu()
+
+    def _haupt_gewechselt(self, ein: bool) -> None:
+        if not ein:
+            self._haupt_aus_um = _jetzt()
+            self._spaeter("bett_nachlauf_h", self.cfg["nachlauf_s"] + 1, self._neu)
+        if self.sperre:
+            # Die Sperre endet erst, wenn der Not-Aus heraus UND der Hauptschalter auf Aus ist
+            if not ein and not self.notaus:
+                self._sperre_setzen(False)
+            self._neu()
+            return
+        if self.notaus:
+            return
+        if ein:
+            self._notiz("Hauptschalter ein: alles an")
+            self._handy_ende()
+            if not self.licht_an:
+                self._overlay_setzen("einschalten", 300, 6)
+            if self.nacht_szene:
+                self.nacht_szene = False
+            self._skript("skript_aus", False)
+            self._skript("skript_an", True)
+        else:
+            self._notiz("Hauptschalter aus: alles aus")
+            self._automatik_aus()
+            self._alles_aus()
+        self._merken()
+        self._neu()
+
+    def _alles_aus(self) -> None:
+        self._overlay_weg()
+        self._skript("skript_an", False)
+        self._skript("skript_aus", True)
+        if self.nacht and self._handy_leer():
+            self.handy = True
+            self._spaeter("handy", self.cfg["handy_max_s"], self._handy_ende)
+        self._merken()
+        self._neu()
+
+    def _automatik_aus(self) -> None:
+        if (eid := self.cfg.get("automatik")) and self.automatik:
+            self._ruf("switch", "turn_off", {"entity_id": eid})
+
+    def _skript(self, key: str, an: bool, **variablen: Any) -> None:
+        if eid := self.cfg.get(key):
+            daten: dict[str, Any] = {"entity_id": eid}
+            if an and variablen:
+                daten["variables"] = variablen
+            self._ruf("script", "turn_on" if an else "turn_off", daten)
+
+    def _handy_ende(self) -> None:
+        if self.handy:
+            self.handy = False
+            self._spaeter_weg("handy")
+            self._merken()
+            self._led_stellen()
+
+    # --- der Starttaster
+
+    def _taste_weg(self) -> None:
+        for name in ("_lang_timer", "_kurz_timer"):
+            if ab := getattr(self, name):
+                ab()
+                setattr(self, name, None)
+        self._taste = None
+        if self._los is not None:
+            self._los_um = _jetzt()
+            self._los.set()
+
+    def _start(self, alt: tuple[bool, int], neu: tuple[bool, int], abstand: float) -> None:
+        (g0, z0), (g1, z1) = alt, neu
+        n = z1 - z0
+        if n < 0 or n > 3:
+            n = 1 if (g1 and not g0) else 0
+        # Liegen zwei Meldungen weit auseinander, waren es einzelne Druecke (nach dem Einschalten hoert
+        # Home Assistant eine Weile nur alle 15 s hin; 11.12.2026: zwei Druecke kamen als ein Sprung an)
+        if n > 1 and abstand > 2:
+            n = 1
+        if n == 0 and g1 and not g0:
+            n = 1
+        if self.meldung:
+            self._taste_weg()
+            return
+        jetzt = _jetzt()
+        if n >= 1:
+            if jetzt < self._schlucken_bis:
+                self._taste_weg()
+            elif n >= 2 or self._taste is not None or self._kurz_timer is not None:
+                # zwei Druecke in einer Meldung, ein neuer Druck waehrend der alte fuer uns noch laeuft,
+                # oder ein zweiter in der Wartezeit nach einem kurzen: Doppeldruck
+                self._taste_weg()
+                self._schlucken_bis = jetzt + 1.0
+                self._doppelt()
+            else:
+                self._taste = {"seit": jetzt, "lang": False}
+                if g1:
+                    self._lang_timer = async_call_later(self.hass, self.cfg["lang_s"], self._lang_faellig)
+        if not g1 and self._taste is not None:
+            # losgelassen (oder der ganze Druck lag zwischen zwei Meldungen)
+            taste, self._taste = self._taste, None
+            if self._lang_timer:
+                self._lang_timer()
+                self._lang_timer = None
+            if taste["lang"]:
+                self._los_um = jetzt
+                if self._los is not None:
+                    self._los.set()
+            else:
+                self._kurz_timer = async_call_later(self.hass, self.cfg["doppel_s"], self._kurz_faellig)
+
+    @callback
+    def _lang_faellig(self, _jetzt) -> None:
+        self._lang_timer = None
+        if self._taste is None or not self._tut_was() or self.meldung:
+            return
+        self._taste["lang"] = True
+        self._los = asyncio.Event()
+        self._los_damit(self._lang(), lang=True)
+
+    @callback
+    def _kurz_faellig(self, _jetzt) -> None:
+        self._kurz_timer = None
+        if self._tut_was() and not self.meldung:
+            self._kurz()
+
+    def _doppelt(self) -> None:
+        """Doppeldruck: die Helligkeits-Automatik umschalten."""
+        self._notiz("Start doppelt: Helligkeits-Automatik umschalten")
+        self._doppel_um = _jetzt()
+        if eid := self.cfg.get("automatik"):
+            self._ruf("switch", "toggle", {"entity_id": eid})
+
+    def _kurz(self) -> None:
+        licht = self.cfg.get("licht")
+        if self.nach_wecker and not self.licht_an:
+            self._notiz("Start kurz: Bettlampe nach dem Wecker aus")
+            self.nach_wecker = False
+        elif (not self.haupt or self.sperre) and not self.licht_an and self.nacht:
+            self.nacht_szene = not self.nacht_szene
+            self._notiz("Start kurz: Bettlampe " + ("ein" if self.nacht_szene else "aus"))
+        elif self.licht_an:
+            self._notiz("Start kurz: Licht aus")
+            self.bett_taster = True
+            if licht:
+                self._ruf("light", "turn_off", {"entity_id": licht, "transition": 2})
+        else:
+            self._notiz("Start kurz: Licht an")
+            if licht:
+                self._ruf("light", "turn_on", {"entity_id": licht, "transition": 1})
+            self._overlay_setzen("einschalten", 300, 6)
+        self._merken()
+        self._neu()
+
+    async def _lang(self) -> None:
+        if self.sperre and not self.notaus:
+            # Nach einem Not-Aus: Start lang holt den Platz zurueck, das laufende "alles aus" wird abgebrochen
+            self._notiz("Start lang: Arbeitsplatz zurueckholen")
+            self._handy_ende()
+            self._sperre_setzen(False)
+            self._skript("skript_aus", False)
+            self._skript("skript_an", True, licht=False)
+            self._neu()
+            return
+        if (not self.haupt or self.sperre) and not self.licht_an and self.nacht:
+            # Abends, alles aus: lang schaltet das Hauptlicht ein, ohne zu dimmen (Max am 11.12.2026)
+            self._notiz("Start lang: Licht an")
+            if licht := self.cfg.get("licht"):
+                self._ruf("light", "turn_on", {"entity_id": licht, "transition": 1})
+            self._overlay_setzen("einschalten", 300, 6)
+            self._led_stellen()
+            return
+        try:
+            await self._dimmen()
+        finally:
+            self._dimmt = False
+            self._los = None
+            self._neu()
+
+    # --- Dimmen
+
+    async def _dimmer(self, **params: Any) -> None:
+        """Ein Light.Set an den Dimmer (Shelly). Light.DimUp/DimDown/DimStop nie: beim Stopp sprang er
+        jedes Mal anders weit weiter (gemessen 2 bis 9 %, 15.12.2026)."""
+        if geraet := self.cfg.get("dimmer_geraet"):
+            await self.hass.services.async_call(
+                "shelly", "command", {"device_id": geraet, "command": "Light.Set", "params": {"id": 0, **params}},
+                blocking=True,
+            )
+        elif licht := self.cfg.get("licht"):
+            await self.hass.services.async_call(
+                "light", "turn_on",
+                {"entity_id": licht, "brightness_pct": params["brightness"], "transition": params["transition_duration"]},
+                blocking=True,
+            )
+
+    def _bett_folgt(self) -> bool:
+        """Die Bettlampe brennt in der Szene, die dem Hauptlicht folgt - und keine Automatik regelt."""
+        return self._ist("bettlampe") and not self.automatik and self.bett_stand.split(":")[0] in ("lava", "abfahrt")
+
+    async def _dimmen(self) -> None:
+        """Solange gehalten wird, faehrt das Licht gleichmaessig - beim Loslassen bleibt es genau dort.
+
+        Home Assistant faehrt die Rampe selbst: ein Light.Set bis ganz oben bzw. ganz unten mit passender
+        Uebergangszeit, beim Loslassen ein zweites auf den Wert, bei dem das Licht gerade ist. Nennt das
+        Display kurz darauf die Zahl, die beim Loslassen dastand, gilt die (hoechstens fuenf Prozent daneben).
+        """
+        rate, halt = float(self.cfg["dimm_rate"]), float(self.cfg["dimm_halt_s"])
+        an = self.licht_an
+        von = self.licht_pct if an else 0
+        hoch = True if (not an or von <= 10) else (False if von >= 95 else bool(self.hoch))
+        ziel = 100 if hoch else 1
+        dauer = max(abs(ziel - von) / rate, halt)
+        los = self._los or asyncio.Event()
+
+        def wert_um(t: float) -> int:
+            return max(1, min(100, round(von + (rate if hoch else -rate) * (t - ab))))
+
+        self._dimmt = True
+        bett = self._bett_folgt()
+        ab = _jetzt()
+        self._notiz(f"dimmen {'heller' if hoch else 'dunkler'} von {von} %")
+        try:
+            await self._dimmer(on=True, brightness=ziel, transition_duration=round(dauer, 2))
+        except Exception as err:  # noqa: BLE001
+            self._notiz(f"dimmen gescheitert: {err}")
+            return
+        lampe, zuletzt = self.cfg.get("bettlampe"), None
+        while not los.is_set():
+            rest = dauer - (_jetzt() - ab)
+            if rest <= 0:
+                break
+            try:
+                await asyncio.wait_for(los.wait(), min(rest, float(self.cfg["bett_takt_s"])) if bett else rest)
+            except asyncio.TimeoutError:
+                pass
+            if bett and not los.is_set() and (w := wert_um(_jetzt())) != zuletzt:
+                zuletzt = w
+                self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": w})
+        if los.is_set():
+            wert = wert_um(self._los_um)
+            self._dimmwert = self.hass.loop.create_future()
+            try:
+                await self._dimmer(brightness=wert, transition_duration=halt)
+                try:
+                    anzeige = await asyncio.wait_for(self._dimmwert, 0.4)
+                except asyncio.TimeoutError:
+                    anzeige = None
+                if anzeige is not None and 1 <= anzeige <= 100 and anzeige != wert and abs(anzeige - wert) <= 5:
+                    wert = anzeige
+                    await self._dimmer(brightness=wert, transition_duration=halt)
+            except Exception as err:  # noqa: BLE001
+                self._notiz(f"dimmen anhalten gescheitert: {err}")
+            finally:
+                self._dimmwert = None
+        else:
+            # Ende der Rampe und der Taster wird noch gehalten: die gruene LED blinkt schnell,
+            # bis losgelassen wird, mindestens aber eine Sekunde
+            wert = ziel
+            self._overlay_setzen("anschlag", 150, 16)
+            self._led_stellen()
+            um = _jetzt()
+            try:
+                await asyncio.wait_for(los.wait(), 15)
+            except asyncio.TimeoutError:
+                pass
+            await asyncio.sleep(max(0.0, 1 - (_jetzt() - um)))
+            self._overlay_weg()
+        self._notiz(f"dimmen fertig bei {wert} %")
+        if bett and lampe:
+            # Die Bettlampe bekommt den Endwert gleich mit; ihr Stand steht damit schon richtig
+            self.bett_stand = f"{self.bett_stand.split(':')[0]}:{wert}"
+            # Home Assistant kennt den neuen Wert des Hauptlichts erst einen Augenblick spaeter (der Dimmer
+            # meldet unterwegs nichts): so lange nicht nach dem alten Wert nachstellen, sonst huepft sie
+            self._bett_ruhe_bis = _jetzt() + 3
+            self._spaeter("bett_ruhe", 3.1, self._neu)
+            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": wert})
+        self.hoch = not hoch
+        self._spiegeln()
+        self._merken()
+
+    @callback
+    def _dimmwert_gemeldet(self, event: Event) -> None:
+        """Das Display nennt die Zahl, die beim Loslassen dastand (Text "<Zeit>:<Wert>")."""
+        neu = event.data.get("new_state")
+        if neu is None or self._dimmwert is None or self._dimmwert.done():
+            return
+        try:
+            self._dimmwert.set_result(int(str(neu.state).split(":")[-1]))
+        except ValueError:
+            pass
+
+    # --- Licht, Automatik, Wecker
+
+    @callback
+    def _licht_gemeldet(self, event: Event) -> None:
+        alt, neu = event.data.get("old_state"), event.data.get("new_state")
+        war_an, ist_an = alt is not None and alt.state == "on", neu is not None and neu.state == "on"
+        if ist_an and not war_an:
+            self._licht_aus_um = None
+            if self._overlay and self._overlay[0] in ("einschalten", "nachleuchten"):
+                self._overlay_weg()
+            if self.bett_taster:
+                self.bett_taster = False             # Hauptlicht wieder an: "am Bett ausgeschaltet" ist erledigt
+                self._merken()
+        elif war_an and not ist_an:
+            self._licht_aus_um = _jetzt()
+            self._ausgleich_setzen(0)                # ein Ausgleich verfaellt mit dem Licht
+            h = self._haupt_aus_um
+            alles_aus = self.aus_laeuft or self.sperre or (not self.haupt and h is not None and _jetzt() - h < 30)
+            if self._tut_was() and not alles_aus:
+                self._overlay_setzen("nachleuchten", 0, 1.5)      # die Start-LED leuchtet kurz nach
+            self._spaeter("erinnern", 2.1, self._led_stellen)
+        if not self._tut_was():
+            return
+        self._neu()
+
+    @callback
+    def _automatik_gemeldet(self, event: Event) -> None:
+        alt, neu = event.data.get("old_state"), event.data.get("new_state")
+        if alt is None or neu is None or alt.state not in ("on", "off") or neu.state not in ("on", "off"):
+            return
+        if not self._tut_was():
+            return
+        if neu.state == "on":
+            self._ausgleich_setzen(0)                # die Automatik regelt selbst
+            self._overlay_setzen("automatik_an", 80, 1.5)         # schnelles Flackern
+        elif self.licht_an or _jetzt() - self._doppel_um < 3:
+            self._overlay_setzen("automatik_aus", 400, 1.6)       # zweimal langsam
+        self._neu()
+
+    @callback
+    def _klingeln_gemeldet(self, event: Event) -> None:
+        alt, neu = event.data.get("old_state"), event.data.get("new_state")
+        if alt is None or neu is None:
+            return
+        wecker = event.data.get("entity_id") == self.cfg.get("klingelt")
+        if neu.state == "on" and alt.state != "on":
+            if not self.notaus and not self.sperre:
+                self.wecker = WECKER_KLINGELT
+            self.handy = False
+            self._spaeter_weg("handy")
+        elif alt.state == "on" and neu.state != "on":
+            if wecker:
+                self.nach_wecker = True              # die Bettlampe bleibt nach dem Wecker an
+            if not self.klingelt and self.wecker == WECKER_KLINGELT:
+                self.wecker = WECKER_AUS
+        else:
+            return
+        self._spiegeln()
+        self._merken()
+        self._neu()                                  # der Wecker geht auch im Demo-Modus durch
+
+    @callback
+    def _auto_gemeldet(self, event: Event) -> None:
+        alt, neu = event.data.get("old_state"), event.data.get("new_state")
+        if alt is not None and neu is not None and alt.state == "on" and neu.state == "off" and self.nach_wecker:
+            self.nach_wecker = False                 # das Auto hat die Garage verlassen
+            self._merken()
+            self._neu()
+
+    @callback
+    def _demo_gemeldet(self, event: Event) -> None:
+        self._led_gesendet.clear()
+        self._neu(bett_neu=True)
+
+    @callback
+    def _lage_gemeldet(self, event: Event) -> None:
+        if self.handy and not self._handy_leer():
+            self._handy_ende()
+        self._neu()
+
+    # ------------------------------------------------------------------ LEDs
+
+    def _overlay_setzen(self, name: str, takt: int, dauer: float) -> None:
+        self._overlay = (name, takt)
+        if self._overlay_timer:
+            self._overlay_timer()
+
+        @callback
+        def _vorbei(_jetzt) -> None:
+            self._overlay_timer = None
+            self._overlay = None
+            self._led_stellen()
+
+        self._overlay_timer = async_call_later(self.hass, dauer, _vorbei)
+
+    def _overlay_weg(self) -> None:
+        self._overlay = None
+        if self._overlay_timer:
+            self._overlay_timer()
+            self._overlay_timer = None
+
+    def _led_soll(self) -> dict[str, tuple[bool, int, bool]]:
+        """Das Bild der beiden LEDs aus der Lage: LED -> (an, Takt in ms, im Wechsel)."""
+        if self.klingelt and self.wecker != WECKER_LOESEN:
+            return {LED_ALLE: (True, 500, False)}                 # es klingelt: beide blinken
+        if self.handy:
+            return {LED_ALLE: (True, 400, True)}                  # Handy nicht am Ladegeraet: im Wechsel
+        start = (True, self._overlay[1], False) if self._overlay else (self.licht_an, 0, False)
+        if self.wecker == WECKER_LOESEN:
+            nothalt = (True, 150, False)                          # Not-Aus hat den Wecker beendet und steckt noch
+        elif self.sperre:
+            nothalt = (True, 500, False)
+        else:
+            nothalt = (self.erinnerung, 0, False)
+        return {LED_START: start, LED_NOTHALT: nothalt}
+
+    @callback
+    def _led_stellen(self) -> None:
+        if not self.aktiv or (self.demo and not self.klingelt):
+            return
+        if self._led_laeuft:
+            self._led_nochmal = True
+            return
+        self._los_damit(self._led_senden())
+
+    async def _led_senden(self) -> None:
+        self._led_laeuft = True
+        try:
+            while True:
+                self._led_nochmal = False
+                q = getattr(self.box, "quittung", None)
+                if q is not None and q.anzahl:
+                    self._led_gesendet = {"_quittung": (True,)}   # die Quittierung zeigt ihr eigenes Bild
+                    return
+                if not self.box.last_update_success:
+                    self._led_gesendet.clear()
+                    return
+                soll = self._led_soll()
+                if LED_ALLE in self._led_gesendet and LED_ALLE not in soll:
+                    self._led_gesendet.clear()                    # aus dem Gleichschritt zurueck: beide neu
+                for led, (an, takt, wechsel) in soll.items():
+                    if self._led_gesendet.get(led) == (an, takt, wechsel):
+                        continue
+                    params: dict[str, Any] = {"an": 1 if an else 0}
+                    if an and takt > 1:
+                        params["blinken"] = max(100, takt)
+                    if an and wechsel:
+                        params["wechsel"] = 1
+                    try:
+                        await self.box._post(f"/api/led/{led}", params)  # noqa: SLF001
+                    except Exception as err:  # noqa: BLE001
+                        self._notiz(f"LED {led} nicht gestellt: {err}")
+                        self._led_gesendet.pop(led, None)
+                        self._led_wieder()
+                        continue
+                    if led == LED_ALLE:
+                        self._led_gesendet = {LED_ALLE: (an, takt, wechsel)}
+                    else:
+                        self._led_gesendet[led] = (an, takt, wechsel)
+                if not self._led_nochmal:
+                    return
+        finally:
+            self._led_laeuft = False
+
+    def _led_wieder(self) -> None:
+        """Ein LED-Befehl kam nicht an (schwaches WLAN der Box): in fuenf Sekunden noch einmal."""
+        if self._led_timer is None:
+            @callback
+            def _nochmal(_jetzt) -> None:
+                self._led_timer = None
+                self._led_stellen()
+
+            self._led_timer = async_call_later(self.hass, 5, _nochmal)
+
+    # ------------------------------------------------------------------ Bettlampe
+
+    def _bett_modus(self) -> str:
+        """Was die Bettlampe in dieser Lage zeigen soll (Max' Ablauf vom 8.12.2026, Vorrang von oben)."""
+        haupt = self.haupt and not self.sperre
+        if self._ist("klingelt"):
+            return "wecker"
+        if self.wecker == WECKER_LOESEN:
+            return "wecker_notaus"
+        if self.nach_wecker:
+            return "nach_wecker"
+        if self.nacht_szene:
+            return "nacht"
+        if not haupt:
+            # alles aus: sie bleibt, solange ein Schalter falsch steht, und danach noch zwei Minuten
+            jetzt, frist = _jetzt(), self.cfg["nachlauf_s"]
+            nachlauf = any(um is not None and jetzt - um < frist for um in (self._haupt_aus_um, self._sperre_aus_um))
+            return "halten" if (self.sperre or nachlauf) and self.bett_stand != "nacht" else "aus"
+        if not self.licht_an:
+            return "wolken" if self.bett_taster else "aus"
+        st = self._st("pc_status")
+        if st is not None and st.state not in ("an", "angemeldet"):
+            return "start"
+        if self.automatik and self._ist("arbeitslicht"):
+            return "aus"
+        return "abfahrt" if self._ist("fenster") else "lava"
+
+    def _szene_pct(self) -> int:
+        """Die Helligkeit der Szene: wie das Hauptlicht - mit Automatik aber nie unter der eigenen Stufe."""
+        pct = max(1, self.licht_pct)
+        return max(pct, int(self.auto_hell)) if self.automatik else pct
+
+    @callback
+    def _bett(self, neu: bool = False) -> None:
+        lampe = self.cfg.get("bettlampe")
+        if not lampe or not self.aktiv or self._dimmt:
+            return
+        if self.demo and not self._ist("klingelt"):
+            return
+        if self.haupt and not self.sperre and self.nacht_szene:
+            self.nacht_szene = False                 # Hauptschalter ein: die Nachtszene vom Vorabend ist vorbei
+        modus = self._bett_modus()
+        if modus == "halten":
+            return
+        stand = self.bett_stand
+        stand_neu = modus + (f":{self._szene_pct()}" if modus in ("lava", "abfahrt") else "")
+        von_hand_aus = stand.startswith("hand:") and stand[5:] == modus
+        if modus in ("lava", "abfahrt") and stand.startswith(modus + ":") and _jetzt() < self._bett_ruhe_bis:
+            return                                   # eben gedimmt: der Wert steht schon
+        neu = neu and not stand.startswith("hand:")
+        if von_hand_aus or (stand_neu == stand and not neu):
+            return
+        # Den Stand zuerst merken: geht die Lampe gleich aus, war das von hier und nicht von Hand
+        self.bett_stand = stand_neu
+        self._merken()
+        c = self.cfg
+        if modus == "aus":
+            self._ruf("light", "turn_off", {"entity_id": lampe})
+        elif modus in ("wecker", "nach_wecker", "start"):
+            self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["warmweiss_k"],
+                                           "brightness_pct": c[f"{modus}_hell"]})
+        elif modus == "wecker_notaus":
+            self._los_damit(self._bett_blinkmuster(lampe))
+        elif modus in ("lava", "abfahrt") and stand.startswith(modus + ":") and not neu:
+            # die Szene laeuft schon, nur das Hauptlicht ist heller oder dunkler geworden
+            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": self._szene_pct()})
+        else:
+            hell = {"lava": self._szene_pct(), "abfahrt": self._szene_pct(),
+                    "wolken": c["wolken_hell"], "nacht": c["nacht_hell"]}[modus]
+            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": hell, "effect": c[f"szene_{modus}"]})
+
+    async def _bett_blinkmuster(self, lampe: str) -> None:
+        """Wecker per Not-Aus beendet und er steckt noch: drei Reihen blinken rot auf warmweissem Grund."""
+        try:
+            await self.hass.services.async_call("light", "turn_on", {"entity_id": lampe, "brightness_pct": 100}, blocking=True)
+            await self.hass.services.async_call(
+                "govee_lokal", "blinkmuster",
+                {"entity_id": lampe, "reihen": self.cfg["rote_reihen"], "farbe": [255, 0, 0],
+                 "grundfarbe": [128, 85, 45], "grund_helligkeit": 100},
+                blocking=True,
+            )
+        except Exception as err:  # noqa: BLE001
+            self._notiz(f"Blinkmuster gescheitert: {err}")
+
+    @callback
+    def _bettlampe_gemeldet(self, event: Event) -> None:
+        alt, neu = event.data.get("old_state"), event.data.get("new_state")
+        war, ist = (alt.state if alt else None), (neu.state if neu else None)
+        if ist == "on":
+            self._bett_hell = _pct(neu) or self._bett_hell
+        if not self._tut_was():
+            return
+        if war == "on" and ist == "off":
+            if self.bett_stand not in ("aus", "") and not self.bett_stand.startswith("hand"):
+                # von Hand ausgemacht (nicht von hier): so lassen, bis sich die Lage aendert
+                self.bett_stand = "hand:" + self.bett_stand.split(":")[0]
+                self.nach_wecker = self.nacht_szene = False
+                self._merken()
+        elif war == "off" and ist == "on" and self.bett_stand.startswith("hand:"):
+            self.bett_stand = "hand-an"              # von Hand wieder eingeschaltet: sie folgt wieder
+        # Ausgleich am Hauptlicht: faellt sie weg, wird es heller - kommt sie wieder, um denselben Betrag dunkler
+        if war == "on" and ist != "on":
+            self._spaeter("ausgleich", 5, self._ausgleich_geben)
+        elif ist == "on" and war != "on":
+            self._spaeter("ausgleich", 2, self._ausgleich_nehmen)
+        self._neu(bett_neu=war in (None, "unavailable", "unknown") and ist in ("on", "off"))
+
+    def _ausgleich_setzen(self, wert: int) -> None:
+        if self.ausgleich != wert:
+            self.ausgleich = wert
+            self._merken()
+
+    def _ausgleich_geben(self) -> None:
+        if not self._tut_was() or self._ist("bettlampe") or self.ausgleich or not self.licht_an or self.automatik:
+            return
+        if self.bett_stand.replace("hand:", "").split(":")[0] not in ("lava", "abfahrt"):
+            return
+        pct = self.licht_pct
+        neu = min(100, pct + round(self._bett_hell * float(self.anteil) / 100))
+        if neu > pct and (licht := self.cfg.get("licht")):
+            self._notiz(f"Bettlampe fehlt: Hauptlicht {pct} -> {neu} %")
+            self._ausgleich_setzen(neu - pct)
+            self._ruf("light", "turn_on", {"entity_id": licht, "brightness_pct": neu, "transition": 1})
+
+    def _ausgleich_nehmen(self) -> None:
+        if not self.ausgleich or not self._ist("bettlampe"):
+            return
+        betrag, licht = int(self.ausgleich), self.cfg.get("licht")
+        self._ausgleich_setzen(0)
+        if self._tut_was() and self.licht_an and not self.automatik and licht:
+            neu = max(1, self.licht_pct - betrag)
+            self._notiz(f"Bettlampe wieder da: Hauptlicht -> {neu} %")
+            self._ruf("light", "turn_on", {"entity_id": licht, "brightness_pct": neu, "transition": 1})
+
+    # ------------------------------------------------------------------ Einstellungen (Zahlen)
+
+    def wert_setzen(self, key: str, wert: float) -> None:
+        setattr(self, key, int(wert))
+        self._merken()
+        self._neu()
