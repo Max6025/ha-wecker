@@ -3945,3 +3945,256 @@ async def test_box_strom_nach_ausfall_gleich_wieder(hass: HomeAssistant, aioclie
     coordinator.events_verbunden = True             # der Strom steht schon: nichts zu tun
     await coordinator._async_update_data()
     assert not wecken.is_set()
+
+
+# ---------------------------------------------------------------------------
+# Schaltbox: zweiter Weg ueber das Display (2.40.0)
+# ---------------------------------------------------------------------------
+
+DISPLAY_URL = "http://192.168.1.114"
+
+
+def _box_gekoppelt(haupt: bool = True, start: bool = False, druecke: int = 0, uptime: int = 300):
+    """Zustand einer Box mit Sketch 1.11.0: Anlauf frei, Kopplung zum Display gemeldet."""
+    s = box_state(hauptschalter=haupt, start=start)
+    s.update({
+        "version": "1.11.0", "uptime_s": uptime, "led_alle": True, "led_dauer": True,
+        "anlauf": {"phase": "frei", "hinweis": "", "ha": True, "anzeige": True, "ohne_anzeige": False},
+        "kopplung": {"an": True, "fassung": 2},
+    })
+    for e in s["eingaenge"]:
+        e["zaehler"] = druecke if e["key"] == "start" else 0
+    return s
+
+
+def _koppel(hass, haupt=True, start=False, nothalt=False, druecke=0, lauf=300, frei=True, da=True, alter_ms=3, led=0, **mehr):
+    """Eine Meldung, wie das Display sie ueber den Stand der Box schickt."""
+    lage = int(haupt) | int(start) << 1 | int(nothalt) << 2 | (8 if frei else 0) | 16
+    hass.bus.async_fire("ha_wecker_box_kopplung", {
+        "da": da, "lage": lage, "led": led, "zaehler": {"start": druecke, "hauptschalter": 0, "nothalt": 0},
+        "lauf_s": lauf, "alter_ms": alter_ms, "von": "192.168.1.114", "fassung": 2, **mehr,
+    })
+
+
+async def _box_mit_display(hass, aioclient_mock, **kw):
+    entry = await _setup_box(hass, aioclient_mock, _box_gekoppelt(**kw))
+    return entry, hass.data[DOMAIN][entry.entry_id]
+
+
+async def test_box_kopplung_taster_kommt_ueber_das_display(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Druck und Loslassen kommen ueber das Display an, der Zaehler laeuft mit."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock)
+    st = hass.states.get("binary_sensor.schaltbox_verbindung_uber_das_display")
+    assert st.state == "off" and st.attributes["weg"] == "wlan"
+    _koppel(hass)                                       # Lebenszeichen: nichts aendert sich
+    await hass.async_block_till_done()
+    st = hass.states.get("binary_sensor.schaltbox_verbindung_uber_das_display")
+    assert st.state == "on" and st.attributes["display"] == "192.168.1.114"
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "off"
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+
+    _koppel(hass, start=True, druecke=1, lauf=301)
+    await hass.async_block_till_done()
+    st = hass.states.get("binary_sensor.schaltbox_starttaster")
+    assert st.state == "on" and st.attributes["zaehler"] == 1
+    _koppel(hass, start=False, druecke=1, lauf=301)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "off"
+    # der Hauptschalter hat sich dabei nie bewegt
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+    assert coordinator.eingang("start")["zaehler"] == 1 and coordinator.data["uptime_s"] == 301
+
+
+async def test_box_kopplung_haelt_die_box_ohne_wlan(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """WLAN der Box weg: solange das Display sie liest, bleibt alles verfuegbar - danach nicht mehr."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock)
+    _koppel(hass)
+    await hass.async_block_till_done()
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BOX_URL}/api/state", exc=TimeoutError())
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.last_update_success and coordinator.weg == "display"
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+    # ein Druck in dieser Zeit kommt an
+    _koppel(hass, start=True, druecke=1, lauf=302)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "on"
+    assert hass.states.get("binary_sensor.schaltbox_verbindung_uber_das_display").attributes["weg"] == "display"
+    # das Display meldet: die Box antwortet auch ihm nicht mehr - dann ist sie wirklich weg
+    _koppel(hass, start=True, druecke=1, lauf=302, da=False)
+    await hass.async_block_till_done()
+    assert not coordinator.last_update_success
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "unavailable"
+    assert hass.states.get("binary_sensor.schaltbox_verbindung_uber_das_display").state == "off"
+    # sie kommt ueber die Adern zurueck: sofort wieder da, ohne auf die Abfrage zu warten
+    _koppel(hass, start=False, druecke=1, lauf=310)
+    await hass.async_block_till_done()
+    assert coordinator.last_update_success and coordinator.weg == "display"
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "off"
+
+
+async def test_box_kopplung_schweigt_das_display_ist_die_box_weg(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Ohne Lebenszeichen des Displays traegt die Kopplung nach zwoelf Sekunden nicht mehr."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock)
+    _koppel(hass)
+    await hass.async_block_till_done()
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BOX_URL}/api/state", exc=TimeoutError())
+    freezer.tick(8)
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    freezer.tick(8)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert not coordinator.last_update_success and coordinator.weg == "keiner"
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "unavailable"
+
+
+async def test_box_kopplung_alte_meldung_ueberholt_keine_neue(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Zwei Wege: kommt ueber das WLAN noch der Druck an, nachdem das Display schon das Loslassen gemeldet hat, bleibt es beim Loslassen."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock)
+    wechsel: list[str] = []
+    hass.bus.async_listen("state_changed", lambda e: wechsel.append(e.data["new_state"].state)
+                          if e.data["entity_id"] == "binary_sensor.schaltbox_starttaster" else None)
+    _koppel(hass, start=True, druecke=1, lauf=301)
+    _koppel(hass, start=False, druecke=1, lauf=301)
+    await hass.async_block_till_done()
+    assert wechsel == ["on", "off"]
+    # verspaetet ueber den Ereignisstrom der Box: erst "gedrueckt", dann "losgelassen"
+    coordinator.async_set_updated_data(_box_gekoppelt(start=True, druecke=1, uptime=301))
+    coordinator.async_set_updated_data(_box_gekoppelt(start=False, druecke=1, uptime=301))
+    await hass.async_block_till_done()
+    assert wechsel == ["on", "off"]                     # kein zweiter Druck
+    # und umgekehrt: das WLAN war schneller, das Display kommt nach
+    coordinator.async_set_updated_data(_box_gekoppelt(start=True, druecke=2, uptime=302))
+    coordinator.async_set_updated_data(_box_gekoppelt(start=False, druecke=2, uptime=302))
+    _koppel(hass, start=True, druecke=2, lauf=302)
+    _koppel(hass, start=False, druecke=2, lauf=302)
+    await hass.async_block_till_done()
+    assert wechsel == ["on", "off", "on", "off"]
+    assert coordinator.eingang("start")["zaehler"] == 2
+
+
+async def test_box_kopplung_neustart_der_box(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Nach einem Neustart fangen die Zaehler bei null an: der neue Stand gilt, auch wenn sein Rang kleiner ist."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock, druecke=7)
+    _koppel(hass, druecke=7)
+    await hass.async_block_till_done()
+
+    def box_meldet(state):                      # was die Abfrage im WLAN ab jetzt bekommt
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(f"{BOX_URL}/api/state", json=state)
+
+    # im Anlauf: die Box meldet "nicht frei" - die Eingaenge gelten nicht
+    anlauf = _box_gekoppelt(haupt=False, druecke=0, uptime=20)
+    anlauf["anlauf"]["phase"] = "netz"
+    box_meldet(anlauf)
+    freezer.tick(60)
+    _koppel(hass, haupt=False, druecke=0, lauf=20, frei=False)
+    assert coordinator.eingang("start")["zaehler"] == 0 and coordinator.im_anlauf
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "unavailable"
+    # freigegeben, der Hauptschalter steht jetzt auf Aus
+    box_meldet(_box_gekoppelt(haupt=False, druecke=0, uptime=25))
+    freezer.tick(5)
+    _koppel(hass, haupt=False, druecke=0, lauf=25)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.schaltbox_anlauf").state == "frei"
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "off"
+    assert coordinator.eingang("start")["zaehler"] == 0
+    # noch ein Neustart, den Home Assistant zuerst ueber das WLAN sieht (Hauptschalter inzwischen auf Ein)
+    box_meldet(_box_gekoppelt(haupt=True, druecke=0, uptime=10))
+    freezer.tick(60)
+    coordinator.async_set_updated_data(_box_gekoppelt(haupt=True, druecke=0, uptime=10))
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+
+
+async def test_box_kopplung_zaehler_ueber_16_bit(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Ueber die Adern kommen nur 16 Bit des Zaehlers: er laeuft am bekannten Stand weiter."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock, druecke=65535)
+    _koppel(hass, druecke=65535)
+    _koppel(hass, start=True, druecke=0, lauf=301)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "on"
+    assert coordinator.eingang("start")["zaehler"] == 65536
+
+
+async def test_box_kopplung_unbrauchbare_meldungen(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Fremde Fassung, fehlende Felder, ueberholte Meldungen aus der Schlange: nichts davon aendert etwas."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock)
+    vorher = coordinator.data
+    hass.bus.async_fire("ha_wecker_box_kopplung", {"fassung": 3, "da": True, "lage": 0, "zaehler": {}, "lauf_s": 1})
+    hass.bus.async_fire("ha_wecker_box_kopplung", {"fassung": 2, "da": True, "lage": "x"})
+    _koppel(hass, haupt=False, alter_ms=45000)          # lag 45 s im Display: ueberholt
+    await hass.async_block_till_done()
+    assert coordinator.data is vorher and not coordinator.kopplung_frisch
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+
+
+async def test_box_kopplung_led_ueber_das_display(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Antwortet die Box im WLAN nicht, geht der LED-Befehl ueber das Display - und Home Assistant zeigt, was bestellt wurde."""
+    _, coordinator = await _box_mit_display(hass, aioclient_mock)
+    _koppel(hass)
+    await hass.async_block_till_done()
+    aioclient_mock.post(f"{BOX_URL}/api/led/start", exc=TimeoutError())
+    aioclient_mock.get(f"{DISPLAY_URL}/box/led", json={"ok": True})
+    await _schalte(hass, "switch.schaltbox_start_led")
+    letzter = aioclient_mock.mock_calls[-1]
+    assert letzter[0].lower() == "get" and str(letzter[1]).startswith(f"{DISPLAY_URL}/box/led?")
+    assert dict(letzter[1].query) == {"ziel": "start", "an": "1", "blinken": "0", "dauer": "0", "wechsel": "0"}
+    assert hass.states.get("switch.schaltbox_start_led").state == "on"
+
+    # steht schon fest, dass das WLAN der Box weg ist, wird sie gar nicht erst gefragt
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BOX_URL}/api/state", exc=TimeoutError())
+    aioclient_mock.get(f"{DISPLAY_URL}/box/led", json={"ok": True})
+    await coordinator.async_refresh()
+    assert coordinator.weg == "display"
+    await coordinator.async_led_alle(True)
+    assert [c[0].lower() for c in aioclient_mock.mock_calls] == ["get", "get"]
+    assert dict(aioclient_mock.mock_calls[-1][1].query)["ziel"] == "alle"
+    assert dict(aioclient_mock.mock_calls[-1][1].query)["blinken"] == "1000"
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.schaltbox_alle_leds_blinken").state == "on"
+
+    # ein befristeter Befehl geht in der Box von selbst aus - hier auch
+    await coordinator._post("/api/led/nothalt", {"an": 1, "blinken": 250, "dauer": 3000})
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.schaltbox_not_aus_led").state == "on"
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    freezer.tick(4)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.schaltbox_not_aus_led").state == "off"
+
+
+async def test_box_kopplung_led_scheitert_ohne_beide_wege(hass: HomeAssistant, aioclient_mock, freezer) -> None:
+    """Weder Box noch Display nehmen den Befehl an: der Fehler bleibt ein Fehler."""
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    _, coordinator = await _box_mit_display(hass, aioclient_mock)
+    _koppel(hass)
+    await hass.async_block_till_done()
+    aioclient_mock.post(f"{BOX_URL}/api/led/start", exc=TimeoutError())
+    aioclient_mock.get(f"{DISPLAY_URL}/box/led", status=503, json={"ok": False})
+    with pytest.raises(UpdateFailed):
+        await coordinator.async_led("start", True)
+    # ein Matrix-Befehl nimmt nie den Weg ueber das Display
+    aioclient_mock.post(f"{BOX_URL}/api/matrix", exc=TimeoutError())
+    with pytest.raises(UpdateFailed):
+        await coordinator._post("/api/matrix", {"modus": "aus"})
+
+
+async def test_box_ohne_kopplung_bleibt_wie_bisher(hass: HomeAssistant, aioclient_mock) -> None:
+    """Aeltere Firmware: keine Entitaet fuer die Verbindung, und jeder Stand der Box gilt sofort."""
+    entry = await _setup_box(hass, aioclient_mock)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert hass.states.get("binary_sensor.schaltbox_verbindung_uber_das_display") is None
+    coordinator.async_set_updated_data(box_state(hauptschalter=True))
+    coordinator.async_set_updated_data(box_state(hauptschalter=False))     # Zaehler faellt von 1 auf 0: gilt trotzdem
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "off"

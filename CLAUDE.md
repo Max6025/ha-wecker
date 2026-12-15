@@ -1061,25 +1061,53 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   wie die Entitaeten in Max' Home Assistant aussehen, solange die App 2.14 dort noch nicht installiert ist
   (bis dahin "nicht verfuegbar").
 
-## Kopplung Schaltbox <-> Display ueber zwei Adern (R4-Sketch 1.10.1, Rundanzeige 2.20.1, 15.12.2026)
+## Kopplung Schaltbox <-> Display ueber zwei Adern (R4-Sketch 1.11.0, Rundanzeige 2.21.0, Integration 2.40.0, 15.12.2026)
 
-- **Bisher nur ein Verbindungstest, keine Funktion.** Der Arduino ist I2C-Slave `0x42` an A4 (SDA) / A5 (SCL),
-  der Display-ESP32 Master an GPIO 21 / 22, je 2 kOhm an 3V3, Masse gemeinsam (Schaltbild:
-  `~/projekte/rundanzeige/entwurf/kopplung-schaltbild.svg`). Das Protokoll (6 Byte hin, 16 Byte zurueck mit
-  Schalterlage, Zaehlern, Echo und CRC16) steht im Sketch beim Block "Kopplung".
-- **Nach jedem Start aus und nicht gemerkt**, auf beiden Seiten: Box `POST /api/kopplung?an=1&smbus=1`,
-  Display `GET /kopplung?an=1`. Haengt sich eines auf, kommt es nach dem Neustart ohne Kopplung hoch und
-  bleibt per Funk erreichbar. Erst aendern, wenn die eigentliche Funktion gebaut und am Geraet geprueft ist.
-- **Ohne `smbus=1` geht es nicht - gemessen, nicht vermutet.** Die Leitungen ruhen auf 3,2 V, der RA4M1 an 5 V
-  will am I2C-Eingang rund 3,5 V fuer HIGH: 196 von 198 Runden scheiterten (Adresse nicht bestaetigt).
-  `R_IIC1->ICMR3_b.SMBS = 1` stellt die Eingaenge auf die SMBus-Schwelle; damit 9709 Runden in gut acht
-  Minuten ohne einen Fehler (beide Seiten gezaehlt), Runde hoechstens 20 ms. Das Bit **nach** `Wire.begin()`
-  setzen, sonst ueberschreibt die Einrichtung es.
-- **Die eingebauten Pull-ups bleiben aus** (`Wire.begin()` schaltet sie ein, sie ziehen nach 5 V und laegen
-  ueber die 2 kOhm am 3,3-V-Netz des ESP): danach `R_IOPORT_PinCfg(...)` ohne Pull-up, wie im Sketch.
-- **`Wire.write(puffer, n)` im Slave uebergibt nur den Zeiger** - der Puffer muss statisch sein; die Rueckrufe
-  laufen in der Unterbrechung, also dort keine Strings und kein Netz.
-- `POST /api/kopplung` ohne Angaben meldet bei ausgeschalteter Kopplung die Ruhepegel `a4_mv`/`a5_mv` und
-  den letzten verworfenen Rahmen - zum Einmessen nach einem Umbau.
-- Das Funk-Update der Box dauerte am 15.12. einmal 78 s und einmal mehrere Minuten (WLAN -87 dBm); das
+- **Zweck:** Die Box haengt schwach am WLAN (-83 bis -90 dBm) und fiel nachts fuer 15-46 s aus; dann war der
+  Taster tot (Max am 14.12.). Jetzt liest das Display die Box ueber zwei Adern und reicht ihren Stand an Home
+  Assistant weiter; LED-Befehle gehen denselben Weg zurueck. **Die Box entscheidet weiter nichts selbst**, das
+  Display auch nicht - es reicht nur durch.
+- **Verdrahtung:** Arduino I2C-Slave `0x42` an A4 (SDA) / A5 (SCL), Display-ESP32 Master an GPIO 21 / 22, je
+  2 kOhm an 3V3, Masse gemeinsam (Schaltbild: `~/projekte/rundanzeige/entwurf/kopplung-schaltbild.svg`). Das
+  Protokoll steht im Sketch beim Block "Kopplung": 6 Byte Probe hin, 20 Byte zurueck (Schalterlage, drei Zaehler,
+  Echo, Laufzeit, Nummer des letzten LED-Befehls, CRC16), LED-Befehl 11 Byte.
+- **Ohne die SMBus-Schwelle geht es nicht - gemessen, nicht vermutet.** Die Leitungen ruhen auf 3,2 V, der RA4M1
+  an 5 V will am I2C-Eingang rund 3,5 V fuer HIGH: 196 von 198 Runden scheiterten. `R_IIC1->ICMR3_b.SMBS = 1`
+  stellt die Eingaenge um (im Sketch Standard); damit 9709 Runden ohne einen Fehler, Runde hoechstens 20 ms.
+  Das Bit **nach** `Wire.begin()` setzen, sonst ueberschreibt die Einrichtung es.
+- **Die eingebauten Pull-ups bleiben aus** (`Wire.begin()` schaltet sie ein, sie ziehen nach 5 V): danach
+  `R_IOPORT_PinCfg(...)` ohne Pull-up, wie im Sketch. `Wire.write(puffer, n)` im Slave uebergibt nur den Zeiger -
+  der Puffer muss statisch sein; die Rueckrufe laufen in der Unterbrechung (keine Strings, kein Netz). Der
+  LED-Befehl wird dort unter gesperrten Unterbrechungen gestellt.
+- **Die Box schaltet die Kopplung von selbst ein, aber nicht sofort:** 30 s nach dem ersten WLAN, ohne WLAN nach
+  150 s. `POST /api/kopplung?an=0` sperrt sie bis zum naechsten Start - das ist der Rettungsweg, falls sich die Box
+  an der Kopplung einmal aufhaengt (dann stromlos machen, in den ersten 30 s sperren, per Funk neu bespielen).
+  Diese Frist nicht wegkuerzen.
+- **Display:** fragt alle 50 ms, meldet jede Aenderung von Schaltern/Zaehlern sofort als Ereignis
+  `ha_wecker_box_kopplung` (ueber den WebSocket "Sofortweg", sonst per `POST /api/events/...`), sonst alle 5 s ein
+  Lebenszeichen; antwortet die Box 1,5 s nicht, einmal `"da": false`. Die Meldungen stehen in einer Schlange
+  (16 Plaetze) und gehen der Reihe nach hinaus. `GET /box/led?ziel=start|nothalt|alle&an=&blinken=&dauer=&wechsel=`
+  reicht einen LED-Befehl durch und antwortet erst 200, wenn die Box ihn bestaetigt hat. Statusseite: drei Zeilen
+  "kopplung ...". Hinweis am Display "SCHALTBOX antwortet nicht" nur, wenn die Box in Home Assistant "nicht
+  verfuegbar" ist **und** 20 s nichts ueber die Adern kam.
+- **Integration (`box.py`):** `_kopplung_ereignis` setzt den Stand in `coordinator.data` ein - bewusst **nicht**
+  ueber `async_set_updated_data` (das stellte bei jedem Lebenszeichen die Abfrage der Box zurueck). Scheitert die
+  Abfrage im WLAN und ist die Kopplung frisch (Lebenszeichen juenger als 12 s), gilt der Stand weiter
+  (`_box_weg`, Attribut `weg` = wlan / display / keiner am Binaersensor "Verbindung ueber das Display").
+  LED-Befehle (`/api/led/...`) gehen dann an das Display (Adresse aus dem Ereignis, `von`); Matrix und alles
+  andere nicht.
+- **Zwei Wege heisst: Meldungen koennen sich ueberholen.** `_ordnen` laesst je Eingang nie einen aelteren Stand
+  ueber einen neueren (Rang = 2 x Zaehler + losgelassen) - sonst zaehlte ein Druck doppelt oder ein Taster bliebe
+  "gedrueckt" stehen. Das gilt nur, solange die Kopplung in den letzten 60 s etwas gemeldet hat; ohne Kopplung
+  ist alles wie vor 2.40.0. Ein Neustart der Box wird aus ihrer Laufzeit erkannt (`_neustart_pruefen`), nicht aus
+  den Zaehlern, und hebt die Ordnung auf - sonst hinge nach einem Neustart der alte Stand fest.
+- **Grenzen:** Der Anlauf der Box braucht weiter ihr WLAN (sie fragt Home Assistant selbst). Nach einem Neustart
+  von Home Assistant ohne WLAN der Box gibt es keinen Stand, in den sich die Meldungen einsetzen liessen - der
+  Eintrag wartet dann wie bisher. Ueber die Adern kommen nur 16 Bit je Zaehler (werden am bekannten Stand
+  fortgesetzt).
+- Im Test stellt die eingefrorene Uhr nach `freezer.tick` die Abfrage faellig: die Mock-Antwort der Box muss zum
+  gespielten Stand passen (`box_meldet` im Neustart-Test), sonst "meldet" die Box den alten Stand zurueck.
+- **Am Geraet gemessen (15.12., Testplatz):** Kopplung 27 s nach dem Update von selbst an; Ereignisse 2-8 ms nach
+  dem Lesen in Home Assistant; LED-Befehl ueber das Display nach 60 ms bestaetigt und von der Box ausgefuehrt.
+- Das Funk-Update der Box dauerte am 15.12. zweimal rund 26-78 s und einmal mehrere Minuten (WLAN -87 dBm); das
   Werkzeug meldete "Zeit abgelaufen", die Box kam danach von selbst mit der neuen Fassung.

@@ -53,9 +53,10 @@
     POST /api/matrix?punkte=<24 Hex-Zeichen>    acht Zeilen zu zwoelf Punkten,
                               je Zeile drei Hex-Zeichen, hoechstes Bit links
                               (bei allen: &dauer=<ms>, danach wieder dunkel)
-    POST /api/kopplung?an=1|0 Kopplung zum Display ein/aus (seit 1.10.0). Nach jedem Start AUS und
-                              nicht gemerkt: haengt sich die Box daran auf, kommt sie nach dem
-                              Neustart ohne sie hoch und bleibt ueber Funk erreichbar.
+    POST /api/kopplung?an=1|0 Kopplung zum Display ein/aus. Seit 1.11.0 schaltet die Box sie
+                              30 s nach dem ersten WLAN von selbst ein (ohne WLAN nach 150 s);
+                              an=0 sperrt sie bis zum naechsten Start - so bleibt die Box per Funk
+                              zu retten, falls sie sich an der Kopplung einmal aufhaengt.
     POST /api/anmelden        sich sofort bei Home Assistant anmelden
     POST /api/neustart        neu starten (Antwort zuerst)
     POST /api/update?url=http://...   Update ueber Funk (seit 1.5.2): der
@@ -78,9 +79,9 @@
 #include <Wire.h>
 
 #ifdef TEST_TISCH
-static const char* VERSION  = "1.10.1-tisch";
+static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.10.1";
+static const char* VERSION  = "1.11.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -530,22 +531,36 @@ static int freierRam() {
 // I2C-Bausteins. Darum hier: keine Strings, kein Speicher, nur feste Puffer.
 //
 //   ESP schreibt 6 Byte:  0xB1, vier Byte Probe, Pruefsumme (XOR ueber die fuenf davor, dann ^0x5A)
-//   ESP liest 16 Byte:    0xB0, Fassung 1, Lage, Zaehler Start / Hauptschalter / Not-Aus (je 16 Bit),
-//                         die vier Probe-Byte zurueck, laufende Nummer, Pruefsumme CRC16 (2 Byte)
+//   ESP schreibt 11 Byte: 0xB2, Nummer, Ziel (0 LED Start, 1 LED Not-Aus, 255 beide), Schalter (Bit 0 an,
+//                         Bit 1 im Wechsel), Takt in ms (2 Byte), Dauer in ms (4 Byte), Pruefsumme wie oben
+//                         - ein LED-Befehl, derselbe wie POST /api/led/...
+//   ESP liest 20 Byte:    0xB0, Fassung 2, Lage, Zaehler Start / Hauptschalter / Not-Aus (je 16 Bit),
+//                         die vier Probe-Byte zurueck, laufende Nummer, Laufzeit in s (3 Byte),
+//                         Nummer des letzten angenommenen LED-Befehls, Pruefsumme CRC16 (2 Byte)
 //   Lage: Bit 0 Hauptschalter, 1 Starttaster, 2 Not-Aus, 3 Anlauf frei, 4 WLAN da,
 //         5 LED Starttaster leuchtet, 6 LED Not-Aus leuchtet
 //
-// In dieser Fassung wird nur gemessen, ob die Verbindung fehlerfrei laeuft; geschaltet wird darueber nichts.
+// Seit 1.11.0 traegt die Verbindung: das Display gibt den Stand an Home Assistant weiter (auch wenn das
+// WLAN der Box weg ist) und bringt LED-Befehle zurueck. Die Box entscheidet dabei weiter nichts selbst.
+// Sie schaltet die Verbindung von selbst ein - aber nicht sofort (KOPPEL_START_*): haengt sich die Box
+// daran einmal auf, bleibt nach dem Einschalten Zeit fuer POST /api/kopplung?an=0. Das sperrt sie bis
+// zum naechsten Start, und ein Funk-Update kommt durch.
 static const uint8_t KOPPEL_ADRESSE = 0x42;
 static volatile bool koppelAn = false;
 static volatile int8_t koppelWunsch = -1;            // -1 nichts, 0 aus, 1 an (aus dem HTTP-Teil, loop() fuehrt aus)
 static volatile uint32_t koppelAnfragen = 0, koppelEmpfangen = 0, koppelFehler = 0, koppelZuletzt = 0;
-static uint8_t koppelPaket[16];                      // fest: der Baustein sendet erst nach dem Rueckruf
+static uint8_t koppelPaket[20];                      // fest: der Baustein sendet erst nach dem Rueckruf
+static bool koppelGesperrt = false;                  // von Hand ausgeschaltet: bis zum naechsten Start nicht von selbst an
+static uint32_t koppelWlanSeit = 0;                  // seit wann das WLAN zum ersten Mal steht
+static const uint32_t KOPPEL_START_NACH_WLAN_MS = 30000;   // so lange nach dem ersten WLAN bleibt sie noch aus
+static const uint32_t KOPPEL_START_OHNE_WLAN_MS = 150000;  // ohne WLAN: so lange nach dem Einschalten
+static volatile uint8_t koppelLedNummer = 0;         // Nummer des letzten angenommenen LED-Befehls
+static volatile uint32_t koppelLedBefehle = 0;
 static volatile uint8_t koppelProbe[4] = {0, 0, 0, 0};
 static volatile uint8_t koppelNummer = 0;
 // Zum Einmessen (1.10.1): Eingangspegel "SMBus" (HIGH ab 2,2 V statt ab 3,5 V) und die eingebauten Pull-ups
 // lassen sich beim Einschalten waehlen; der letzte verworfene Rahmen wird festgehalten.
-static bool koppelSmbus = false, koppelPullup = false;
+static bool koppelSmbus = true, koppelPullup = false;   // ohne SMBus-Schwelle kommt fast nichts an (gemessen am 15.12.2026)
 static volatile uint8_t koppelFalsch[6] = {0, 0, 0, 0, 0, 0};
 static volatile uint8_t koppelFalschLaenge = 0;
 
@@ -568,7 +583,7 @@ static void koppelAnfrage() {                        // der ESP will lesen (Unte
   if (LEUCHTEN[0].live) lage |= 32;
   if (LEUCHTEN[1].live) lage |= 64;
   koppelPaket[0] = 0xB0;
-  koppelPaket[1] = 1;
+  koppelPaket[1] = 2;
   koppelPaket[2] = lage;
   const uint16_t zs = (uint16_t)EINGAENGE[1].zaehler, zh = (uint16_t)EINGAENGE[0].zaehler, zn = (uint16_t)EINGAENGE[2].zaehler;
   koppelPaket[3] = zs >> 8; koppelPaket[4] = zs & 0xFF;
@@ -577,15 +592,18 @@ static void koppelAnfrage() {                        // der ESP will lesen (Unte
   for (uint8_t i = 0; i < 4; i++) koppelPaket[9 + i] = koppelProbe[i];
   koppelPaket[13] = koppelNummer;
   koppelNummer = koppelNummer + 1;
-  const uint16_t c = koppelCrc(koppelPaket, 14);
-  koppelPaket[14] = c >> 8; koppelPaket[15] = c & 0xFF;
+  const uint32_t lauf = millis() / 1000;
+  koppelPaket[14] = (lauf >> 16) & 0xFF; koppelPaket[15] = (lauf >> 8) & 0xFF; koppelPaket[16] = lauf & 0xFF;
+  koppelPaket[17] = koppelLedNummer;
+  const uint16_t c = koppelCrc(koppelPaket, 18);
+  koppelPaket[18] = c >> 8; koppelPaket[19] = c & 0xFF;
   Wire.write(koppelPaket, sizeof(koppelPaket));
   koppelAnfragen = koppelAnfragen + 1;
   koppelZuletzt = millis();
 }
 
 static void koppelEmpfang(int n) {                   // der ESP hat geschrieben (Unterbrechung)
-  uint8_t d[6];
+  uint8_t d[12];
   uint8_t i = 0;
   while (Wire.available()) {
     const uint8_t b = (uint8_t)Wire.read();
@@ -593,6 +611,36 @@ static void koppelEmpfang(int n) {                   // der ESP hat geschrieben 
     i++;
   }
   (void)n;
+  if (i == 11 && d[0] == 0xB2) {                     // ein LED-Befehl
+    uint8_t x = 0x5A;
+    for (uint8_t k = 0; k < 10; k++) x ^= d[k];
+    if (x != d[10] || (d[2] >= LEUCHTEN_ANZAHL && d[2] != 255)) { koppelFehler = koppelFehler + 1; return; }
+    const bool an = d[3] & 1, wechsel = d[3] & 2;
+    long p = ((long)d[4] << 8) | d[5];
+    if (p > 1 && p < TAKT_MIN_MS) p = TAKT_MIN_MS;
+    if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
+    long dauer = (long)(((uint32_t)d[6] << 24) | ((uint32_t)d[7] << 16) | ((uint32_t)d[8] << 8) | d[9]);
+    if (dauer < 0) dauer = 0;
+    if (dauer > 600000L) dauer = 600000L;
+    // wie der HTTP-Teil: im Anlauf nur merken, sonst stellen - unter gesperrten Unterbrechungen,
+    // damit der Zeitgeber nie einen halben Befehl sieht
+    const uint32_t maske = __get_PRIMASK();
+    __disable_irq();
+    const uint32_t ab = millis();
+    for (uint8_t l = 0; l < LEUCHTEN_ANZAHL; l++) {
+      if (d[2] != 255 && d[2] != l) continue;
+      const uint16_t versatz = (d[2] == 255 && wechsel && (l & 1) && p > 1) ? (uint16_t)(p / 2) : 0;
+      if (anlaufPhase != A_FREI) ledWunsch[l] = LedWunsch{true, an, p, dauer, versatz};
+      else ledStellen(l, an, p, dauer, ab, versatz);
+    }
+    koppelLedNummer = d[1];
+    if (!maske) __enable_irq();
+    koppelLedBefehle = koppelLedBefehle + 1;
+    koppelEmpfangen = koppelEmpfangen + 1;
+    koppelZuletzt = millis();
+    geaendert = true;
+    return;
+  }
   if (i != 6 || d[0] != 0xB1 || (uint8_t)(d[0] ^ d[1] ^ d[2] ^ d[3] ^ d[4] ^ 0x5A) != d[5]) {
     koppelFehler = koppelFehler + 1;
     koppelFalschLaenge = i;
@@ -606,6 +654,11 @@ static void koppelEmpfang(int n) {                   // der ESP hat geschrieben 
 
 // aus loop(): ein Wunsch aus dem HTTP-Teil wird hier ausgefuehrt, nie in der Anfrage selbst
 static void koppelPflegen() {
+  // von selbst einschalten - mit Abstand zum Start (siehe oben)
+  if (!koppelWlanSeit && wlanGemerkt) koppelWlanSeit = millis() ? millis() : 1;
+  if (koppelWunsch < 0 && !koppelAn && !koppelGesperrt
+      && ((koppelWlanSeit && (uint32_t)(millis() - koppelWlanSeit) >= KOPPEL_START_NACH_WLAN_MS) || millis() >= KOPPEL_START_OHNE_WLAN_MS))
+    koppelWunsch = 1;
   if (koppelWunsch < 0) return;
   const bool an = koppelWunsch == 1;
   koppelWunsch = -1;
@@ -647,7 +700,7 @@ static bool gemeldet(uint8_t i) { return EINGAENGE[i].an; }
 
 static String stateJson() {
   String s;
-  s.reserve(1780);
+  s.reserve(1840);
   s += "{\"name\":\"Schaltbox\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
   s += ",\"board\":\"" + String(BOARD) + "\"";
   static char puffer[20] = "";
@@ -683,7 +736,8 @@ static String stateJson() {
   s += ",\"ram_frei\":" + String(freierRam());
   s += ",\"kopplung\":{\"an\":" + String(koppelAn ? "true" : "false") + ",\"anfragen\":" + String(koppelAnfragen)
        + ",\"empfangen\":" + String(koppelEmpfangen) + ",\"fehler\":" + String(koppelFehler)
-       + ",\"vor_ms\":" + String(koppelAn && (koppelAnfragen || koppelEmpfangen) ? (uint32_t)(millis() - koppelZuletzt) : 0) + "}";
+       + ",\"vor_ms\":" + String(koppelAn && (koppelAnfragen || koppelEmpfangen) ? (uint32_t)(millis() - koppelZuletzt) : 0)
+       + ",\"fassung\":2,\"led_befehle\":" + String(koppelLedBefehle) + ",\"gesperrt\":" + String(koppelGesperrt ? "true" : "false") + "}";
   s += ",\"start_grund\":" + jsonText(startGrund);
   s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
   s += ",\"wlan_versuche\":" + String(wlanVersuche);
@@ -1269,7 +1323,10 @@ static void httpBedienen() {
   } else if (pfad == "/api/kopplung" && methode == "POST") {
     if (argWert(ziel, "smbus").length()) koppelSmbus = wahr(argWert(ziel, "smbus"));
     if (argWert(ziel, "pullup").length()) koppelPullup = wahr(argWert(ziel, "pullup"));
-    if (argWert(ziel, "an").length()) koppelWunsch = wahr(argWert(ziel, "an")) ? 1 : 0;
+    if (argWert(ziel, "an").length()) {
+      koppelWunsch = wahr(argWert(ziel, "an")) ? 1 : 0;
+      koppelGesperrt = koppelWunsch == 0;             // aus heisst: bis zum naechsten Start aus
+    }
     String a = String("{\"ok\":true,\"kopplung\":") + (koppelWunsch == 1 || (koppelWunsch < 0 && koppelAn) ? "true" : "false");
     a += ",\"smbus\":" + String(koppelSmbus ? "true" : "false") + ",\"pullup\":" + String(koppelPullup ? "true" : "false");
     if (koppelAn) a += ",\"icmr3\":" + String((unsigned)R_IIC1->ICMR3);

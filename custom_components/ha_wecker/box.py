@@ -14,10 +14,17 @@ getrennt (Firmware 1.2.0): kein Eingang schaltet von selbst eine LED.
 
 Wie Saeule und Garage meldet sie sich selbst in Home Assistant an (Schritt
 "box" im Konfigurationsablauf) und zieht ihre Adresse nach.
+
+Seit 2.40.0 gibt es einen zweiten Weg: Box und rundes Display sind mit zwei
+Adern verbunden (R4-Sketch ab 1.11.0, Rundanzeige ab 2.21.0). Das Display liest
+den Stand der Box alle 50 ms und schickt jede Aenderung als Ereignis
+`ha_wecker_box_kopplung`; LED-Befehle gehen ueber `/box/led` am Display
+zurueck. Faellt das WLAN der Box aus, bleiben Taster und LEDs so in Betrieb.
 """
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -44,6 +51,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
@@ -64,6 +72,28 @@ from .saeule import host_zu_url
 _LOGGER = logging.getLogger(__name__)
 
 BOX_TAKT_MIN_MS = 100
+
+# --- Zweiter Weg ueber das Display (Kopplung) ---------------------------
+EREIGNIS_KOPPLUNG = "ha_wecker_box_kopplung"
+# Das Display schickt alle 5 s ein Lebenszeichen; bleibt es so lange aus, gilt der Weg als weg
+KOPPLUNG_FRISCH_S = 12.0
+# Solange (und kurz danach) kommen Meldungen auf zwei Wegen: dann nie einen aelteren Stand ueber einen neueren legen
+KOPPLUNG_ORDNEN_S = 60.0
+# Bit in "lage" je Eingang, Bit in "led" je LED (wie im Sketch der Box)
+KOPPLUNG_BITS = {"hauptschalter": 0, "start": 1, "nothalt": 2}
+KOPPLUNG_LED_BITS = {"start": 0, "nothalt": 1}
+KOPPLUNG_FREI = 8
+ZEIT_DISPLAY = aiohttp.ClientTimeout(total=3)
+
+
+def _phase(daten: dict[str, Any]) -> str | None:
+    a = daten.get("anlauf")
+    return a.get("phase") if isinstance(a, dict) else None
+
+
+def _rang(eingang: dict[str, Any]) -> int:
+    """Reihenfolge der Meldungen eines Eingangs: der Zaehler steigt beim Schliessen, danach kommt das Oeffnen."""
+    return 2 * int(eingang["zaehler"]) + (0 if eingang.get("an") else 1)
 
 
 async def box_abfragen(hass: HomeAssistant, host: str) -> dict[str, Any]:
@@ -103,18 +133,277 @@ class BoxCoordinator(GarageCoordinator):
         self.blink_takt: dict[str, int] = {}
         # Meldungen zum Quittieren (quittung.py); __init__.py haengt sie ein
         self.quittung: Any = None
+        # Zweiter Weg ueber das Display: letzte Meldung, wann sie galt, von welcher Adresse sie kam
+        self.kopplung: dict[str, Any] | None = None
+        self.kopplung_von = ""
+        self._kopplung_da = False
+        self._kopplung_um = float("-inf")
+        self._kopplung_ab: Any = None
+        self._box_weg = False               # die Box antwortet im WLAN nicht, der Stand kommt ueber das Display
+        self._box_start: float | None = None  # wann die Box gestartet ist (eigene Uhr), um Neustarts zu erkennen
+        self._led_fristen: dict[str, Any] = {}
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
             daten = await box_abfragen(self.hass, self.host)
-            if not self.last_update_success:
-                # die Box war weg und ist wieder da (eingeschaltet, Funkloch vorbei): gleich
-                # wieder mithoeren - sonst gehen die ersten Tastendruecke verloren oder kommen
-                # als ein Sprung des Zaehlers an (11.12.2026: Automatik schaltete um)
-                self.events_anstossen()
-            return daten
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        except (aiohttp.ClientError, TimeoutError, ValueError, UpdateFailed) as err:
+            if self.data is not None and self.kopplung_frisch:
+                # Das WLAN der Box ist weg, aber das Display liest sie ueber die Adern: der Stand gilt weiter
+                if not self._box_weg:
+                    _LOGGER.info("Schaltbox %s im WLAN nicht erreichbar - der Stand kommt ueber das Display", self.host)
+                self._box_weg = True
+                return self.data
+            self._box_weg = False
+            if isinstance(err, UpdateFailed):
+                raise
             raise UpdateFailed(f"Schaltbox {self.host} nicht erreichbar: {err}") from err
+        if not self.last_update_success or self._box_weg:
+            # die Box war weg und ist wieder da (eingeschaltet, Funkloch vorbei): gleich
+            # wieder mithoeren - sonst gehen die ersten Tastendruecke verloren oder kommen
+            # als ein Sprung des Zaehlers an (11.12.2026: Automatik schaltete um)
+            self.events_anstossen()
+        if self._box_weg:
+            _LOGGER.info("Schaltbox %s ist im WLAN wieder erreichbar", self.host)
+        self._box_weg = False
+        return self._ordnen(daten, self._neustart_pruefen(daten))
+
+    @callback
+    def async_set_updated_data(self, data: dict[str, Any]) -> None:
+        """Ereignisstrom und Antworten der Box: wie bisher, nur nie aelter als der Stand ueber das Display."""
+        super().async_set_updated_data(self._ordnen(data, self._neustart_pruefen(data)))
+
+    # --- Zweiter Weg: ueber das Display --------------------------------
+
+    @property
+    def kopplung_frisch(self) -> bool:
+        """Liest das Display die Box gerade ueber die Adern?"""
+        return self._kopplung_da and time.monotonic() - self._kopplung_um < KOPPLUNG_FRISCH_S
+
+    @property
+    def kann_kopplung(self) -> bool:
+        """Meldet die Firmware die Kopplung zum Display? (R4 ab 1.11.0)"""
+        k = (self.data or {}).get("kopplung")
+        return isinstance(k, dict) and k.get("fassung") == 2
+
+    @property
+    def weg(self) -> str:
+        """Auf welchem Weg der Stand gerade kommt: wlan, display oder keiner."""
+        if not self.last_update_success:
+            return "keiner"
+        return "display" if self._box_weg else "wlan"
+
+    def _neustart_pruefen(self, daten: dict[str, Any], alter_s: float = 0.0) -> bool:
+        """Hat die Box neu gestartet? Aus ihrer Laufzeit gerechnet, nicht aus den Zaehlern."""
+        try:
+            lauf = float(daten.get("uptime_s") or 0)
+        except (TypeError, ValueError):
+            lauf = 0.0
+        start = time.monotonic() - alter_s - lauf
+        if self._box_start is None:
+            self._box_start = start
+            return False
+        if start > self._box_start + 20:
+            self._box_start = start
+            return True
+        self._box_start = min(self._box_start, start)
+        return False
+
+    def _ordnen(self, neu: dict[str, Any], neustart: bool) -> dict[str, Any]:
+        """Kommen Meldungen auf zwei Wegen, kann eine aeltere nach einer neueren eintreffen.
+
+        Dann bliebe ein laengst losgelassener Taster "gedrueckt" stehen oder ein Druck zaehlte doppelt.
+        Je Eingang gilt darum der Stand mit dem hoeheren Rang (Zaehler, dann an/aus). Ohne Kopplung,
+        nach einem Neustart der Box und im Anlauf gilt wie bisher einfach das Neueste.
+        """
+        alt = self.data
+        if (
+            alt is None or neustart or not isinstance(neu, dict)
+            or time.monotonic() - self._kopplung_um > KOPPLUNG_ORDNEN_S
+            or _phase(neu) != _phase(alt) or _phase(neu) not in (None, "frei")
+        ):
+            return neu
+        alte = {e.get("key"): e for e in alt.get("eingaenge") or [] if isinstance(e, dict)}
+        liste: list[Any] = []
+        behalten = False
+        for e in neu.get("eingaenge") or []:
+            v = alte.get(e.get("key")) if isinstance(e, dict) else None
+            if (
+                v is not None and isinstance(e.get("zaehler"), int) and isinstance(v.get("zaehler"), int)
+                and _rang(e) < _rang(v)
+            ):
+                liste.append(v)
+                behalten = True
+            else:
+                liste.append(e)
+        if not behalten:
+            return neu
+        neu = {**neu, "eingaenge": liste}
+        for e in liste:
+            if isinstance(neu.get(e.get("key")), bool):
+                neu[e["key"]] = bool(e.get("an"))
+        return neu
+
+    @callback
+    def async_start_kopplung(self) -> None:
+        if self._kopplung_ab is None:
+            self._kopplung_ab = self.hass.bus.async_listen(EREIGNIS_KOPPLUNG, self._kopplung_ereignis)
+
+    @callback
+    def async_stop_kopplung(self) -> None:
+        ab, self._kopplung_ab = self._kopplung_ab, None
+        if ab is not None:
+            ab()
+        for frist in self._led_fristen.values():
+            frist()
+        self._led_fristen.clear()
+
+    @callback
+    def _kopplung_ereignis(self, event: Any) -> None:
+        """Das Display meldet den Stand der Box (jede Aenderung sofort, sonst alle 5 s)."""
+        d = event.data
+        if not isinstance(d, dict) or d.get("fassung") != 2:
+            return
+        try:
+            lage = int(d["lage"])
+            lauf = int(d["lauf_s"])
+            led = int(d.get("led") or 0)
+            alter = max(0.0, float(d.get("alter_ms") or 0) / 1000)
+            zaehler = {str(k): int(v) for k, v in dict(d["zaehler"]).items()}
+        except (KeyError, TypeError, ValueError):
+            return
+        war_frisch = self.kopplung_frisch
+        if not d.get("da"):
+            # die Box antwortet dem Display nicht mehr
+            self.kopplung = dict(d)
+            self._kopplung_da = False
+            if war_frisch:
+                if self._box_weg:
+                    self.hass.async_create_task(self.async_request_refresh())
+                else:
+                    self.async_update_listeners()
+            return
+        if alter > KOPPLUNG_FRISCH_S:
+            return                          # lag im Display in der Schlange (Home Assistant war weg): ueberholt
+        self.kopplung = dict(d)
+        self._kopplung_da = True
+        self._kopplung_um = time.monotonic() - alter
+        if d.get("von"):
+            self.kopplung_von = str(d["von"])
+        alt = self.data
+        if alt is None:
+            return
+        neustart = self._neustart_pruefen({"uptime_s": lauf}, alter)
+        neu = self._ordnen(self._aus_kopplung(alt, lage, zaehler, led, neustart), neustart)
+        if neu != alt or not self.last_update_success:
+            # Bewusst nicht async_set_updated_data: das stellte bei jedem Lebenszeichen die Abfrage der
+            # Box zurueck, und die soll weiterlaufen (an ihr haengt, ob das WLAN der Box wieder da ist).
+            self.data = {**neu, "uptime_s": lauf} if neu != alt else alt
+            if not self.last_update_success:
+                self._box_weg = True            # die Abfrage war gescheitert: der Stand kommt jetzt ueber das Display
+            self.last_update_success = True
+            self.async_update_listeners()
+        elif not war_frisch:
+            self.async_update_listeners()
+
+    def _aus_kopplung(
+        self, alt: dict[str, Any], lage: int, zaehler: dict[str, int], led: int, neustart: bool
+    ) -> dict[str, Any]:
+        """Den Stand aus einer Meldung des Displays in das Bild der Box einsetzen."""
+        neu = dict(alt)
+        frei = bool(lage & KOPPLUNG_FREI)
+        a = alt.get("anlauf")
+        if isinstance(a, dict) and a.get("phase") and frei != (a.get("phase") == "frei"):
+            neu["anlauf"] = {**a, "phase": "frei" if frei else "start", "hinweis": ""}
+        eingaenge: list[Any] = []
+        for e in alt.get("eingaenge") or []:
+            key = e.get("key") if isinstance(e, dict) else None
+            if key not in KOPPLUNG_BITS or key not in zaehler:
+                eingaenge.append(e)
+                continue
+            an = bool(lage >> KOPPLUNG_BITS[key] & 1)
+            z16 = zaehler[key] & 0xFFFF
+            z_alt = e.get("zaehler")
+            if neustart or not isinstance(z_alt, int):
+                z = z16
+            else:
+                # ueber die Adern kommen nur 16 Bit: am bekannten Zaehler fortsetzen (vor oder zurueck)
+                vor = (z16 - z_alt) & 0xFFFF
+                z = z_alt + vor if vor < 0x8000 else z_alt - ((z_alt - z16) & 0xFFFF)
+            if an != bool(e.get("an")) or z != z_alt:
+                e = {**e, "an": an, "zaehler": z}
+                if isinstance(neu.get(key), bool):
+                    neu[key] = an
+            eingaenge.append(e)
+        neu["eingaenge"] = eingaenge
+        leds: list[Any] = []
+        for l in alt.get("leds") or []:
+            bit = KOPPLUNG_LED_BITS.get(l.get("key")) if isinstance(l, dict) else None
+            if bit is not None and bool(l.get("live")) != bool(led >> bit & 1):
+                l = {**l, "live": bool(led >> bit & 1)}
+            leds.append(l)
+        neu["leds"] = leds
+        return neu
+
+    async def _post(self, pfad: str, params: dict[str, Any]) -> None:
+        """LED-Befehle nehmen den Weg ueber das Display, wenn das WLAN der Box weg ist."""
+        if not pfad.startswith("/api/led/"):
+            await super()._post(pfad, params)
+            return
+        if self._box_weg and self.kopplung_frisch and await self._led_ueber_display(pfad, params):
+            return
+        try:
+            await super()._post(pfad, params)
+        except UpdateFailed:
+            if not (self.kopplung_frisch and await self._led_ueber_display(pfad, params)):
+                raise
+
+    async def _led_ueber_display(self, pfad: str, params: dict[str, Any]) -> bool:
+        key = pfad.rsplit("/", 1)[-1]
+        if not self.kopplung_von or (key != KEY_ALLE and key not in KOPPLUNG_LED_BITS):
+            return False
+        an = str(params.get("an", "0")) not in ("0", "false", "False", "")
+        takt = int(params.get("blinken") or 0) if an else 0
+        dauer = int(params.get("dauer") or 0) if an else 0
+        frage = {"ziel": key, "an": 1 if an else 0, "blinken": takt, "dauer": dauer,
+                 "wechsel": 1 if str(params.get("wechsel", "0")) not in ("0", "false", "False", "") else 0}
+        session = async_get_clientsession(self.hass)
+        try:
+            async with session.get(
+                f"{host_zu_url(self.kopplung_von)}/box/led",
+                params={k: str(v) for k, v in frage.items()}, timeout=ZEIT_DISPLAY,
+            ) as resp:
+                if resp.status != 200:
+                    return False
+        except (aiohttp.ClientError, TimeoutError):
+            return False
+        # Die Box hat den Befehl angenommen (das Display wartet auf ihre Bestaetigung). Ihr eigener
+        # Stand kommt erst wieder mit dem WLAN - bis dahin gilt, was bestellt wurde.
+        self._led_eintragen(key, an, takt if takt > 1 else 0)
+        if an and dauer > 0:
+            alt = self._led_fristen.pop(key, None)
+            if alt is not None:
+                alt()
+
+            @callback
+            def _frist_um(_jetzt: Any, key: str = key) -> None:
+                self._led_fristen.pop(key, None)
+                if self._box_weg:
+                    self._led_eintragen(key, False, 0)
+
+            self._led_fristen[key] = async_call_later(self.hass, dauer / 1000 + 0.3, _frist_um)
+        return True
+
+    @callback
+    def _led_eintragen(self, key: str, an: bool, takt: int) -> None:
+        if self.data is None:
+            return
+        leds = [
+            {**l, "an": an, "live": an, "takt_ms": takt}
+            if isinstance(l, dict) and (key == KEY_ALLE or l.get("key") == key) else l
+            for l in self.data.get("leds") or []
+        ]
+        self.data = {**self.data, "leds": leds}
+        self.async_update_listeners()
 
     # --- Lesen --------------------------------------------------------
 
@@ -303,6 +592,29 @@ class BoxEreignisstrom(BoxEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return self.coordinator.events_verbunden
+
+
+class BoxKopplung(BoxEntity, BinarySensorEntity):
+    """Liest das Display die Box ueber die zwei Adern? Dazu, auf welchem Weg der Stand gerade kommt."""
+
+    _attr_name = "Verbindung über das Display"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "kopplung")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.kopplung_frisch
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"weg": self.coordinator.weg, "display": self.coordinator.kopplung_von or None}
 
 
 class BoxLed(BoxEntity, SwitchEntity):
@@ -705,6 +1017,7 @@ def entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]:
         return [
             *[BoxEingang(coordinator, e["key"]) for e in coordinator.eingaenge()],
             BoxEreignisstrom(coordinator),
+            *([BoxKopplung(coordinator)] if coordinator.kann_kopplung else []),
             BoxMeldungOffen(coordinator),
         ]
     if plattform == "event":

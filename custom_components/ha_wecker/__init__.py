@@ -282,6 +282,9 @@ async def _setup_box(hass: HomeAssistant, entry: ConfigEntry) -> None:
     dienste_einrichten(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_BOX)
     coordinator.async_start_events()
+    # zweiter Weg: das Display meldet den Stand der Box ueber die Adern (box.py)
+    coordinator.async_start_kopplung()
+    entry.async_on_unload(coordinator.async_stop_kopplung)
 
 
 async def _setup_kalender(hass: HomeAssistant, entry: ConfigEntry) -> None:

@@ -382,6 +382,14 @@ die Anzeige nur noch alle zehn Sekunden weiter.
 **Ein abgelaufener Timer loest nichts aus** - kein Weckablauf, kein Licht, nichts an der Signalsaeule.
 Wer das spaeter will, haengt eine eigene Automation an `binary_sensor.<wecker>_timer_abgelaufen`.
 
+## 5e. Schaltbox über das Display (Integration 2.40.0)
+
+Schaltbox und rundes Display sind mit zwei Adern verbunden (Sketch der Box ab 1.11.0, Rundanzeige ab 2.21.0). Das
+Display liest die Box laufend und gibt ihren Stand an Home Assistant weiter. Fällt das WLAN der Box aus, bleiben
+Hauptschalter, Starttaster, Not-Aus und die beiden LEDs trotzdem in Betrieb. Der Binärsensor „Verbindung über das
+Display“ zeigt, ob dieser Weg steht; sein Attribut `weg` nennt, worüber der Stand gerade kommt (`wlan`, `display`
+oder `keiner`). Einzurichten ist nichts.
+
 ## 6. Signalsaeule (Raspberry Pi Pico W, frueher Arduino UNO R4 WiFi)
 
 > **Seit dem 6.12.2026 steuert ein Raspberry Pi Pico W die Saeule**
