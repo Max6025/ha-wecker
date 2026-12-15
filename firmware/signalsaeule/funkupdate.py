@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Die Signalsaeule ueber Funk aktualisieren - ohne USB-Kabel.
 
-    ./funkupdate.py                 # bauen, anbieten, aufspielen (192.168.1.81)
-    ./funkupdate.py 192.168.1.81    # andere Adresse
+    ./funkupdate.py                 # bauen, anbieten, aufspielen (Saeule, 192.168.1.44)
+    ./funkupdate.py 192.168.1.44    # andere Adresse
     ./funkupdate.py --nur-bauen     # nur die .ota-Datei erzeugen
     ./funkupdate.py --vom-rechner   # Datei von diesem Rechner statt von HA anbieten
     ./funkupdate.py --schaltbox     # statt der Saeule die Schaltbox auf dem UNO R4
                                     # (firmware/schaltbox/schaltbox-r4, 192.168.1.81)
+    ./funkupdate.py --trotzdem      # auch aufspielen, wenn das Geraet sich als etwas anderes meldet
+
+Aufgespielt wird nur, wenn sich das Geraet unter der Adresse als das meldet, wofuer das Programm
+gebaut ist ("typ" in /api/state: saeule oder box). Am 15.12.2026 hat ein Aufruf mit --help das
+Saeulen-Programm auf die Schaltbox gespielt: es gab keine Hilfe, unbekannte Schalter wurden
+uebergangen, und die Vorgabe-Adresse war noch die der alten Saeule - dort sitzt die Schaltbox.
 
 Ablauf: Sketch uebersetzen, die .bin ins OTA-Format von Arduino packen
 (LZSS + Kopf mit Pruefsumme), die Datei nach Home Assistant legen
@@ -41,12 +47,17 @@ HIER = pathlib.Path(__file__).resolve().parent
 SKETCH = HIER / "signalsaeule"
 BAU = HIER / "build"
 NAME = "Säule"
+TYP = "saeule"                         # was das Geraet in /api/state als "typ" melden muss
+HOST = "192.168.1.44"
+SCHALTER = {"--schaltbox", "--nur-bauen", "--vom-rechner", "--trotzdem", "--help"}
 if "--schaltbox" in sys.argv:
     # dieselbe Hardware, derselbe Weg - nur ein anderer Sketch
     SKETCH = HIER.parent / "schaltbox" / "schaltbox-r4"
     BAU = HIER.parent / "schaltbox" / "build-r4"
     HA_DATEI = "schaltbox-r4.ota"
     NAME = "Schaltbox"
+    TYP = "box"
+    HOST = "192.168.1.81"
 FQBN = "arduino:renesas_uno:unor4wifi"
 MAGIC_UNOR4WIFI = 0x23411002          # USB-Kennung 2341:1002, prueft der WLAN-Prozessor
 
@@ -140,8 +151,18 @@ def zustand(host: str, frist: float = 5) -> dict | None:
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    host = args[0] if args else "192.168.1.81"
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)
+        return 0
+    fremd = [a for a in sys.argv[1:] if a.startswith("-") and a not in SCHALTER]
+    if fremd:
+        print(f"Unbekannt: {' '.join(fremd)} - nichts getan. Hilfe: --help")
+        return 2
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    if len(args) > 1:
+        print("Hoechstens eine Adresse - nichts getan")
+        return 2
+    host = args[0] if args else HOST
     nur_bauen = "--nur-bauen" in sys.argv
 
     print("Baue …")
@@ -166,6 +187,11 @@ def main() -> int:
         print(f"{NAME} antwortet nicht unter {host}")
         return 1
     print(f"{NAME} hat {vorher.get('version')}")
+    if vorher.get("typ") != TYP and "--trotzdem" not in sys.argv:
+        print(f"ABGELEHNT: unter {host} meldet sich \"{vorher.get('name')}\" (typ {vorher.get('typ')!r}), "
+              f"gebaut ist das Programm fuer {NAME} (typ {TYP!r}). Nichts aufgespielt. "
+              "Wirklich gewollt (Board bekommt eine neue Aufgabe): --trotzdem")
+        return 1
     if "update" not in vorher:
         print("Diese Fassung kann kein Funk-Update - einmal per USB aufspielen")
         return 1

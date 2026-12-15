@@ -1154,7 +1154,7 @@ Wecker" stoppen lassen.
   "gedrueckt" stehen. Das gilt nur, solange die Kopplung in den letzten 60 s etwas gemeldet hat; ohne Kopplung
   ist alles wie vor 2.40.0. Ein Neustart der Box wird aus ihrer Laufzeit erkannt (`_neustart_pruefen`), nicht aus
   den Zaehlern, und hebt die Ordnung auf - sonst hinge nach einem Neustart der alte Stand fest.
-- **Grenzen:** Der Anlauf der Box braucht weiter ihr WLAN (sie fragt Home Assistant selbst). Nach einem Neustart
+- **Grenzen:** Der Anlauf der Box brauchte bis 1.11.0 ihr WLAN (seit 1.12.0 nicht mehr, siehe den Abschnitt darunter). Nach einem Neustart
   von Home Assistant ohne WLAN der Box gibt es keinen Stand, in den sich die Meldungen einsetzen liessen - der
   Eintrag wartet dann wie bisher. Ueber die Adern kommen nur 16 Bit je Zaehler (werden am bekannten Stand
   fortgesetzt).
@@ -1164,3 +1164,44 @@ Wecker" stoppen lassen.
   dem Lesen in Home Assistant; LED-Befehl ueber das Display nach 60 ms bestaetigt und von der Box ausgefuehrt.
 - Das Funk-Update der Box dauerte am 15.12. zweimal rund 26-78 s und einmal mehrere Minuten (WLAN -87 dBm); das
   Werkzeug meldete "Zeit abgelaufen", die Box kam danach von selbst mit der neuen Fassung.
+
+## Schaltbox ohne eigenes WLAN benutzbar, Repeater-Suche (R4-Sketch 1.12.0, Rundanzeige 2.24.0, 15.12.2026)
+
+Max, nachdem die Box am neuen Platz zwar lief, aber im WLAN nicht erreichbar war und darum nie frei wurde: "genau
+deswegen haben wir doch die Verbindung zwischen Arduino und ESP gemacht ... im Hintergrund laeuft es dann halt
+ueber ein ESP. Und ich bekomme eigentlich nicht viel davon mit."
+
+- **Freigabe ueber das Kabel.** Solange die Box nicht frei ist, schickt das Display ihr jede Sekunde den Stand von
+  Home Assistant (I2C-Meldung `0xB3`, 4 Byte: Bits 0 bekannt, 1 Lichtautomatik, 2 Licht, 3-4 Arbeitsplatz, 5
+  Not-Aus-Sperre; die Werte stehen als Zeile `anlauf=` in der Vorlage des Displays). `anlaufUeberKabel()` in der Box
+  nimmt ihn, wenn er juenger als 5 s ist, und geht **vor** der Frage ueber WLAN (die haelt bei schwachem WLAN die
+  Schleife auf). Die Box bestaetigt mit Bit 7 der Lage; nur dann bildet das Display den Schalter-Hinweis selbst
+  (dieselbe Regel wie `anlaufSchalterStimmen`) - mit einer aelteren Box bleibt "BOX MELDET SICH AN".
+- **Ohne WLAN startet die Kopplung nach 90 s** (vorher 150 s). Die 30 s nach dem ersten WLAN bleiben (Rettungsweg).
+- **Der Stille-Neustart bleibt aus, solange das Display die Box liest** (`koppelLebt()`): das WLAN wird weiter neu
+  gemacht, aber die Box startet nicht mehr alle zehn Minuten neu (jeder Neustart kostete den ganzen Anlauf).
+- **Neustart ueber das Kabel:** `http://rundanzeige/box/neustart` (Meldung `0xB4`).
+- **Repeater-Suche (`funkPflegen`)**: 20 s nach jedem Verbinden und danach alle 10 min bei schwachem Empfang
+  (< -70 dBm) sucht die Box (`WiFi.scanNetworks`), und ist ein anderer Zugangspunkt 8 dB staerker, verbindet sie bis
+  zu viermal neu, bis sie an ihm haengt (der Baustein nimmt keine Wunschadresse an). Gelingt es nicht, waechst der
+  Abstand bis 2 h. Stand in `/api/state` unter `funk`. Am 15.12. am Platz der Box: sie haengt schon am staerksten,
+  den sie hoert (repeater2eg, -85 dBm) - mehr gibt der Platz nicht her, die Rettung ist das Kabel.
+- **Pruefen ohne Neustart:** `POST /api/anlauf?neu=1&kabel=1` stoesst den Anlauf neu an und laesst dafuer nur den Weg
+  ueber das Display gelten; `anlauf.grund` in `/api/state` sagt, wodurch freigegeben wurde. Gemessen am 15.12.:
+  frei nach 2,0 s, Grund "ueber das Display", Home Assistant sah nur verfuegbar -> nicht verfuegbar -> an, keine
+  Automation schaltete. **Nicht geprueft:** ein Einschalten ganz ohne WLAN und der Schalter-Hinweis am Display.
+- Freier Speicher der Box mit 1.12.0: 4,1 kB (`ram_frei`) - vor weiteren Feldern im JSON darauf sehen.
+
+## Der Fehlgriff vom 15.12.2026 und was daraus folgt (Integration 2.42.0, funkupdate.py)
+
+- `./funkupdate.py --help` hat das **Saeulen-Programm auf die Schaltbox** gespielt: keine Hilfe, unbekannte Schalter
+  uebergangen, Vorgabe-Adresse .81 (dort sitzt die Box). Jetzt: `--help` zeigt die Hilfe, unbekannte Schalter brechen
+  ab, die Vorgabe ist je Geraet richtig (.44 / .81), und **aufgespielt wird nur, wenn `typ` in `/api/state` zum
+  Programm passt** (sonst `--trotzdem`). Ein Werkzeug nie probeweise starten - den Quelltext lesen.
+- Home Assistant hat dabei die Eintraege verdreht (Saeulen-Eintrag auf die Box, Kennungen `ehemals-`, Entitaeten der
+  Box doppelt). **Seit 2.42.0 aendert `_board_umgewidmet` nichts mehr:** gehoert die MAC zu einem Eintrag anderer Art,
+  wird die Anmeldung abgelehnt (`anderes_geraet`) und es gibt eine Meldung in Home Assistant; kommt das richtige
+  Programm zurueck, verschwindet sie. Soll ein Board wirklich die Aufgabe wechseln: alten Eintrag von Hand loeschen.
+- **Home Assistant nie anhalten oder neu starten und nie in `.storage` schreiben, ohne Max vorher zu fragen** - auch
+  nicht, um einen eigenen Fehler zu reparieren (so geschehen am 15.12., Max war zu Recht veraergert).
+- 2.42.0 ist im Repo, aber **nicht in Max' Home Assistant** (braucht einen Neustart, den bestellt Max).

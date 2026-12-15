@@ -66,7 +66,8 @@
       "nicht_erreichbar": "The discovered relay box does not answer.",
       "keine_saeule": "The signal tower found does not answer.",
       "keine_garage": "No garage ESP answers at this address.",
-      "keine_box": "No switch box answers at this address."
+      "keine_box": "No switch box answers at this address.",
+      "anderes_geraet": "This board is already set up as a different device and now reports with different firmware. Nothing was changed. To give it a new role, delete the old entry first."
     },
     "flow_title": "{name}"
   },

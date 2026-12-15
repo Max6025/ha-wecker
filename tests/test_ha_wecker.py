@@ -3382,25 +3382,28 @@ async def test_saeule_zweite_bleibt_eine_zweite(hass: HomeAssistant, aioclient_m
     assert len(hass.config_entries.async_entries(DOMAIN)) == 2
 
 
-async def test_box_board_wird_zur_saeule(hass: HomeAssistant, aioclient_mock) -> None:
-    """Der Pico der Schaltbox wird zur Saeule: dieselbe MAC, anderes Geraet.
+async def test_box_board_mit_saeulen_programm_aendert_nichts(hass: HomeAssistant, aioclient_mock) -> None:
+    """Auf dem Board der Schaltbox laeuft ploetzlich das Saeulen-Programm: nichts wird umgehaengt.
 
-    Die Anmeldung darf nicht als "schon eingerichtet" bei der Schaltbox landen
-    (die bekaeme sonst die Adresse der Saeule), sondern uebernimmt den
-    Saeulen-Eintrag; der Eintrag der Box bleibt ohne Kennung stehen.
+    Am 15.12.2026 lief durch einen Fehlgriff anderthalb Minuten das falsche Programm auf der Box;
+    bis 2.41.0 gab Home Assistant dabei den Eintrag der Box frei und haengte den der Saeule auf
+    die Box um (die echte Saeule antwortete gerade nicht). Jetzt bleibt alles, wie es ist.
     """
     saeule = await _setup_saeule(hass, aioclient_mock)
+    saeule_kennung, saeule_host = saeule.unique_id, saeule.data["host"]
+    reg = er.async_get(hass)
+    kennungen = {e.entity_id: e.unique_id for e in er.async_entries_for_config_entry(reg, saeule.entry_id)}
     box = MockConfigEntry(
         domain=DOMAIN, title="Schaltbox", unique_id="28:cd:c1:13:5f:b1",
         data={"typ": "box", "name": "Schaltbox", "host": "192.168.1.200"},
     )
     box.add_to_hass(hass)
     aioclient_mock.clear_requests()
-    aioclient_mock.get(f"{SAEULE_URL}/api/state", exc=TimeoutError())
+    aioclient_mock.get(f"{SAEULE_URL}/api/state", exc=TimeoutError())      # die echte Saeule antwortet nicht
     neu = saeule_state()
-    neu.update({"mac": "28:CD:C1:13:5F:B1", "board": "Raspberry Pi Pico W", "ip": "192.168.1.200"})
+    neu.update({"mac": "28:CD:C1:13:5F:B1", "board": "Arduino UNO R4 WiFi", "ip": "192.168.1.200"})
     aioclient_mock.get("http://192.168.1.200/api/state", json=neu)
-    with patch("custom_components.ha_wecker.saeule.SaeuleCoordinator.async_start_events"):
+    for _ in range(2):                                                    # das Geraet versucht es immer wieder
         ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
         ergebnis = await hass.config_entries.flow.async_configure(
             ergebnis["flow_id"], {"next_step_id": "saeule"}
@@ -3409,46 +3412,56 @@ async def test_box_board_wird_zur_saeule(hass: HomeAssistant, aioclient_mock) ->
             ergebnis["flow_id"], {"name": "Signalsaeule", "host": "192.168.1.200"}
         )
         await hass.async_block_till_done()
-    assert ergebnis["type"] == "abort"
-    assert saeule.unique_id == "28:cd:c1:13:5f:b1" and saeule.data["host"] == "192.168.1.200"
-    assert box.unique_id == "28:cd:c1:13:5f:b1-ehemals-box"
-    assert box.data["host"] == "192.168.1.200"      # unveraendert, nicht ueberschrieben
-    assert hass.states.get("switch.signalsaeule_gruen").state == "on"
+        assert ergebnis["type"] == "abort" and ergebnis["reason"] == "anderes_geraet"
+    assert saeule.unique_id == saeule_kennung and saeule.data["host"] == saeule_host
+    assert box.unique_id == "28:cd:c1:13:5f:b1" and box.data["host"] == "192.168.1.200"
+    assert {e.entity_id: e.unique_id for e in er.async_entries_for_config_entry(reg, saeule.entry_id)} == kennungen
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 2
+    from homeassistant.components import persistent_notification
+    meldungen = persistent_notification._async_get_or_create_notifications(hass)
+    assert list(meldungen) == ["ha_wecker_anderes_geraet_28cdc1135fb1"]
 
 
-async def test_saeulen_board_wird_zur_box(hass: HomeAssistant, aioclient_mock) -> None:
-    """Der R4 der Saeule wird zur Schaltbox - die Kennungen duerfen nicht zusammenstossen.
+async def test_saeulen_board_wird_zur_box_erst_nach_dem_loeschen(hass: HomeAssistant, aioclient_mock) -> None:
+    """Der R4 der Saeule soll wirklich Schaltbox werden: erst abgelehnt, nach dem Loeschen des alten Eintrags geht es.
 
-    Saeule und Box benutzen beide `MAC_rssi`. Am 6.12.2026 antwortete Home
-    Assistant der Box darum mit einem Fehler 500. Die Entitaeten der Saeule
-    bekommen `ehemals-` davor, ihr Geraet auch, und die Box bekommt ein eigenes.
+    Saeule und Box benutzen beide `MAC_rssi` (am 6.12.2026 gab das einen Fehler 500). Mit dem alten
+    Eintrag gehen auch dessen Entitaeten, die Box bekommt ihr eigenes Geraet.
     """
     from homeassistant.helpers import device_registry as dr
 
     saeule = await _setup_saeule(hass, aioclient_mock)
     reg = er.async_get(hass)
-    # der RSSI-Sensor der Saeule ist ab Werk abgeschaltet, aber registriert
     alt_rssi = next(e for e in er.async_entries_for_config_entry(reg, saeule.entry_id) if e.unique_id.endswith("_rssi"))
     aioclient_mock.clear_requests()
     box = box_state()
     box.update({"mac": "34:85:18:AA:BB:CC", "ip": "192.168.1.70", "board": "Arduino UNO R4 WiFi"})
     aioclient_mock.get(f"{SAEULE_URL}/api/state", json=box)
-    with patch_box_events():
+
+    async def anmelden():
         ergebnis = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
         ergebnis = await hass.config_entries.flow.async_configure(ergebnis["flow_id"], {"next_step_id": "box"})
         ergebnis = await hass.config_entries.flow.async_configure(
             ergebnis["flow_id"], {"name": "Schaltbox", "host": "192.168.1.70"}
         )
         await hass.async_block_till_done()
+        return ergebnis
+
+    with patch_box_events():
+        ergebnis = await anmelden()
+        assert ergebnis["type"] == "abort" and ergebnis["reason"] == "anderes_geraet"
+        assert saeule.unique_id == "34:85:18:aa:bb:cc"
+        assert not reg.async_get(alt_rssi.entity_id).unique_id.startswith("ehemals-")
+        assert hass.states.get("binary_sensor.schaltbox_not_aus") is None
+
+        await hass.config_entries.async_remove(saeule.entry_id)
+        await hass.async_block_till_done()
+        ergebnis = await anmelden()
     assert ergebnis["type"] == "create_entry"
-    assert saeule.unique_id == "34:85:18:aa:bb:cc-ehemals-saeule"
-    assert reg.async_get(alt_rssi.entity_id).unique_id.startswith("ehemals-")
     assert hass.states.get("binary_sensor.schaltbox_not_aus").state == "off"
     geraete = dr.async_get(hass)
-    assert len(dr.async_entries_for_config_entry(geraete, saeule.entry_id)) == 1
     neue = dr.async_entries_for_config_entry(geraete, ergebnis["result"].entry_id)
     assert len(neue) == 1 and neue[0].model == "Schaltbox (Arduino UNO R4 WiFi)"
-    assert neue[0].id != dr.async_entries_for_config_entry(geraete, saeule.entry_id)[0].id
 
 
 async def test_box_alle_leds_blinken(hass: HomeAssistant, aioclient_mock) -> None:

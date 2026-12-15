@@ -66,7 +66,8 @@
       "nicht_erreichbar": "Die gefundene Signalsäule antwortet nicht.",
       "keine_saeule": "Die gefundene Signalsäule antwortet nicht.",
       "keine_garage": "Unter dieser Adresse antwortet kein Garagen-ESP.",
-      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox."
+      "keine_box": "Unter dieser Adresse antwortet keine Schaltbox.",
+      "anderes_geraet": "Dieses Board ist schon als ein anderes Gerät eingerichtet und meldet sich jetzt mit einem anderen Programm. Es wurde nichts geändert. Soll es die Aufgabe wechseln, den alten Eintrag zuerst löschen."
     },
     "flow_title": "{name}"
   },

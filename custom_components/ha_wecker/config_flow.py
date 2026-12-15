@@ -20,7 +20,7 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.components import webhook
+from homeassistant.components import persistent_notification, webhook
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryState,
@@ -129,26 +129,49 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
             eintrag, options={k: v for k, v in eintrag.options.items() if k != CONF_HOST}
         )
 
-    def _board_umgewidmet(self, mac: str, typ: str) -> None:
-        """Dasselbe Board meldet sich als etwas anderes - den alten Eintrag loslassen.
+    def _board_umgewidmet(self, mac: str, typ: str) -> ConfigFlowResult | None:
+        """Ein bekanntes Board meldet sich als etwas anderes - nichts aendern, ablehnen.
 
-        Ein Pico, der gestern die Schaltbox war und heute die Saeule ist, traegt
-        dieselbe MAC. Ohne das hier hielte Home Assistant die Anmeldung fuer
-        "schon eingerichtet" und schriebe der **Schaltbox** die neue Adresse
-        ein. Der alte Eintrag bleibt stehen (sein Geraet ist weg), verliert
-        aber die Kennung; meldet sich spaeter ein neues Board seiner Art,
-        uebernimmt es ihn (`_ersatz_uebernehmen`).
+        Bis 2.41.0 gab Home Assistant dann den alten Eintrag frei und haengte
+        den Eintrag der anderen Art auf dieses Board um (gedacht fuer den Pico,
+        der am 6.12.2026 von der Schaltbox zur Saeule wurde). Am 15.12.2026
+        lief durch einen Fehlgriff anderthalb Minuten das Saeulen-Programm auf
+        der Schaltbox: der Saeulen-Eintrag zeigte danach auf die Box, die
+        Kennungen beider Geraete waren verdreht und die Entitaeten der Box
+        doppelt. Max: "dann muss die Integration so schlau sein, dass die das
+        nicht automatisch umaendert."
+
+        Darum: gehoert die MAC zu einem Eintrag anderer Art, bleibt alles, wie
+        es ist. Die Anmeldung wird abgelehnt (`anderes_geraet`), es gibt eine
+        Meldung in Home Assistant. Soll ein Board wirklich die Aufgabe
+        wechseln, loescht man den alten Eintrag von Hand - dann meldet es sich
+        als neues Geraet an.
         """
         eintrag = self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, mac)
-        if eintrag is None or eintrag.data.get(CONF_TYP, TYP_WECKER) == typ:
-            return
-        _LOGGER.warning(
-            "Das Board %s war \"%s\" und meldet sich jetzt als %s - der alte Eintrag wird freigegeben",
-            mac, eintrag.title, typ,
+        kennung = f"{DOMAIN}_anderes_geraet_{mac.replace(':', '')}"
+        if eintrag is None:
+            return None
+        if eintrag.data.get(CONF_TYP, TYP_WECKER) == typ:
+            # das richtige Programm ist (wieder) drauf: eine alte Meldung wegnehmen
+            persistent_notification.async_dismiss(self.hass, kennung)
+            return None
+        gemeldet: set[tuple[str, str]] = self.hass.data.setdefault(f"{DOMAIN}_anderes_geraet", set())
+        if (mac, typ) not in gemeldet:
+            gemeldet.add((mac, typ))
+            _LOGGER.warning(
+                "Das Board %s ist als \"%s\" eingerichtet und meldet sich jetzt als %s - nichts geaendert, Anmeldung abgelehnt",
+                mac, eintrag.title, typ,
+            )
+        persistent_notification.async_create(
+            self.hass,
+            f"Das Gerät **{eintrag.title}** ({mac}) meldet sich gerade als „{typ}“ an - darauf läuft offenbar "
+            "ein anderes Programm. Home Assistant hat **nichts geändert**. Kommt das richtige Programm zurück, "
+            "läuft alles weiter wie vorher. Soll das Board wirklich eine andere Aufgabe bekommen, den Eintrag "
+            f"„{eintrag.title}“ zuerst löschen.",
+            title="HA Wecker: anderes Programm auf einem Gerät",
+            notification_id=kennung,
         )
-        self.hass.config_entries.async_update_entry(
-            eintrag, unique_id=f"{mac}-ehemals-{eintrag.data.get(CONF_TYP)}"
-        )
+        return self.async_abort(reason="anderes_geraet")
 
     def _kennung_freimachen(self, mac: str, typ: str) -> None:
         """Entitaeten und Geraete anderer Art loslassen, die noch an dieser MAC haengen.
@@ -284,7 +307,9 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_HOST] = "keine_saeule"
             else:
                 mac = str(daten.get("mac") or host).lower()
-                self._board_umgewidmet(mac, TYP_SAEULE)
+                fremd = self._board_umgewidmet(mac, TYP_SAEULE)
+                if fremd is not None:
+                    return fremd
                 self._kennung_freimachen(mac, TYP_SAEULE)
                 await self.async_set_unique_id(mac)
                 self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort
@@ -330,7 +355,9 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_HOST] = "keine_garage"
             else:
                 mac = str(daten.get("mac") or host).lower()
-                self._board_umgewidmet(mac, TYP_GARAGE)
+                fremd = self._board_umgewidmet(mac, TYP_GARAGE)
+                if fremd is not None:
+                    return fremd
                 self._kennung_freimachen(mac, TYP_GARAGE)
                 await self.async_set_unique_id(mac)
                 # Meldet sich der ESP mit neuer IP noch einmal, wird nur die Adresse nachgezogen
@@ -381,7 +408,9 @@ class HaWeckerConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_HOST] = "keine_box"
             else:
                 mac = str(daten.get("mac") or host).lower()
-                self._board_umgewidmet(mac, TYP_BOX)
+                fremd = self._board_umgewidmet(mac, TYP_BOX)
+                if fremd is not None:
+                    return fremd
                 self._kennung_freimachen(mac, TYP_BOX)
                 await self.async_set_unique_id(mac)
                 self._adresse_nachziehen(mac, host)     # vor dem Wecken: es laedt sofort

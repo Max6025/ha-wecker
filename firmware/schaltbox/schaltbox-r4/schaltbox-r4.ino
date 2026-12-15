@@ -81,7 +81,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.11.0";
+static const char* VERSION  = "1.12.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -156,11 +156,14 @@ static const char* const ANLAUF_NAMEN[] = {"start", "netz", "schalter", "frei"};
 static volatile uint8_t anlaufPhase = A_START;
 static volatile bool anlaufGeaendert = false;       // ein Eingang hat sich waehrend des Anlaufs bewegt
 static char anlaufHinweis[40] = "";
+static char anlaufGrund[56] = "";                    // wodurch zuletzt freigegeben wurde (steht in /api/state)
 static bool anlaufHaDa = false, anlaufAnzeigeDa = false, anlaufOhneAnzeige = false;
 static bool anlaufAutomatik = false, anlaufLicht = false;
 static uint8_t anlaufArbeitsplatz = 2;               // in Home Assistant: 1 an, 0 aus, 2 unbekannt (dann gilt jede Stellung)
 static bool anlaufSperre = false;                    // in Home Assistant gilt die Not-Aus-Sperre
 static uint32_t anlaufGefragt = 0, anlaufNetzSeit = 0, anlaufStimmtSeit = 0;
+static bool anlaufKabel = false;                     // der Stand fuer den Anlauf kam zuletzt ueber die Adern vom Display
+static bool anlaufNurKabel = false;                  // zum Pruefen (POST /api/anlauf?neu=1&kabel=1): dieser Anlauf fragt nicht ueber WLAN
 static const uint32_t ANLAUF_FRAGE_MS = 3000;        // so oft wird Home Assistant im Anlauf gefragt (danach nie mehr)
 static const uint32_t ANLAUF_OHNE_ANZEIGE_MS = 120000;
 static const uint32_t ANLAUF_RUHE_MS = 500;          // so lange muessen die Schalter stimmen
@@ -468,6 +471,97 @@ static void serverSicherstellen() {
   verbundenSeit = millis();
 }
 
+// ------------------------------------------------------------------ Funkpflege (seit 1.12.0)
+// Im Mesh (Fritzbox und Repeater mit demselben Namen) nimmt der WLAN-Baustein den ersten Zugangspunkt, der
+// antwortet - nicht den staerksten -, und bleibt an ihm kleben. Eine Wunschadresse nimmt er nicht an (nur Name
+// und Kennwort). Darum: suchen, vergleichen, und wenn ein anderer deutlich staerker ist, so oft neu verbinden,
+// bis er es ist (hoechstens FUNK_VERSUCHE mal). Max am 15.12.2026: "die paar Sekunden sind mir das wert".
+// Gesucht wird 20 s nach jedem Verbinden und danach alle zehn Minuten, solange der Empfang schwach ist.
+// Das Suchen haelt die Schleife ein paar Sekunden auf: Taster zaehlt derweil der Zeitgeber, und das Display
+// liest sie ueber die Adern weiter.
+static const int FUNK_SCHWACH_DBM = -70;             // besser als das: nichts suchen
+static const int FUNK_GEWINN_DB = 8;                 // so viel staerker muss der andere sein
+static const uint8_t FUNK_VERSUCHE = 4;
+static const uint32_t FUNK_NACH_VERBINDEN_MS = 20000, FUNK_ABSTAND_MS = 600000, FUNK_ABSTAND_MAX_MS = 7200000;
+static uint32_t funkAbstand = FUNK_ABSTAND_MS;        // waechst, wenn das Wechseln nicht gelingt (der Baustein nimmt dann immer denselben)
+static char funkEigen[18] = "", funkBester[18] = "";
+static int funkEigenRssi = 0, funkBesterRssi = 0;
+static uint32_t funkZuletzt = 0, funkSuchen = 0, funkWechsel = 0, funkVersuche = 0;
+static unsigned long funkVerbundenGesehen = 0;       // verbundenSeit, fuer das schon gesucht wurde
+
+// Zwei Adressen gleich? Der Baustein liefert die eigene und die gefundenen nicht sicher in derselben
+// Reihenfolge der Bytes - darum gilt auch die gespiegelte.
+static bool funkGleich(const uint8_t* a, const uint8_t* b) {
+  bool vor = true, rueck = true;
+  for (uint8_t i = 0; i < 6; i++) { if (a[i] != b[i]) vor = false; if (a[i] != b[5 - i]) rueck = false; }
+  return vor || rueck;
+}
+static void funkText(char* ziel, const uint8_t* a) {
+  snprintf(ziel, 18, "%02X:%02X:%02X:%02X:%02X:%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+static void wlanVerbinden();
+
+static void funkPflegen() {
+  if (!wlanDa() || !verbundenSeit || updateWunsch) return;
+  const uint32_t jetzt = millis();
+  const bool neuVerbunden = funkVerbundenGesehen != verbundenSeit && jetzt - verbundenSeit >= FUNK_NACH_VERBINDEN_MS;
+  const bool faellig = funkZuletzt && (uint32_t)(jetzt - funkZuletzt) >= funkAbstand;
+  if (!neuVerbunden && !faellig) return;
+  if (EINGAENGE[1].an) return;                        // Starttaster gehalten (es wird gedimmt): spaeter
+  funkVerbundenGesehen = verbundenSeit;
+  funkZuletzt = jetzt ? jetzt : 1;
+  const int eigenJetzt = WiFi.RSSI();
+  if (faellig && !neuVerbunden && eigenJetzt != 0 && eigenJetzt > FUNK_SCHWACH_DBM) { funkEigenRssi = eigenJetzt; return; }
+  uint8_t eigen[6] = {0, 0, 0, 0, 0, 0}, bester[6] = {0, 0, 0, 0, 0, 0}, b[6];
+  WiFi.BSSID(eigen);
+  funkText(funkEigen, eigen);
+  wdFrisch();
+  const int8_t n = WiFi.scanNetworks();
+  wdFrisch();
+  funkSuchen++;
+  int besterRssi = -1000, eigenRssi = -1000;
+  for (int8_t i = 0; i < n; i++) {
+    if (strcmp(WiFi.SSID(i), WLAN_SSID)) continue;
+    const int r = WiFi.RSSI(i);
+    if (!WiFi.BSSID(i, b)) continue;
+    if (funkGleich(b, eigen)) { if (r > eigenRssi) eigenRssi = r; }
+    if (r > besterRssi) { besterRssi = r; memcpy(bester, b, 6); }
+  }
+  if (eigenRssi == -1000) eigenRssi = eigenJetzt ? eigenJetzt : -100;      // den eigenen nicht gefunden: was die Verbindung sagt
+  funkEigenRssi = eigenRssi;
+  funkBesterRssi = besterRssi == -1000 ? 0 : besterRssi;
+  if (besterRssi == -1000) { funkBester[0] = 0; geaendert = true; return; }
+  funkText(funkBester, bester);
+  geaendert = true;
+  Serial.print("Funk: eigener "); Serial.print(funkEigen); Serial.print(" "); Serial.print(eigenRssi);
+  Serial.print(" dBm, bester "); Serial.print(funkBester); Serial.print(" "); Serial.print(besterRssi); Serial.println(" dBm");
+  if (funkGleich(bester, eigen) || besterRssi < eigenRssi + FUNK_GEWINN_DB) { funkAbstand = FUNK_ABSTAND_MS; return; }
+  // neu verbinden, bis es der beste ist
+  bool geschafft = false;
+  for (uint8_t v = 0; v < FUNK_VERSUCHE; v++) {
+    funkVersuche++;
+    // derselbe Weg wie in stillePruefen(): ganz trennen, Server danach neu aufsetzen
+    WiFi.end();
+    wlanVergessen();
+    serverLaeuft = false;
+    delay(1500);
+    wdFrisch();
+    wlanVerbinden();
+    if (WiFi.status() != WL_CONNECTED) continue;
+    WiFi.BSSID(eigen);
+    funkText(funkEigen, eigen);
+    funkEigenRssi = WiFi.RSSI();
+    if (funkGleich(bester, eigen)) { funkWechsel++; geschafft = true; Serial.println("Funk: haengt jetzt am besten"); break; }
+  }
+  funkAbstand = geschafft ? FUNK_ABSTAND_MS : (funkAbstand >= FUNK_ABSTAND_MAX_MS / 2 ? FUNK_ABSTAND_MAX_MS : funkAbstand * 2);
+  verbundenSeit = millis();
+  funkVerbundenGesehen = verbundenSeit;              // danach nicht gleich wieder suchen
+  funkZuletzt = millis() ? millis() : 1;
+  letzteAnfrage = millis();                           // die Stille-Wache faengt neu an zu zaehlen
+  geaendert = true;
+}
+
 static void wlanVerbinden() {
   wlanVergessen();
   if (WiFi.status() == WL_CONNECTED) { serverSicherstellen(); return; }
@@ -553,7 +647,21 @@ static uint8_t koppelPaket[20];                      // fest: der Baustein sende
 static bool koppelGesperrt = false;                  // von Hand ausgeschaltet: bis zum naechsten Start nicht von selbst an
 static uint32_t koppelWlanSeit = 0;                  // seit wann das WLAN zum ersten Mal steht
 static const uint32_t KOPPEL_START_NACH_WLAN_MS = 30000;   // so lange nach dem ersten WLAN bleibt sie noch aus
-static const uint32_t KOPPEL_START_OHNE_WLAN_MS = 150000;  // ohne WLAN: so lange nach dem Einschalten
+static const uint32_t KOPPEL_START_OHNE_WLAN_MS = 90000;   // ohne WLAN: so lange nach dem Einschalten (bis 1.11.0: 150 s;
+                                                           // 90 s lassen dem WLAN vier Versuche fuer den Rettungsweg)
+// Seit 1.12.0 bringt das Display auch den Stand von Home Assistant fuer den Anlauf (Meldung 0xB3, jede Sekunde,
+// solange die Box nicht frei ist): so wird die Box frei, auch wenn ihr eigenes WLAN Home Assistant nicht erreicht
+// (Max am 15.12.2026: "genau deswegen haben wir doch die Verbindung gemacht"). Bits: 0 Home Assistant da,
+// 1 Lichtautomatik, 2 Licht, 3-4 Arbeitsplatz (0 aus, 1 an, 2 unbekannt), 5 Not-Aus-Sperre.
+static volatile bool koppelAnlaufDa = false;
+static volatile uint8_t koppelAnlaufBits = 0;
+static volatile uint32_t koppelAnlaufWann = 0;
+static volatile uint32_t koppelAnlaufMeldungen = 0;
+static const uint32_t ANLAUF_KABEL_FRISCH_MS = 5000;
+// ... und kann die Box neu starten lassen (0xB4), falls ihr WLAN sich nicht mehr faengt.
+static volatile bool koppelNeustart = false;
+// Antwortet das Display gerade ueber die Adern? Dann ist die Box bedienbar, auch ohne WLAN.
+static bool koppelLebt() { return koppelAn && koppelAnfragen && (uint32_t)(millis() - koppelZuletzt) < 3000; }
 static volatile uint8_t koppelLedNummer = 0;         // Nummer des letzten angenommenen LED-Befehls
 static volatile uint32_t koppelLedBefehle = 0;
 static volatile uint8_t koppelProbe[4] = {0, 0, 0, 0};
@@ -580,6 +688,9 @@ static void koppelAnfrage() {                        // der ESP will lesen (Unte
   if (EINGAENGE[2].an) lage |= 4;
   if (anlaufPhase == A_FREI) lage |= 8;
   if (wlanGemerkt) lage |= 16;
+  // Bit 7 (seit 1.12.0): der Stand von Home Assistant fuer den Anlauf kommt ueber die Adern an - daran erkennt
+  // das Display, dass diese Box sich ueber das Kabel freigeben kann
+  if (koppelAnlaufDa && (uint32_t)(millis() - koppelAnlaufWann) < ANLAUF_KABEL_FRISCH_MS) lage |= 128;
   if (LEUCHTEN[0].live) lage |= 32;
   if (LEUCHTEN[1].live) lage |= 64;
   koppelPaket[0] = 0xB0;
@@ -641,6 +752,23 @@ static void koppelEmpfang(int n) {                   // der ESP hat geschrieben 
     geaendert = true;
     return;
   }
+  if (i == 4 && d[0] == 0xB3) {                      // Stand von Home Assistant fuer den Anlauf
+    if ((uint8_t)(d[1] ^ 0xFF) != d[2] || (uint8_t)(d[0] ^ d[1] ^ d[2] ^ 0x5A) != d[3]) { koppelFehler = koppelFehler + 1; return; }
+    koppelAnlaufBits = d[1];
+    koppelAnlaufWann = millis();
+    koppelAnlaufDa = true;
+    koppelAnlaufMeldungen = koppelAnlaufMeldungen + 1;
+    koppelEmpfangen = koppelEmpfangen + 1;
+    koppelZuletzt = millis();
+    return;
+  }
+  if (i == 3 && d[0] == 0xB4) {                      // Neustart bestellt
+    if (d[1] != 0x52 || (uint8_t)(d[0] ^ d[1] ^ 0x5A) != d[2]) { koppelFehler = koppelFehler + 1; return; }
+    koppelNeustart = true;
+    koppelEmpfangen = koppelEmpfangen + 1;
+    koppelZuletzt = millis();
+    return;
+  }
   if (i != 6 || d[0] != 0xB1 || (uint8_t)(d[0] ^ d[1] ^ d[2] ^ d[3] ^ d[4] ^ 0x5A) != d[5]) {
     koppelFehler = koppelFehler + 1;
     koppelFalschLaenge = i;
@@ -700,7 +828,7 @@ static bool gemeldet(uint8_t i) { return EINGAENGE[i].an; }
 
 static String stateJson() {
   String s;
-  s.reserve(1840);
+  s.reserve(2100);
   s += "{\"name\":\"Schaltbox\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
   s += ",\"board\":\"" + String(BOARD) + "\"";
   static char puffer[20] = "";
@@ -737,7 +865,11 @@ static String stateJson() {
   s += ",\"kopplung\":{\"an\":" + String(koppelAn ? "true" : "false") + ",\"anfragen\":" + String(koppelAnfragen)
        + ",\"empfangen\":" + String(koppelEmpfangen) + ",\"fehler\":" + String(koppelFehler)
        + ",\"vor_ms\":" + String(koppelAn && (koppelAnfragen || koppelEmpfangen) ? (uint32_t)(millis() - koppelZuletzt) : 0)
-       + ",\"fassung\":2,\"led_befehle\":" + String(koppelLedBefehle) + ",\"gesperrt\":" + String(koppelGesperrt ? "true" : "false") + "}";
+       + ",\"fassung\":2,\"led_befehle\":" + String(koppelLedBefehle) + ",\"gesperrt\":" + String(koppelGesperrt ? "true" : "false")
+       + ",\"anlauf_meldungen\":" + String(koppelAnlaufMeldungen) + "}";
+  s += ",\"funk\":{\"bssid\":" + jsonText(funkEigen) + ",\"rssi\":" + String(funkEigenRssi) + ",\"bester\":" + jsonText(funkBester)
+       + ",\"bester_rssi\":" + String(funkBesterRssi) + ",\"suchen\":" + String(funkSuchen) + ",\"wechsel\":" + String(funkWechsel)
+       + ",\"versuche\":" + String(funkVersuche) + ",\"vor_s\":" + String(funkZuletzt ? (millis() - funkZuletzt) / 1000 : 0) + "}";
   s += ",\"start_grund\":" + jsonText(startGrund);
   s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
   s += ",\"wlan_versuche\":" + String(wlanVersuche);
@@ -747,6 +879,7 @@ static String stateJson() {
   s += ",\"anlauf\":{\"phase\":\"" + String(ANLAUF_NAMEN[anlaufPhase]) + "\",\"hinweis\":" + jsonText(anlaufHinweis);
   s += ",\"ha\":" + String(anlaufHaDa ? "true" : "false") + ",\"anzeige\":" + String(anlaufAnzeigeDa ? "true" : "false");
   s += ",\"ohne_anzeige\":" + String(anlaufOhneAnzeige ? "true" : "false");
+  s += ",\"kabel\":" + String(anlaufKabel ? "true" : "false") + ",\"grund\":" + jsonText(anlaufGrund);
   s += ",\"arbeitsplatz\":" + String(anlaufArbeitsplatz == 2 ? "null" : (anlaufArbeitsplatz ? "true" : "false"));
   s += ",\"sperre\":" + String(anlaufSperre ? "true" : "false") + "}";
   s += ",\"ha_anmeldung\":{\"ok\":" + String(anmeldungOk ? "true" : "false");
@@ -1130,6 +1263,8 @@ static void anlaufPhaseSetzen(uint8_t p) {
 
 static void anlaufFreigeben(const char* grund) {
   anlaufHinweis[0] = 0;
+  anlaufNurKabel = false;
+  strncpy(anlaufGrund, grund, sizeof(anlaufGrund) - 1);
   noInterrupts();
   const uint32_t ab = millis();
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
@@ -1169,15 +1304,47 @@ static void anlaufFragen() {
 #endif
 }
 
+// Der Stand von Home Assistant kam eben ueber die Adern vom Display (seit 1.12.0): uebernehmen.
+// Das Display ist dann offenkundig da, und Home Assistant auch (das Display sagt es im Bit 0).
+static bool anlaufUeberKabel() {
+  noInterrupts();
+  const bool da = koppelAnlaufDa;
+  const uint8_t b = koppelAnlaufBits;
+  const uint32_t wann = koppelAnlaufWann;
+  interrupts();
+  if (!da || !(b & 1) || (uint32_t)(millis() - wann) > ANLAUF_KABEL_FRISCH_MS) return false;
+  const uint8_t ap = (b >> 3) & 3;
+  const bool automatik = b & 2, licht = b & 4, sperre = b & 32;
+  if (!anlaufHaDa || !anlaufAnzeigeDa || automatik != anlaufAutomatik || licht != anlaufLicht
+      || (ap > 1 ? 2 : ap) != anlaufArbeitsplatz || sperre != anlaufSperre) geaendert = true;
+  anlaufHaDa = true;
+  anlaufAnzeigeDa = true;
+  anlaufAutomatik = automatik;
+  anlaufLicht = licht;
+  anlaufArbeitsplatz = ap > 1 ? 2 : ap;
+  anlaufSperre = sperre;
+#ifdef TEST_TISCH
+  if (testArbeitsplatz >= 0) anlaufArbeitsplatz = testArbeitsplatz;
+  if (testSperre >= 0) anlaufSperre = testSperre;
+#endif
+  return true;
+}
+
 // Einmal je Schleifendurchlauf, solange nicht frei ist
 static void anlaufPflegen() {
   if (anlaufPhase == A_FREI) return;
-  if (!wlanDa()) { anlaufPhaseSetzen(A_START); anlaufNetzSeit = 0; return; }
-  if (anlaufPhase == A_START) { anlaufPhaseSetzen(A_NETZ); anlaufNetzSeit = millis() ? millis() : 1; anlaufGefragt = 0; }
-  if (!anlaufGefragt || (uint32_t)(millis() - anlaufGefragt) >= ANLAUF_FRAGE_MS) {
-    anlaufFragen();
-    anlaufGefragt = millis() ? millis() : 1;
-    geaendert = true;
+  anlaufKabel = anlaufUeberKabel();
+  if (anlaufKabel) {
+    // nichts fragen: die Frage ueber ein schwaches WLAN haelt die Schleife sekundenlang auf
+    if (anlaufPhase == A_START) { anlaufPhaseSetzen(A_NETZ); anlaufNetzSeit = millis() ? millis() : 1; }
+  } else {
+    if (!wlanDa() || anlaufNurKabel) { anlaufPhaseSetzen(A_START); anlaufNetzSeit = 0; return; }
+    if (anlaufPhase == A_START) { anlaufPhaseSetzen(A_NETZ); anlaufNetzSeit = millis() ? millis() : 1; anlaufGefragt = 0; }
+    if (!anlaufGefragt || (uint32_t)(millis() - anlaufGefragt) >= ANLAUF_FRAGE_MS) {
+      anlaufFragen();
+      anlaufGefragt = millis() ? millis() : 1;
+      geaendert = true;
+    }
   }
   if (!anlaufHaDa) { anlaufPhaseSetzen(A_NETZ); return; }
   if (!anlaufAnzeigeDa) {
@@ -1189,7 +1356,8 @@ static void anlaufPflegen() {
   if (!anlaufSchalterStimmen()) { anlaufPhaseSetzen(A_SCHALTER); anlaufStimmtSeit = 0; return; }
   if (!anlaufStimmtSeit) { anlaufStimmtSeit = millis() ? millis() : 1; return; }
   if ((uint32_t)(millis() - anlaufStimmtSeit) < ANLAUF_RUHE_MS) return;
-  anlaufFreigeben(anlaufOhneAnzeige ? "ohne Display" : "alles da, Schalter passen zu Home Assistant");
+  anlaufFreigeben(anlaufKabel ? "ueber das Display, Schalter passen zu Home Assistant"
+                  : (anlaufOhneAnzeige ? "ohne Display" : "alles da, Schalter passen zu Home Assistant"));
 }
 
 static void httpBedienen() {
@@ -1221,6 +1389,19 @@ static void httpBedienen() {
     sendeJson(c, 200, "{\"ok\":true,\"typ\":\"box\"}");
   } else if (pfad == "/api/anlauf" && methode == "POST") {
     // von Hand freigeben (falls der Anlauf einmal haengt): ?frei=1
+    // den Anlauf von vorn (ohne Neustart): ?neu=1, mit &kabel=1 gilt dafuer nur der Weg ueber das Display
+    if (wahr(argWert(ziel, "neu"))) {
+      anlaufNurKabel = wahr(argWert(ziel, "kabel"));
+      noInterrupts();
+      koppelAnlaufDa = false;
+      interrupts();
+      anlaufHaDa = anlaufAnzeigeDa = anlaufOhneAnzeige = anlaufKabel = false;
+      anlaufGefragt = anlaufNetzSeit = anlaufStimmtSeit = 0;
+      anlaufHinweis[0] = 0;
+      anlaufPhase = A_START;
+      geaendert = true;
+      Serial.println("Anlauf: von vorn");
+    }
     if (wahr(argWert(ziel, "frei")) && anlaufPhase != A_FREI) anlaufFreigeben("von Hand");
     sendeJson(c, 200, stateJson());
 #ifdef TEST_TISCH
@@ -1417,7 +1598,9 @@ static void stillePruefen() {
   if (millis() - letzteAnfrage < STILLE_MS) return;
   // Schon einmal neu verbunden und es fragt immer noch niemand: dann sind die Server weg
   // (so am 8.12.2026: Ping ging, Port 80 und 8081 lehnten ab). Das heilt nur ein voller Neustart.
-  if (stilleInFolge >= 1 && millis() > STILLE_NEUSTART_AB_MS) {
+  // Nicht, solange das Display die Box ueber die Adern liest (seit 1.12.0): dann ist sie bedienbar, und ein
+  // Neustart kostete jedes Mal den ganzen Anlauf. Das WLAN wird trotzdem weiter neu gemacht (unten).
+  if (stilleInFolge >= 1 && millis() > STILLE_NEUSTART_AB_MS && !koppelLebt()) {
     Serial.println("Neu verbunden und weiter niemand da - die Box startet neu");
     Serial.flush();
     delay(100);
@@ -1527,6 +1710,12 @@ void loop() {
       wlanVerbinden();
       letzterVersuch = millis();
     }
+  }
+  funkPflegen();
+  if (koppelNeustart && !neustartWunsch) {            // ueber die Adern bestellt (Display: /box/neustart)
+    Serial.println("Neustart ueber das Display bestellt");
+    neustartWunsch = true;
+    neustartAb = millis();
   }
   // Anlauf: solange nicht frei ist, alle 200 ms nachsehen
   static uint32_t anlaufZuletzt = 0;
