@@ -1178,8 +1178,12 @@ ueber ein ESP. Und ich bekomme eigentlich nicht viel davon mit."
   Schleife auf). Die Box bestaetigt mit Bit 7 der Lage; nur dann bildet das Display den Schalter-Hinweis selbst
   (dieselbe Regel wie `anlaufSchalterStimmen`) - mit einer aelteren Box bleibt "BOX MELDET SICH AN".
 - **Ohne WLAN startet die Kopplung nach 90 s** (vorher 150 s). Die 30 s nach dem ersten WLAN bleiben (Rettungsweg).
-- **Der Stille-Neustart bleibt aus, solange das Display die Box liest** (`koppelLebt()`): das WLAN wird weiter neu
-  gemacht, aber die Box startet nicht mehr alle zehn Minuten neu (jeder Neustart kostete den ganzen Anlauf).
+- **Der Stille-Neustart bleibt, auch wenn das Display die Box liest** (1.12.1). 1.12.0 liess ihn dann aus; am
+  15.12.2026 um 17:22:52 - 24 min nach dem Start - antwortete die Box nicht mehr im WLAN (Ping ging, Port 80
+  abgelehnt, ueber die Adern lief sie weiter, ein Neustart-Befehl ueber das Kabel wirkte erst nach 43 s: die Schleife
+  kroch) und waere so stehen geblieben. Ursache ungeklaert (derselbe Zustand wie am 8.12. und wie die Saeule seit
+  15.12. 13:57); ein Neustart heilte es. Nach einem Neustart von Home Assistant in diesem Zustand fehlt der Box der
+  Eintrag (kein Stand, in den sich die Meldungen des Displays einsetzen liessen) - dann ist sie trotz Kabel tot.
 - **Neustart ueber das Kabel:** `http://rundanzeige/box/neustart` (Meldung `0xB4`).
 - **Repeater-Suche (`funkPflegen`)**: 20 s nach jedem Verbinden und danach alle 10 min bei schwachem Empfang
   (< -70 dBm) sucht die Box (`WiFi.scanNetworks`), und ist ein anderer Zugangspunkt 8 dB staerker, verbindet sie bis

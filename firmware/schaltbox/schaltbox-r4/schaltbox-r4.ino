@@ -81,7 +81,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.12.0";
+static const char* VERSION  = "1.12.1";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -1598,9 +1598,10 @@ static void stillePruefen() {
   if (millis() - letzteAnfrage < STILLE_MS) return;
   // Schon einmal neu verbunden und es fragt immer noch niemand: dann sind die Server weg
   // (so am 8.12.2026: Ping ging, Port 80 und 8081 lehnten ab). Das heilt nur ein voller Neustart.
-  // Nicht, solange das Display die Box ueber die Adern liest (seit 1.12.0): dann ist sie bedienbar, und ein
-  // Neustart kostete jedes Mal den ganzen Anlauf. Das WLAN wird trotzdem weiter neu gemacht (unten).
-  if (stilleInFolge >= 1 && millis() > STILLE_NEUSTART_AB_MS && !koppelLebt()) {
+  // Das gilt auch, wenn das Display die Box ueber die Adern liest. 1.12.0 liess den Neustart dann aus - und am
+  // 15.12.2026 stand die Box nach 24 min genau so da (Ping ging, Abfragen abgelehnt, die Schleife kroch) und
+  // waere ohne Neustart nie wieder ins Netz gekommen. Der Anlauf danach geht notfalls ueber das Kabel.
+  if (stilleInFolge >= 1 && millis() > STILLE_NEUSTART_AB_MS) {
     Serial.println("Neu verbunden und weiter niemand da - die Box startet neu");
     Serial.flush();
     delay(100);
