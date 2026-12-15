@@ -1090,6 +1090,30 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   **Nicht geprueft:** die Live-Anzeige in der Statusleiste selbst (gibt es erst ab Android 16, der Emulator hat
   API 34), das Samsung-Handy, ein Neustart des Handys.
 
+## Timer stoppen aus Home Assistant und genaue Zeitpunkte (App 2.16, Integration 2.41.0, 15.12.2026)
+
+Max: der Timer soll am runden Display stehen, im Minus weiterzaehlen und sich "mit dem Not-Aus wie beim
+Wecker" stoppen lassen.
+
+- **`ha_wecker.timer_stoppen`** (`weckbefehl.py`): derselbe Weg wie beim Wecker - seit App 2.16 fragt
+  `RingService` auch beim klingelnden Timer nach (`befehl_frage`), die Antwort heisst `timer_stoppen` und
+  endet in `ACTION_TIMER_STOP`. Der Timer bleibt kein Weckruf: `weckruf_beenden` ruehrt ihn nicht an,
+  `timer_stoppen` keinen Wecker; die Frage eines Timers nimmt nie einen Wecker-Befehl (`_nehmen(timer)`),
+  auch nicht, wenn ein Wecker ihn gerade abgeloest hat und seine Frage noch offen ist. Die App schliesst
+  dafuer beim Wechsel die alte Frage. Eine Meldung ohne `ringing` verwirft den Befehl nicht mehr, solange
+  der Timer klingelt.
+- **`weckbefehl.py` darf `kurzzeit.py` nicht einbinden** (Kreis ueber `entity.py`): das Wort der App fuer
+  den klingelnden Timer steht dort als `TIMER_KLINGELT_APP = "fertig"`.
+- **Genaue Zeitpunkte** am `sensor … Timer`: `ende_ts` (laeuft), `rest_ms` (angehalten), `abgelaufen_ts`
+  (klingelt) - Sekunden seit 1970 nach der Uhr von Home Assistant, auf die Millisekunde. Grund (gemessen
+  am 15.12.2026): die Sekunden-Sensoren ticken ab dem Empfang der Meldung, nicht auf den Sekundenwechsel
+  des Timers, und liegen darum 0-1 s hinter dem Handy (in Max' Lauf 0,01 s und 0,33 s). Die Rundanzeige
+  rechnet seit 2.23.0 aus `ende_ts` selbst und trifft das Ende auf rund 50 ms.
+- **Am Not-Aus** haengt es in `~/projekte/ha-dashboard-max/ki-automationen/schaltbox-taster.yaml`: klingelt
+  der Timer, blinken beide LEDs wie beim Wecker, und der Not-Aus stoppt nur ihn (schaltet nichts aus).
+- **Nicht geprueft:** der ganze Weg mit dem echten Handy (App 2.16 muss Max installieren) - im Test nur der
+  Befehlsweg der Integration.
+
 ## Kopplung Schaltbox <-> Display ueber zwei Adern (R4-Sketch 1.11.0, Rundanzeige 2.21.0, Integration 2.40.0, 15.12.2026)
 
 - **Zweck:** Die Box haengt schwach am WLAN (-83 bis -90 dBm) und fiel nachts fuer 15-46 s aus; dann war der

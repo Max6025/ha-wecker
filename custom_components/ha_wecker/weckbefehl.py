@@ -10,6 +10,12 @@ Verzoegerung still, und ausserhalb des Klingelns laeuft weiterhin nichts.
 
 Aktionen: ``ha_wecker.weckruf_beenden`` und ``ha_wecker.weckruf_schlummern``,
 dazu je ein Knopf am Geraet "Wecker".
+
+Seit 2.41.0 (App 2.16) fragt auch der klingelnde **Timer** nach. Er bleibt
+dabei, was er ist - kein Weckruf (siehe kurzzeit.py): ``weckruf_beenden``
+ruehrt ihn nicht an, und ``ha_wecker.timer_stoppen`` ruehrt keinen Wecker an.
+Der Befehl heisst darum anders (``timer_stoppen``); die App fuehrt ihn nur
+aus, wenn wirklich der Timer klingelt.
 """
 from __future__ import annotations
 
@@ -25,8 +31,14 @@ from .const import DOMAIN
 
 BEFEHL_BEENDEN = "beenden"
 BEFEHL_SCHLUMMERN = "schlummern"
+BEFEHL_TIMER_STOPPEN = "timer_stoppen"
 DIENST_BEENDEN = "weckruf_beenden"
 DIENST_SCHLUMMERN = "weckruf_schlummern"
+DIENST_TIMER_STOPPEN = "timer_stoppen"
+# So nennt die App den Timer, solange er klingelt (kurzzeit.TIMER_ZUSTAND: "fertig"
+# -> abgelaufen). Hier als Wort, weil kurzzeit.py dieses Modul ueber entity.py im
+# Kreis einbinden wuerde.
+TIMER_KLINGELT_APP = "fertig"
 
 WARTEN_MAX_S = 25           # so lange bleibt eine Frage der App hoechstens offen
 BEFEHL_GILT_S = 20          # so lange wartet ein Befehl auf die naechste Frage
@@ -48,30 +60,44 @@ class Weckbefehl:
         return bool((self._data.payload or {}).get("ringing"))
 
     @property
+    def timer_klingelt(self) -> bool:
+        """Der Timer der App ist abgelaufen und klingelt (Block ``timer``, nie ``ringing``)."""
+        return timer_klingelt_in(self._data.payload)
+
+    @property
     def app_wartet(self) -> bool:
         """Die App hat gerade eine Frage offen - der Befehl kommt sofort an."""
         return self._wartende > 0
 
     def geben(self, befehl: str) -> dict[str, Any]:
         """Befehl hinlegen. Klingelt nichts, passiert nichts."""
-        if not self.klingelt:
+        klingelt = self.timer_klingelt if befehl == BEFEHL_TIMER_STOPPEN else self.klingelt
+        if not klingelt:
             return {"klingelt": False, "gesendet": False, "app_wartet": False}
         wartet = self.app_wartet
         self._befehl = (befehl, time.monotonic())
         self._neu.set()
         return {"klingelt": True, "gesendet": True, "app_wartet": wartet}
 
-    def _nehmen(self) -> str | None:
+    def _nehmen(self, timer: bool = False) -> str | None:
         if self._befehl is None:
             return None
         befehl, seit = self._befehl
+        # Fragt der Timer, bekommt er nur seinen Befehl - und ein Wecker nie den
+        # des Timers. Der fremde Befehl bleibt fuer die richtige Frage liegen
+        # (Wecker loest den klingelnden Timer ab, dessen Frage ist noch offen).
+        if (befehl == BEFEHL_TIMER_STOPPEN) != timer:
+            return None
         self._befehl = None
         return befehl if time.monotonic() - seit <= BEFEHL_GILT_S else None
 
-    async def abholen(self, warten_s: float) -> str | None:
-        """Die Frage der App: sofort antworten, wenn etwas liegt, sonst warten."""
+    async def abholen(self, warten_s: float, timer: bool = False) -> str | None:
+        """Die Frage der App: sofort antworten, wenn etwas liegt, sonst warten.
+
+        ``timer``: es fragt der klingelnde Timer, nicht ein Wecker.
+        """
         self.letzte_frage = time.monotonic()
-        befehl = self._nehmen()
+        befehl = self._nehmen(timer)
         if befehl is not None or warten_s <= 0:
             return befehl
         self._neu.clear()
@@ -82,12 +108,18 @@ class Weckbefehl:
             return None
         finally:
             self._wartende -= 1
-        return self._nehmen()
+        return self._nehmen(timer)
 
     def verwerfen(self) -> None:
         """Es klingelt nicht mehr (oder der Eintrag wird abgebaut): Wartende entlassen."""
         self._befehl = None
         self._neu.set()
+
+
+def timer_klingelt_in(payload: Any) -> bool:
+    """Sagt dieser Rumpf der App, dass ihr Timer gerade klingelt?"""
+    t = (payload or {}).get("timer")
+    return isinstance(t, dict) and str(t.get("zustand")) == TIMER_KLINGELT_APP
 
 
 def _wecker(hass: HomeAssistant) -> list[Weckbefehl]:
@@ -118,7 +150,11 @@ def weckbefehl_dienste(hass: HomeAssistant) -> None:
     async def schlummern(call: ServiceCall) -> ServiceResponse:
         return geben(call, BEFEHL_SCHLUMMERN)
 
+    async def timer_stoppen(call: ServiceCall) -> ServiceResponse:
+        return geben(call, BEFEHL_TIMER_STOPPEN)
+
     schema = vol.Schema({})
     antwort = SupportsResponse.OPTIONAL
     hass.services.async_register(DOMAIN, DIENST_BEENDEN, beenden, schema, supports_response=antwort)
     hass.services.async_register(DOMAIN, DIENST_SCHLUMMERN, schlummern, schema, supports_response=antwort)
+    hass.services.async_register(DOMAIN, DIENST_TIMER_STOPPEN, timer_stoppen, schema, supports_response=antwort)

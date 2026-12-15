@@ -3713,6 +3713,105 @@ async def test_weckruf_beenden_erreicht_die_wartende_app(
     assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"
 
 
+def _timer_klingelt_payload() -> dict:
+    """Der Timer der App ist abgelaufen und klingelt - gemeldet als Block, nie als ringing."""
+    p = copy.deepcopy(PAYLOAD)
+    p["timer"] = {"zustand": "fertig", "dauer_s": 50}
+    return p
+
+
+async def test_timer_stoppen_erreicht_die_wartende_app(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Seit App 2.16 fragt auch der klingelnde Timer nach; timer_stoppen beantwortet die offene Frage."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    assert (await client.post("/api/webhook/hawecker_test123", json=_timer_klingelt_payload())).status == 200
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"      # kein Weckruf
+
+    # Der Wecker-Befehl gilt dem Timer nicht - und bleibt auch nicht liegen
+    antwort = await hass.services.async_call(DOMAIN, "weckruf_beenden", {}, blocking=True, return_response=True)
+    assert antwort == {"klingelt": False, "gesendet": False, "app_wartet": False}
+    frage = dict(_timer_klingelt_payload(), befehl_frage={"warten": 0})
+    resp = await client.post("/api/webhook/hawecker_test123", json=frage)
+    assert resp.status == 200 and await resp.json() == {"befehl": None}
+
+    # Die App wartet - die Aktion kommt dazwischen
+    frage["befehl_frage"] = {"warten": 20}
+    offen = asyncio.ensure_future(client.post("/api/webhook/hawecker_test123", json=frage))
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if any(w.app_wartet for w in [o.befehl for o in hass.data[DOMAIN].values()]):
+            break
+    antwort = await hass.services.async_call(DOMAIN, "timer_stoppen", {}, blocking=True, return_response=True)
+    assert antwort == {"klingelt": True, "gesendet": True, "app_wartet": True}
+    resp = await asyncio.wait_for(offen, 5)
+    assert await resp.json() == {"befehl": "timer_stoppen"}
+
+
+async def test_timer_stoppen_wartet_auf_die_naechste_frage(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Zwischen zwei Fragen gegeben, liegt der Befehl bereit - auch wenn die App dazwischen etwas meldet."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=_timer_klingelt_payload())
+    await hass.services.async_call(DOMAIN, "timer_stoppen", {}, blocking=True)
+    await client.post("/api/webhook/hawecker_test123", json=_timer_klingelt_payload())      # gewoehnliche Meldung
+    frage = dict(_timer_klingelt_payload(), befehl_frage={"warten": 20})
+    resp = await asyncio.wait_for(client.post("/api/webhook/hawecker_test123", json=frage), 5)
+    assert await resp.json() == {"befehl": "timer_stoppen"}
+
+
+async def test_timer_stoppen_ohne_klingelnden_timer_tut_nichts(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Klingelt ein Wecker (und kein Timer), beendet timer_stoppen ihn nicht."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=_klingelt_payload())
+    antwort = await hass.services.async_call(DOMAIN, "timer_stoppen", {}, blocking=True, return_response=True)
+    assert antwort == {"klingelt": False, "gesendet": False, "app_wartet": False}
+    frage = dict(_klingelt_payload(), befehl_frage={"warten": 0})
+    resp = await client.post("/api/webhook/hawecker_test123", json=frage)
+    assert await resp.json() == {"befehl": None}
+
+
+async def test_offene_timer_frage_nimmt_keinen_weckerbefehl(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Ein Wecker loest den klingelnden Timer ab: dessen Frage ist noch offen und laesst "beenden" liegen."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=_timer_klingelt_payload())
+    alt_frage = dict(_timer_klingelt_payload(), befehl_frage={"warten": 20})
+    offen = asyncio.ensure_future(client.post("/api/webhook/hawecker_test123", json=alt_frage))
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if any(w.app_wartet for w in [o.befehl for o in hass.data[DOMAIN].values()]):
+            break
+    await client.post("/api/webhook/hawecker_test123", json=_klingelt_payload())           # der Wecker klingelt
+    await hass.services.async_call(DOMAIN, "weckruf_beenden", {}, blocking=True)
+    resp = await asyncio.wait_for(offen, 5)
+    assert await resp.json() == {"befehl": None}
+    frage = dict(_klingelt_payload(), befehl_frage={"warten": 0})
+    resp = await client.post("/api/webhook/hawecker_test123", json=frage)
+    assert await resp.json() == {"befehl": "beenden"}
+
+
+async def test_timer_frage_holt_die_verlorene_meldung_nach(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    """Ging die Meldung "abgelaufen" verloren, bringt die erste Frage den Stand mit."""
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=PAYLOAD)
+    frage = dict(_timer_klingelt_payload(), befehl_frage={"warten": 0})
+    await client.post("/api/webhook/hawecker_test123", json=frage)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.ha_wecker_timer_abgelaufen").state == "on"
+
+
 async def test_weckruf_befehl_wartet_auf_die_naechste_frage(
     hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
 ) -> None:

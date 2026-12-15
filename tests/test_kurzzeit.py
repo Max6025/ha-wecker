@@ -139,6 +139,9 @@ async def test_timer_laeuft_und_zaehlt_herunter(hass: HomeAssistant, melden, fre
     assert attribute["dauer"] == "05:00"
     assert attribute["zuletzt"] == ["01:00", "05:00"]
     assert attribute["zurueckgesetzt"] is False
+    # ... und der Endzeitpunkt auf die Millisekunde, nach der Uhr von Home Assistant
+    assert attribute["ende_ts"] == pytest.approx(dt_util.utcnow().timestamp() + 300, abs=0.002)
+    assert attribute["rest_ms"] is None and attribute["abgelaufen_ts"] is None
 
     # Ohne ein Wort vom Handy zaehlt die Restzeit weiter
     await _weiter(hass, freezer, 10)
@@ -192,6 +195,9 @@ async def test_timer_abgelaufen_nachlauf_und_gestoppt(hass: HomeAssistant, melde
     )
     await melden(timer=abgelaufen)
     assert _wert(hass, "sensor.ha_wecker_timer") == "abgelaufen"
+    attribute = hass.states.get("sensor.ha_wecker_timer").attributes
+    assert attribute["abgelaufen_ts"] == pytest.approx(dt_util.utcnow().timestamp(), abs=0.002)
+    assert attribute["ende_ts"] is None
     assert _wert(hass, "binary_sensor.ha_wecker_timer_abgelaufen") == "on"
     assert _wert(hass, "sensor.ha_wecker_timer_restzeit") == "0"
     assert _wert(hass, "sensor.ha_wecker_timer_nachlauf") == "0"

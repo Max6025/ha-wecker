@@ -59,7 +59,7 @@ from .garage import GarageCoordinator
 from .kalender import KalenderCoordinator, kalender_dienste
 from .saeule import SaeuleCoordinator
 from .strom import Stromplan
-from .weckbefehl import Weckbefehl, weckbefehl_dienste
+from .weckbefehl import Weckbefehl, timer_klingelt_in, weckbefehl_dienste
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -198,16 +198,20 @@ async def _setup_wecker(hass: HomeAssistant, entry: ConfigEntry) -> None:
         # Meldung "klingelt" verloren, holt die erste Frage sie nach.
         frage = payload.pop("befehl_frage", None)
         if frage is not None:
-            if payload.get("ringing") and not data.befehl.klingelt:
+            if (payload.get("ringing") and not data.befehl.klingelt) or (
+                timer_klingelt_in(payload) and not data.befehl.timer_klingelt
+            ):
                 data.async_set_payload(payload)
             warten = frage.get("warten", 0) if isinstance(frage, dict) else 0
             try:
                 warten = float(warten)
             except (TypeError, ValueError):
                 warten = 0
-            return json_response({"befehl": await data.befehl.abholen(warten)})
+            timer = timer_klingelt_in(payload) and not payload.get("ringing")
+            return json_response({"befehl": await data.befehl.abholen(warten, timer)})
         data.async_set_payload(payload)
-        if not payload.get("ringing"):
+        # Auch der klingelnde Timer fragt nach (seit App 2.16) - seine Frage bleibt offen
+        if not payload.get("ringing") and not timer_klingelt_in(payload):
             data.befehl.verwerfen()
         return Response(status=200, text="ok")
 

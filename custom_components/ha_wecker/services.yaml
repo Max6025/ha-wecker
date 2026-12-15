@@ -131,6 +131,8 @@ schaltbox_animation:
 # Befehle an den klingelnden Wecker (weckbefehl.py)
 weckruf_beenden:
 weckruf_schlummern:
+# Den klingelnden Timer der App stoppen (seit 2.41.0, App 2.16)
+timer_stoppen:
 # LED-Matrix der Schaltbox (matrix.py, Firmware 1.7.0)
 schaltbox_matrix:
   fields:

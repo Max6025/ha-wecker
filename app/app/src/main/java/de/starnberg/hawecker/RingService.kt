@@ -49,9 +49,17 @@ class RingService : Service() {
      * Fragt Home Assistant, solange dieser Weckruf klingelt, ob er beendet
      * werden soll (siehe HaPush.befehlFragen). Laeuft neben dem Weckruf her und
      * darf ihn nie stoeren: jeder Fehler endet hier, der Ton laeuft weiter.
+     *
+     * Seit 2.16 fragt auch der klingelnde Timer. Er hoert nur auf seinen eigenen
+     * Befehl "timer_stoppen" (Aktion ha_wecker.timer_stoppen, Integration 2.41.0)
+     * und endet ueber ACTION_TIMER_STOP; "beenden" und "schlummern" gelten nur
+     * einem Wecker.
      */
     private fun befehleAbholen(id: Int) {
         if (frager?.isAlive == true && fragerId == id) return
+        // Fragt noch der Faden des vorigen Klingelns (Wecker loest den Timer ab),
+        // seine offene Frage schliessen - sonst holte sie den Befehl des neuen ab.
+        frageVerbindung?.let { c -> Thread { runCatching { c.disconnect() } }.start() }
         fragerId = id
         frager = Thread {
             runCatching {
@@ -59,8 +67,17 @@ class RingService : Service() {
                 while (lebt && RingState.ringingId == id) {
                     val befehl = HaPush.befehlFragen(this, FRAGE_WARTEN_S) { frageVerbindung = it }
                     if (!lebt || RingState.ringingId != id) break
-                    when (befehl) {
-                        "beenden", "schlummern" -> {
+                    val timer = id == AlarmReceiver.TIMER_ID
+                    when {
+                        timer && befehl == "timer_stoppen" -> {
+                            sendBroadcast(
+                                Intent(this, AlarmReceiver::class.java)
+                                    .setAction(AlarmReceiver.ACTION_TIMER_STOP)
+                                    .putExtra(AlarmReceiver.EXTRA_ID, id)
+                            )
+                            break
+                        }
+                        !timer && (befehl == "beenden" || befehl == "schlummern") -> {
                             sendBroadcast(
                                 Intent(this, AlarmReceiver::class.java)
                                     .setAction(
@@ -72,8 +89,8 @@ class RingService : Service() {
                             break
                         }
                         // Home Assistant kennt die Frage nicht (Integration vor 2.27): aufhoeren
-                        HaPush.BEFEHL_UNBEKANNT -> break
-                        HaPush.BEFEHL_FEHLER -> {
+                        befehl == HaPush.BEFEHL_UNBEKANNT -> break
+                        befehl == HaPush.BEFEHL_FEHLER -> {
                             fehler++
                             Thread.sleep(minOf(2000L * fehler, 15000L))
                         }
@@ -145,9 +162,10 @@ class RingService : Service() {
         vollbildOeffnen(alarm.id)
 
         timeout?.let { handler.removeCallbacks(it) }
-        // Der Timer ist kein Wecker: er endet ueber seinen eigenen Weg, und Home
-        // Assistant wird hier nicht nach Befehlen gefragt. Gemeldet hat ihn schon
-        // der Empfaenger (Block "timer", nie als "ringing").
+        // Der Timer ist kein Wecker: er endet ueber seinen eigenen Weg. Gemeldet
+        // hat ihn schon der Empfaenger (Block "timer", nie als "ringing"). Nach
+        // Befehlen fragt er seit 2.16 trotzdem - nur nach seinem eigenen
+        // ("timer_stoppen"), siehe befehleAbholen.
         val timer = alarm.id == AlarmReceiver.TIMER_ID
         val t = Runnable {
             sendBroadcast(
@@ -159,10 +177,8 @@ class RingService : Service() {
         timeout = t
         handler.postDelayed(t, TIMEOUT_MS)
 
-        if (!timer) {
-            HaPush.pushAsync(this)
-            befehleAbholen(alarm.id)
-        }
+        if (!timer) HaPush.pushAsync(this)
+        befehleAbholen(alarm.id)
         return START_STICKY
     }
 

@@ -101,6 +101,19 @@ def zeitpunkt(data: Any, ms: Any) -> datetime | None:
     return dt_util.utc_from_timestamp((wert + versatz_ms(data)) / 1000).replace(microsecond=0)
 
 
+def genau_ts(data: Any, ms: Any) -> float | None:
+    """Zeitpunkt des Handys (ms) nach der Uhr von Home Assistant - als Sekunden seit 1970, auf die Millisekunde.
+
+    Fuer Anzeigen, die selbst zaehlen (Rundanzeige seit 2.23.0): die Sensoren
+    hier gehen im Sekundentakt ab dem Empfang und liegen darum bis zu einer
+    Sekunde hinter dem Handy; aus dem Endzeitpunkt rechnet eine Anzeige genau.
+    """
+    wert = _zahl(ms)
+    if wert is None or wert <= 0:
+        return None
+    return round((wert + versatz_ms(data)) / 1000, 3)
+
+
 def _jetzt_ms() -> float:
     return dt_util.utcnow().timestamp() * 1000
 
@@ -323,6 +336,12 @@ class TimerSensor(TimerEntity, SensorEntity):
             "dauer": text_kurz(dauer) if dauer else None,
             "dauer_s": int(dauer) if dauer else None,
             "endet_um": _iso(zeitpunkt(d, t.get("ende_ts"))) if self.zustand == LAEUFT else None,
+            # auf die Millisekunde, fuer Anzeigen, die selbst zaehlen (siehe genau_ts)
+            "ende_ts": genau_ts(d, t.get("ende_ts")) if self.zustand == LAEUFT else None,
+            "rest_ms": int(_zahl(t.get("rest_ms")) or 0) if self.zustand == ANGEHALTEN else None,
+            "abgelaufen_ts": (
+                genau_ts(d, t.get("abgelaufen_ts")) or genau_ts(d, t.get("ende_ts"))
+            ) if self.zustand == ABGELAUFEN else None,
             "gestartet_um": _iso(zeitpunkt(d, t.get("gestartet_ts"))),
             "angehalten_um": _iso(zeitpunkt(d, t.get("angehalten_ts"))),
             "fortgesetzt_um": _iso(zeitpunkt(d, t.get("fortgesetzt_ts"))),

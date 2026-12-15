@@ -426,6 +426,10 @@
       "name": "Weckruf schlummern",
       "description": "Lässt den Weckruf, der gerade im Handy klingelt, schlummern – wie „Schlummern“ in der App. Klingelt nichts, passiert nichts (braucht App 2.11)."
     },
+    "timer_stoppen": {
+      "name": "Timer stoppen",
+      "description": "Stoppt den Timer der Wecker-App, wenn er abgelaufen ist und im Handy klingelt – wie „Stopp“ in der App. Klingelt kein Timer, passiert nichts; ein Wecker wird davon nie beendet. Die Antwort sagt, ob er klingelte und ob die App den Befehl sofort abholt (braucht App 2.16)."
+    },
     "schaltbox_matrix": {
       "name": "Schaltbox: Matrix",
       "description": "Bestellt, was die LED-Matrix der Schaltbox zeigt: ein Bild aus der Liste, einen Text oder eigene Punkte. Von selbst zeigt die Matrix nichts (Firmware 1.7.0).",

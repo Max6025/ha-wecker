@@ -445,6 +445,10 @@
       "name": "Snooze alarm",
       "description": "Snoozes the alarm that is ringing on the phone right now. Does nothing if no alarm is ringing (needs app 2.11)."
     },
+    "timer_stoppen": {
+      "name": "Stop timer",
+      "description": "Stops the timer of the alarm app when it has run out and is ringing on the phone. Does nothing if no timer is ringing; never dismisses an alarm (needs app 2.16)."
+    },
     "schaltbox_matrix": {
       "name": "Schaltbox: Matrix",
       "description": "Bestellt, was die LED-Matrix der Schaltbox zeigt: ein Bild aus der Liste, einen Text oder eigene Punkte. Von selbst zeigt die Matrix nichts (Firmware 1.7.0).",

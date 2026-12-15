@@ -874,6 +874,7 @@ anderen Eintraegen derselben Integration - die Signalsaeule etwa. Bis November
 | `button.ha_wecker_probelauf` | spielt den Ablauf sofort durch: eine Minute Vorlauf, dann „klingelt" es, 30 s später gilt der Weckruf als beendet |
 | `button.ha_wecker_ablauf_abbrechen` | stoppt einen laufenden Ablauf und räumt auf: Licht aus, Säule auf Ruhe |
 | `button.ha_wecker_weckruf_beenden`, `…_weckruf_schlummern` | beendet den Weckruf, der gerade im Handy klingelt, oder lässt ihn schlummern (seit 2.27.0, braucht App 2.11). Dasselbe als Aktionen `ha_wecker.weckruf_beenden` und `ha_wecker.weckruf_schlummern` für Automationen – etwa am Not-Aus der Schaltbox. Klingelt nichts, passiert nichts |
+| Aktion `ha_wecker.timer_stoppen` | stoppt den Timer der App, wenn er abgelaufen ist und im Handy klingelt (seit 2.41.0, braucht App 2.16) – etwa am Not-Aus der Schaltbox. Einen Wecker beendet sie nie. Am `sensor … Timer` stehen dazu die genauen Zeitpunkte `ende_ts`, `rest_ms` und `abgelaufen_ts` für Anzeigen, die selbst zählen |
 
 **Ablaufdatei**
 
