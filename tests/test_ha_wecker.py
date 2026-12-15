@@ -4301,6 +4301,81 @@ async def test_box_kopplung_led_scheitert_ohne_beide_wege(hass: HomeAssistant, a
         await coordinator._post("/api/matrix", {"modus": "aus"})
 
 
+async def test_box_start_ohne_wlan_mit_gemerktem_stand(hass: HomeAssistant, aioclient_mock, hass_storage) -> None:
+    """Home Assistant startet, die Box antwortet im WLAN nicht: der gemerkte Stand reicht, das Display meldet sie.
+
+    Am 15.12.2026 wartete der Eintrag in dieser Lage ("Einrichtung wird wiederholt") und die Box war trotz
+    Kabel tot. Jetzt laedt er: erst alles "nicht verfuegbar", mit der ersten Meldung des Displays ist sie da.
+    """
+    from homeassistant.config_entries import ConfigEntryState
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Schaltbox", unique_id="1c:db:d4:5b:d2:d4", entry_id="boxmerk",
+        data={"typ": "box", "name": "Schaltbox", "host": "192.168.1.61"},
+    )
+    entry.add_to_hass(hass)
+    gemerkt = _box_gekoppelt(haupt=False, druecke=7, uptime=5000)
+    hass_storage["ha_wecker.schaltbox_stand.boxmerk"] = {
+        "version": 1, "minor_version": 1, "key": "ha_wecker.schaltbox_stand.boxmerk", "data": {"stand": gemerkt},
+    }
+    aioclient_mock.get(f"{BOX_URL}/api/state", exc=TimeoutError())
+    with patch_box_events():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert not coordinator.last_update_success
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "unavailable"
+    assert hass.states.get("sensor.schaltbox_anlauf").state == "unavailable"
+    # das Display meldet die Box: Hauptschalter an, sie hat inzwischen neu gestartet (Zaehler 0, kurze Laufzeit)
+    _koppel(hass, haupt=True, druecke=0, lauf=40)
+    await hass.async_block_till_done()
+    assert coordinator.last_update_success and coordinator.weg == "display"
+    assert hass.states.get("binary_sensor.schaltbox_hauptschalter").state == "on"
+    assert hass.states.get("sensor.schaltbox_anlauf").state == "frei"
+    assert coordinator.eingang("start")["zaehler"] == 0
+    # ein Druck kommt an
+    _koppel(hass, haupt=True, start=True, druecke=1, lauf=42)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "on"
+    # ihr WLAN kommt zurueck: der Stand aus der Box gilt wieder
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BOX_URL}/api/state", json=_box_gekoppelt(haupt=True, start=False, druecke=1, uptime=60))
+    with patch_box_events():
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+    assert coordinator.weg == "wlan"
+    assert hass.states.get("binary_sensor.schaltbox_starttaster").state == "off"
+
+
+async def test_box_start_ohne_wlan_ohne_gemerkten_stand_wartet(hass: HomeAssistant, aioclient_mock) -> None:
+    """Ohne gemerkten Stand bleibt es wie bisher: der Eintrag wartet auf die Box."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Schaltbox", unique_id="1c:db:d4:5b:d2:d4",
+        data={"typ": "box", "name": "Schaltbox", "host": "192.168.1.61"},
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.get(f"{BOX_URL}/api/state", exc=TimeoutError())
+    with patch_box_events():
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_box_stand_wird_gemerkt(hass: HomeAssistant, aioclient_mock, hass_storage, freezer) -> None:
+    """Der Stand aus dem WLAN liegt nach ein paar Sekunden im Speicher."""
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    entry, _ = await _box_mit_display(hass, aioclient_mock, haupt=True, druecke=3)
+    freezer.tick(10)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    stand = hass_storage[f"ha_wecker.schaltbox_stand.{entry.entry_id}"]["data"]["stand"]
+    assert stand["kopplung"]["fassung"] == 2 and stand["hauptschalter"] is True
+
+
 async def test_box_ohne_kopplung_bleibt_wie_bisher(hass: HomeAssistant, aioclient_mock) -> None:
     """Aeltere Firmware: keine Entitaet fuer die Verbindung, und jeder Stand der Box gilt sofort."""
     entry = await _setup_box(hass, aioclient_mock)

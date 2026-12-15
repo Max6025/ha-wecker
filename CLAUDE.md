@@ -1182,8 +1182,14 @@ ueber ein ESP. Und ich bekomme eigentlich nicht viel davon mit."
   15.12.2026 um 17:22:52 - 24 min nach dem Start - antwortete die Box nicht mehr im WLAN (Ping ging, Port 80
   abgelehnt, ueber die Adern lief sie weiter, ein Neustart-Befehl ueber das Kabel wirkte erst nach 43 s: die Schleife
   kroch) und waere so stehen geblieben. Ursache ungeklaert (derselbe Zustand wie am 8.12. und wie die Saeule seit
-  15.12. 13:57); ein Neustart heilte es. Nach einem Neustart von Home Assistant in diesem Zustand fehlt der Box der
-  Eintrag (kein Stand, in den sich die Meldungen des Displays einsetzen liessen) - dann ist sie trotz Kabel tot.
+  15.12. 13:57); ein Neustart heilte es.
+- **Home Assistant merkt den letzten Stand der Box** (2.43.0, `box.py` "Gemerkter Stand", Store
+  `ha_wecker.schaltbox_stand.<entry_id>`, alle 15 min nach einer gelungenen Abfrage). Antwortet die Box beim
+  Einrichten nicht, laedt der Eintrag trotzdem (`async_aus_gemerktem_stand`, nur mit Kopplung Fassung 2): alles
+  "nicht verfuegbar" und im Anlauf, bis das Display sie meldet - die erste Meldung gilt ganz (wie nach einem
+  Neustart der Box, `_erst_ueber_display`). Ohne gemerkten Stand wartet der Eintrag wie bisher. Vorher war die Box
+  nach einem HA-Neustart ohne ihr WLAN trotz Kabel tot (15.12., vier Minuten). Am Geraet ist dieser Fall nicht
+  nachgestellt, nur im Test.
 - **Neustart ueber das Kabel:** `http://rundanzeige/box/neustart` (Meldung `0xB4`).
 - **Repeater-Suche (`funkPflegen`)**: 20 s nach jedem Verbinden und danach alle 10 min bei schwachem Empfang
   (< -70 dBm) sucht die Box (`WiFi.scanNetworks`), und ist ein anderer Zugangspunkt 8 dB staerker, verbindet sie bis
@@ -1208,4 +1214,5 @@ ueber ein ESP. Und ich bekomme eigentlich nicht viel davon mit."
   Programm zurueck, verschwindet sie. Soll ein Board wirklich die Aufgabe wechseln: alten Eintrag von Hand loeschen.
 - **Home Assistant nie anhalten oder neu starten und nie in `.storage` schreiben, ohne Max vorher zu fragen** - auch
   nicht, um einen eigenen Fehler zu reparieren (so geschehen am 15.12., Max war zu Recht veraergert).
-- 2.42.0 ist im Repo, aber **nicht in Max' Home Assistant** (braucht einen Neustart, den bestellt Max).
+- **Was Claude in Max' Home Assistant darf** (Max am 15.12.2026 abends): neu starten ja, **stoppen nie**; frei
+  entscheiden an der Schaltbox, an dieser Integration und am Max-Dashboard - alles andere in Home Assistant ist tabu.

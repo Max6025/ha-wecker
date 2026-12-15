@@ -52,6 +52,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
@@ -79,6 +80,8 @@ EREIGNIS_KOPPLUNG = "ha_wecker_box_kopplung"
 KOPPLUNG_FRISCH_S = 12.0
 # Solange (und kurz danach) kommen Meldungen auf zwei Wegen: dann nie einen aelteren Stand ueber einen neueren legen
 KOPPLUNG_ORDNEN_S = 60.0
+# So oft wird der letzte Stand der Box gemerkt (fuer einen Start von Home Assistant ohne ihr WLAN)
+BOX_MERKEN_S = 900.0
 # Bit in "lage" je Eingang, Bit in "led" je LED (wie im Sketch der Box)
 KOPPLUNG_BITS = {"hauptschalter": 0, "start": 1, "nothalt": 2}
 KOPPLUNG_LED_BITS = {"start": 0, "nothalt": 1}
@@ -142,6 +145,42 @@ class BoxCoordinator(GarageCoordinator):
         self._box_weg = False               # die Box antwortet im WLAN nicht, der Stand kommt ueber das Display
         self._box_start: float | None = None  # wann die Box gestartet ist (eigene Uhr), um Neustarts zu erkennen
         self._led_fristen: dict[str, Any] = {}
+        # Letzter Stand der Box, gemerkt fuer einen Start von Home Assistant ohne ihr WLAN (2.43.0)
+        self._speicher: Store = Store(hass, 1, f"{DOMAIN}.schaltbox_stand.{entry.entry_id}")
+        self._gemerkt_um = float("-inf")
+        self._erst_ueber_display = False    # der Stand ist nur gemerkt: die erste Meldung des Displays gilt ganz
+
+    # --- Gemerkter Stand ------------------------------------------------
+    # Am 15.12.2026 startete Home Assistant neu, waehrend die Box im WLAN nicht antwortete (ueber die Adern
+    # lief sie): der Eintrag wartete ("Einrichtung wird wiederholt"), und die Box war trotz Kabel tot - es
+    # gab keinen Stand, in den sich die Meldungen des Displays einsetzen liessen. Darum wird der letzte Stand
+    # aus dem WLAN gemerkt. Antwortet die Box beim Einrichten nicht, startet der Eintrag mit ihm: alles "nicht
+    # verfuegbar", im Anlauf - bis das Display sie meldet (dann gilt, was ueber die Adern kommt) oder ihr WLAN
+    # zurueck ist.
+
+    @callback
+    def _merken(self) -> None:
+        if time.monotonic() - self._gemerkt_um < BOX_MERKEN_S:
+            return
+        self._gemerkt_um = time.monotonic()
+        self._speicher.async_delay_save(lambda: {"stand": self.data}, 5)
+
+    async def async_aus_gemerktem_stand(self) -> bool:
+        """Die Box antwortet beim Einrichten nicht: mit dem gemerkten Stand anfangen (nur mit Kopplung)."""
+        alt = await self._speicher.async_load()
+        stand = alt.get("stand") if isinstance(alt, dict) else None
+        if not isinstance(stand, dict) or not stand.get("eingaenge"):
+            return False
+        k = stand.get("kopplung")
+        if not (isinstance(k, dict) and k.get("fassung") == 2):
+            return False                    # ohne den Weg ueber das Display kaeme nie etwas an
+        a = stand.get("anlauf")
+        # Wie die Schalter jetzt stehen, weiss niemand: im Anlauf, also "nicht verfuegbar", bis es jemand sagt
+        self.data = {**stand, "anlauf": {**(a if isinstance(a, dict) else {}), "phase": "start", "hinweis": ""}}
+        self.last_update_success = False
+        self._erst_ueber_display = True
+        self._gemerkt_um = time.monotonic()
+        return True
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -165,6 +204,8 @@ class BoxCoordinator(GarageCoordinator):
         if self._box_weg:
             _LOGGER.info("Schaltbox %s ist im WLAN wieder erreichbar", self.host)
         self._box_weg = False
+        self._erst_ueber_display = False
+        self._merken()
         return self._ordnen(daten, self._neustart_pruefen(daten))
 
     @callback
@@ -293,6 +334,10 @@ class BoxCoordinator(GarageCoordinator):
         if alt is None:
             return
         neustart = self._neustart_pruefen({"uptime_s": lauf}, alter)
+        if self._erst_ueber_display:
+            # bisher galt nur der gemerkte Stand: Zaehler und Schalter ohne Vergleich uebernehmen
+            self._erst_ueber_display = False
+            neustart = True
         neu = self._ordnen(self._aus_kopplung(alt, lage, zaehler, led, neustart), neustart)
         if neu != alt or not self.last_update_success:
             # Bewusst nicht async_set_updated_data: das stellte bei jedem Lebenszeichen die Abfrage der

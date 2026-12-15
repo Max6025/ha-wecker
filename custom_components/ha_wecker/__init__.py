@@ -277,7 +277,14 @@ async def _setup_garage(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def _setup_box(hass: HomeAssistant, entry: ConfigEntry) -> None:
     coordinator = BoxCoordinator(hass, entry)
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady:
+        # Die Box antwortet im WLAN nicht. Liest das Display sie ueber die Adern, reicht der gemerkte
+        # Stand zum Anfangen (box.py, "Gemerkter Stand") - sonst wartet der Eintrag wie bisher.
+        if not await coordinator.async_aus_gemerktem_stand():
+            raise
+        _LOGGER.info("Schaltbox %s antwortet im WLAN nicht - Start mit dem gemerkten Stand, das Display meldet sie", coordinator.host)
     hass.data[DOMAIN][entry.entry_id] = coordinator
     # Meldungen, die am Starttaster quittiert werden (quittung.py) - und die
     # Aktionen dazu, einmal fuer alle Boxen.
