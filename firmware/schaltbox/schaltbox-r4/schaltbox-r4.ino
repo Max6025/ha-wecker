@@ -16,6 +16,10 @@
     D3   Hauptschalter        Eingang, Schliesser nach GND
     D4   Not-Aus              Eingang, Schliesser nach GND
     D7   LED im Starttaster   Ausgang, HIGH (5 V) = an
+    A4   SDA  Kopplung zum runden Display (ESP32, GPIO 21), seit 1.10.0
+    A5   SCL  Kopplung zum runden Display (ESP32, GPIO 22)
+         Je 2 kOhm von A4 und A5 an 3V3 (Max, 15.12.2026). Die Box ist dort I2C-Slave (Adresse 0x42)
+         und zieht die Leitungen nur nach Masse - 5 V duerfen nie darauf, der ESP vertraegt 3,3 V.
 
   Die Eingaenge haben den internen Pull-up: offen = HIGH = aus, geschlossen =
   LOW = an, entprellt ueber ENTPRELL_MS. Eingaenge und LEDs sind getrennt:
@@ -49,6 +53,9 @@
     POST /api/matrix?punkte=<24 Hex-Zeichen>    acht Zeilen zu zwoelf Punkten,
                               je Zeile drei Hex-Zeichen, hoechstes Bit links
                               (bei allen: &dauer=<ms>, danach wieder dunkel)
+    POST /api/kopplung?an=1|0 Kopplung zum Display ein/aus (seit 1.10.0). Nach jedem Start AUS und
+                              nicht gemerkt: haengt sich die Box daran auf, kommt sie nach dem
+                              Neustart ohne sie hoch und bleibt ueber Funk erreichbar.
     POST /api/anmelden        sich sofort bei Home Assistant anmelden
     POST /api/neustart        neu starten (Antwort zuerst)
     POST /api/update?url=http://...   Update ueber Funk (seit 1.5.2): der
@@ -68,11 +75,12 @@
 #include "FspTimer.h"
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
+#include <Wire.h>
 
 #ifdef TEST_TISCH
-static const char* VERSION  = "1.9.1-tisch";
+static const char* VERSION  = "1.10.1-tisch";
 #else
-static const char* VERSION  = "1.9.1";
+static const char* VERSION  = "1.10.1";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -515,12 +523,131 @@ static int freierRam() {
   return &oben - reinterpret_cast<char*>(sbrk(0));
 }
 
+// ------------------------------------------------------------------ Kopplung zum runden Display
+//
+// Seit 1.10.0 (Max, 15.12.2026): zwei Adern zum ESP32 des Displays, I2C. Der ESP fragt, die Box antwortet
+// (Slave 0x42) - so braucht die Box dafuer keine Zeit in loop(), alles laeuft in der Unterbrechung des
+// I2C-Bausteins. Darum hier: keine Strings, kein Speicher, nur feste Puffer.
+//
+//   ESP schreibt 6 Byte:  0xB1, vier Byte Probe, Pruefsumme (XOR ueber die fuenf davor, dann ^0x5A)
+//   ESP liest 16 Byte:    0xB0, Fassung 1, Lage, Zaehler Start / Hauptschalter / Not-Aus (je 16 Bit),
+//                         die vier Probe-Byte zurueck, laufende Nummer, Pruefsumme CRC16 (2 Byte)
+//   Lage: Bit 0 Hauptschalter, 1 Starttaster, 2 Not-Aus, 3 Anlauf frei, 4 WLAN da,
+//         5 LED Starttaster leuchtet, 6 LED Not-Aus leuchtet
+//
+// In dieser Fassung wird nur gemessen, ob die Verbindung fehlerfrei laeuft; geschaltet wird darueber nichts.
+static const uint8_t KOPPEL_ADRESSE = 0x42;
+static volatile bool koppelAn = false;
+static volatile int8_t koppelWunsch = -1;            // -1 nichts, 0 aus, 1 an (aus dem HTTP-Teil, loop() fuehrt aus)
+static volatile uint32_t koppelAnfragen = 0, koppelEmpfangen = 0, koppelFehler = 0, koppelZuletzt = 0;
+static uint8_t koppelPaket[16];                      // fest: der Baustein sendet erst nach dem Rueckruf
+static volatile uint8_t koppelProbe[4] = {0, 0, 0, 0};
+static volatile uint8_t koppelNummer = 0;
+// Zum Einmessen (1.10.1): Eingangspegel "SMBus" (HIGH ab 2,2 V statt ab 3,5 V) und die eingebauten Pull-ups
+// lassen sich beim Einschalten waehlen; der letzte verworfene Rahmen wird festgehalten.
+static bool koppelSmbus = false, koppelPullup = false;
+static volatile uint8_t koppelFalsch[6] = {0, 0, 0, 0, 0, 0};
+static volatile uint8_t koppelFalschLaenge = 0;
+
+static uint16_t koppelCrc(const uint8_t* d, uint8_t n) {
+  uint16_t c = 0xFFFF;
+  for (uint8_t i = 0; i < n; i++) {
+    c ^= (uint16_t)d[i] << 8;
+    for (uint8_t b = 0; b < 8; b++) c = (c & 0x8000) ? (uint16_t)((c << 1) ^ 0x1021) : (uint16_t)(c << 1);
+  }
+  return c;
+}
+
+static void koppelAnfrage() {                        // der ESP will lesen (Unterbrechung)
+  uint8_t lage = 0;
+  if (EINGAENGE[0].an) lage |= 1;
+  if (EINGAENGE[1].an) lage |= 2;
+  if (EINGAENGE[2].an) lage |= 4;
+  if (anlaufPhase == A_FREI) lage |= 8;
+  if (wlanGemerkt) lage |= 16;
+  if (LEUCHTEN[0].live) lage |= 32;
+  if (LEUCHTEN[1].live) lage |= 64;
+  koppelPaket[0] = 0xB0;
+  koppelPaket[1] = 1;
+  koppelPaket[2] = lage;
+  const uint16_t zs = (uint16_t)EINGAENGE[1].zaehler, zh = (uint16_t)EINGAENGE[0].zaehler, zn = (uint16_t)EINGAENGE[2].zaehler;
+  koppelPaket[3] = zs >> 8; koppelPaket[4] = zs & 0xFF;
+  koppelPaket[5] = zh >> 8; koppelPaket[6] = zh & 0xFF;
+  koppelPaket[7] = zn >> 8; koppelPaket[8] = zn & 0xFF;
+  for (uint8_t i = 0; i < 4; i++) koppelPaket[9 + i] = koppelProbe[i];
+  koppelPaket[13] = koppelNummer;
+  koppelNummer = koppelNummer + 1;
+  const uint16_t c = koppelCrc(koppelPaket, 14);
+  koppelPaket[14] = c >> 8; koppelPaket[15] = c & 0xFF;
+  Wire.write(koppelPaket, sizeof(koppelPaket));
+  koppelAnfragen = koppelAnfragen + 1;
+  koppelZuletzt = millis();
+}
+
+static void koppelEmpfang(int n) {                   // der ESP hat geschrieben (Unterbrechung)
+  uint8_t d[6];
+  uint8_t i = 0;
+  while (Wire.available()) {
+    const uint8_t b = (uint8_t)Wire.read();
+    if (i < sizeof(d)) d[i] = b;
+    i++;
+  }
+  (void)n;
+  if (i != 6 || d[0] != 0xB1 || (uint8_t)(d[0] ^ d[1] ^ d[2] ^ d[3] ^ d[4] ^ 0x5A) != d[5]) {
+    koppelFehler = koppelFehler + 1;
+    koppelFalschLaenge = i;
+    for (uint8_t k = 0; k < 6; k++) koppelFalsch[k] = k < i ? d[k] : 0;
+    return;
+  }
+  for (uint8_t k = 0; k < 4; k++) koppelProbe[k] = d[1 + k];
+  koppelEmpfangen = koppelEmpfangen + 1;
+  koppelZuletzt = millis();
+}
+
+// aus loop(): ein Wunsch aus dem HTTP-Teil wird hier ausgefuehrt, nie in der Anfrage selbst
+static void koppelPflegen() {
+  if (koppelWunsch < 0) return;
+  const bool an = koppelWunsch == 1;
+  koppelWunsch = -1;
+  if (an == koppelAn) return;
+  if (an) {
+    koppelAnfragen = koppelEmpfangen = koppelFehler = 0;
+    Wire.onRequest(koppelAnfrage);
+    Wire.onReceive(koppelEmpfang);
+    Wire.begin(KOPPEL_ADRESSE);
+    // Die Bibliothek schaltet die eingebauten Pull-ups ein - die gehen nach 5 V. Wieder aus: die
+    // Leitungen haengen ueber 2 kOhm an 3,3 V, mehr soll der ESP nicht sehen.
+    if (!koppelPullup) {
+      R_IOPORT_PinCfg(&g_ioport_ctrl, g_pin_cfg[WIRE_SDA_PIN].pin, (uint32_t)(IOPORT_CFG_DRIVE_MID | IOPORT_CFG_PERIPHERAL_PIN | IOPORT_PERIPHERAL_IIC));
+      R_IOPORT_PinCfg(&g_ioport_ctrl, g_pin_cfg[WIRE_SCL_PIN].pin, (uint32_t)(IOPORT_CFG_DRIVE_MID | IOPORT_CFG_PERIPHERAL_PIN | IOPORT_PERIPHERAL_IIC));
+    }
+    // A4/A5 haengen am I2C-Baustein 1. "SMBus" stellt seine Eingaenge auf die niedrigere Schwelle.
+    R_IIC1->ICMR3_b.SMBS = koppelSmbus ? 1 : 0;
+    koppelAn = true;
+    Serial.println("Kopplung: an (I2C-Slave 0x42 an A4/A5)");
+  } else {
+    Wire.end();
+    // end() laesst die Pull-ups nach 5 V an: auch hier aus, die Pins sind dann schlichte Eingaenge
+    R_IOPORT_PinCfg(&g_ioport_ctrl, g_pin_cfg[WIRE_SDA_PIN].pin, (uint32_t)IOPORT_CFG_PORT_DIRECTION_INPUT);
+    R_IOPORT_PinCfg(&g_ioport_ctrl, g_pin_cfg[WIRE_SCL_PIN].pin, (uint32_t)IOPORT_CFG_PORT_DIRECTION_INPUT);
+    koppelAn = false;
+    Serial.println("Kopplung: aus");
+  }
+}
+
+// Ruhepegel der beiden Leitungen in mV (nur bei ausgeschalteter Kopplung): zeigt, woran die Widerstaende haengen
+static int koppelPegelMv(uint8_t pin) {
+  const int roh = analogRead(pin);
+  R_IOPORT_PinCfg(&g_ioport_ctrl, g_pin_cfg[pin].pin, (uint32_t)IOPORT_CFG_PORT_DIRECTION_INPUT);
+  return (int)((long)roh * 5000L / 1023L);
+}
+
 // Was nach aussen gilt: immer der echte Stand. Im Anlauf blendet Home Assistant ihn aus (Phase steht dabei).
 static bool gemeldet(uint8_t i) { return EINGAENGE[i].an; }
 
 static String stateJson() {
   String s;
-  s.reserve(1650);
+  s.reserve(1780);
   s += "{\"name\":\"Schaltbox\",\"typ\":\"box\",\"version\":\"" + String(VERSION) + "\"";
   s += ",\"board\":\"" + String(BOARD) + "\"";
   static char puffer[20] = "";
@@ -554,6 +681,9 @@ static String stateJson() {
   }
   s += ",\"tempo\":" + String(matrixTempo) + ",\"befristet\":" + String(matrixBefristet ? "true" : "false") + "}";
   s += ",\"ram_frei\":" + String(freierRam());
+  s += ",\"kopplung\":{\"an\":" + String(koppelAn ? "true" : "false") + ",\"anfragen\":" + String(koppelAnfragen)
+       + ",\"empfangen\":" + String(koppelEmpfangen) + ",\"fehler\":" + String(koppelFehler)
+       + ",\"vor_ms\":" + String(koppelAn && (koppelAnfragen || koppelEmpfangen) ? (uint32_t)(millis() - koppelZuletzt) : 0) + "}";
   s += ",\"start_grund\":" + jsonText(startGrund);
   s += ",\"wlan_verbindungen\":" + String(wlanVerbindungen);
   s += ",\"wlan_versuche\":" + String(wlanVersuche);
@@ -1136,6 +1266,18 @@ static void httpBedienen() {
     } else {
       sendeJson(c, 400, "{\"ok\":false,\"fehler\":\"matrix\"}");
     }
+  } else if (pfad == "/api/kopplung" && methode == "POST") {
+    if (argWert(ziel, "smbus").length()) koppelSmbus = wahr(argWert(ziel, "smbus"));
+    if (argWert(ziel, "pullup").length()) koppelPullup = wahr(argWert(ziel, "pullup"));
+    if (argWert(ziel, "an").length()) koppelWunsch = wahr(argWert(ziel, "an")) ? 1 : 0;
+    String a = String("{\"ok\":true,\"kopplung\":") + (koppelWunsch == 1 || (koppelWunsch < 0 && koppelAn) ? "true" : "false");
+    a += ",\"smbus\":" + String(koppelSmbus ? "true" : "false") + ",\"pullup\":" + String(koppelPullup ? "true" : "false");
+    if (koppelAn) a += ",\"icmr3\":" + String((unsigned)R_IIC1->ICMR3);
+    else if (koppelWunsch < 0) a += ",\"a4_mv\":" + String(koppelPegelMv(A4)) + ",\"a5_mv\":" + String(koppelPegelMv(A5));
+    char hex[16];
+    snprintf(hex, sizeof(hex), "%02X%02X%02X%02X%02X%02X", koppelFalsch[0], koppelFalsch[1], koppelFalsch[2], koppelFalsch[3], koppelFalsch[4], koppelFalsch[5]);
+    a += ",\"falsch\":\"" + String(hex) + "\",\"falsch_laenge\":" + String(koppelFalschLaenge) + "}";
+    sendeJson(c, 200, a);
   } else if (pfad == "/api/anmelden") {
     anmeldungZuletzt = 0;
     anmeldungFruehestens = 0;
@@ -1333,6 +1475,7 @@ void loop() {
   static uint32_t anlaufZuletzt = 0;
   if (anlaufPhase != A_FREI && (uint32_t)(millis() - anlaufZuletzt) >= 200) { anlaufZuletzt = millis(); anlaufPflegen(); }
   matrixZeigen();
+  koppelPflegen();
   schleifeMessen(millis() - anfang);
 
   // 1,5 s Vorlauf: so lange geht die Meldung "Update laeuft" noch hinaus (danach blockiert das Laden)

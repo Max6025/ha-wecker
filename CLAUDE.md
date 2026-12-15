@@ -1060,3 +1060,26 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   ueberall falsch, keine Frage nach Befehlen. **Nicht geprueft:** das Samsung-Handy, der Weg ueber das Internet,
   wie die Entitaeten in Max' Home Assistant aussehen, solange die App 2.14 dort noch nicht installiert ist
   (bis dahin "nicht verfuegbar").
+
+## Kopplung Schaltbox <-> Display ueber zwei Adern (R4-Sketch 1.10.1, Rundanzeige 2.20.1, 15.12.2026)
+
+- **Bisher nur ein Verbindungstest, keine Funktion.** Der Arduino ist I2C-Slave `0x42` an A4 (SDA) / A5 (SCL),
+  der Display-ESP32 Master an GPIO 21 / 22, je 2 kOhm an 3V3, Masse gemeinsam (Schaltbild:
+  `~/projekte/rundanzeige/entwurf/kopplung-schaltbild.svg`). Das Protokoll (6 Byte hin, 16 Byte zurueck mit
+  Schalterlage, Zaehlern, Echo und CRC16) steht im Sketch beim Block "Kopplung".
+- **Nach jedem Start aus und nicht gemerkt**, auf beiden Seiten: Box `POST /api/kopplung?an=1&smbus=1`,
+  Display `GET /kopplung?an=1`. Haengt sich eines auf, kommt es nach dem Neustart ohne Kopplung hoch und
+  bleibt per Funk erreichbar. Erst aendern, wenn die eigentliche Funktion gebaut und am Geraet geprueft ist.
+- **Ohne `smbus=1` geht es nicht - gemessen, nicht vermutet.** Die Leitungen ruhen auf 3,2 V, der RA4M1 an 5 V
+  will am I2C-Eingang rund 3,5 V fuer HIGH: 196 von 198 Runden scheiterten (Adresse nicht bestaetigt).
+  `R_IIC1->ICMR3_b.SMBS = 1` stellt die Eingaenge auf die SMBus-Schwelle; damit 9709 Runden in gut acht
+  Minuten ohne einen Fehler (beide Seiten gezaehlt), Runde hoechstens 20 ms. Das Bit **nach** `Wire.begin()`
+  setzen, sonst ueberschreibt die Einrichtung es.
+- **Die eingebauten Pull-ups bleiben aus** (`Wire.begin()` schaltet sie ein, sie ziehen nach 5 V und laegen
+  ueber die 2 kOhm am 3,3-V-Netz des ESP): danach `R_IOPORT_PinCfg(...)` ohne Pull-up, wie im Sketch.
+- **`Wire.write(puffer, n)` im Slave uebergibt nur den Zeiger** - der Puffer muss statisch sein; die Rueckrufe
+  laufen in der Unterbrechung, also dort keine Strings und kein Netz.
+- `POST /api/kopplung` ohne Angaben meldet bei ausgeschalteter Kopplung die Ruhepegel `a4_mv`/`a5_mv` und
+  den letzten verworfenen Rahmen - zum Einmessen nach einem Umbau.
+- Das Funk-Update der Box dauerte am 15.12. einmal 78 s und einmal mehrere Minuten (WLAN -87 dBm); das
+  Werkzeug meldete "Zeit abgelaufen", die Box kam danach von selbst mit der neuen Fassung.
