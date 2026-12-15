@@ -158,6 +158,83 @@
           "weg": "Lost",
           "tuer": "Door open"
         }
+      },
+      "timer": {
+        "name": "Timer",
+        "state": {
+          "bereit": "Ready",
+          "laeuft": "Running",
+          "angehalten": "Paused",
+          "abgelaufen": "Finished"
+        }
+      },
+      "timer_restzeit": {
+        "name": "Timer remaining"
+      },
+      "timer_dauer": {
+        "name": "Timer duration"
+      },
+      "timer_nachlauf": {
+        "name": "Timer overrun"
+      },
+      "timer_ende": {
+        "name": "Timer end"
+      },
+      "timer_gestartet": {
+        "name": "Timer started"
+      },
+      "timer_gestoppt": {
+        "name": "Timer stopped"
+      },
+      "timer_ereignis": {
+        "name": "Timer last event",
+        "state": {
+          "gestartet": "Started",
+          "nochmal": "Started again",
+          "angehalten": "Paused",
+          "fortgesetzt": "Resumed",
+          "abgelaufen": "Finished",
+          "gestoppt": "Stopped",
+          "abgebrochen": "Reset",
+          "vom_wecker_abgeloest": "Replaced by an alarm",
+          "verpasst": "Missed"
+        }
+      },
+      "stoppuhr": {
+        "name": "Stopwatch",
+        "state": {
+          "bereit": "Ready",
+          "laeuft": "Running",
+          "angehalten": "Paused"
+        }
+      },
+      "stoppuhr_zeit": {
+        "name": "Stopwatch time"
+      },
+      "stoppuhr_runden": {
+        "name": "Stopwatch laps"
+      },
+      "stoppuhr_runde": {
+        "name": "Stopwatch current lap"
+      },
+      "stoppuhr_gestartet": {
+        "name": "Stopwatch started"
+      },
+      "stoppuhr_angehalten": {
+        "name": "Stopwatch paused"
+      },
+      "stoppuhr_fortgesetzt": {
+        "name": "Stopwatch resumed"
+      },
+      "stoppuhr_ereignis": {
+        "name": "Stopwatch last event",
+        "state": {
+          "gestartet": "Started",
+          "angehalten": "Paused",
+          "fortgesetzt": "Resumed",
+          "runde": "Lap",
+          "zurueckgesetzt": "Reset"
+        }
       }
     },
     "select": {
@@ -176,6 +253,17 @@
           "smiley": "Smiley",
           "voll": "Alles an"
         }
+      }
+    },
+    "binary_sensor": {
+      "timer_laeuft": {
+        "name": "Timer running"
+      },
+      "timer_abgelaufen": {
+        "name": "Timer finished"
+      },
+      "stoppuhr_laeuft": {
+        "name": "Stopwatch running"
       }
     }
   },

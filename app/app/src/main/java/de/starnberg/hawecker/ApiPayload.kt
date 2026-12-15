@@ -147,10 +147,19 @@ object ApiPayload {
         }
         root.put("kategorien", kats)
 
+        // Stoppuhr und Timer (seit 2.14, api_version 4). Der Timer steht bewusst
+        // NICHT in "ringing": Home Assistant soll ihn sehen, aber keinen
+        // Weckablauf fahren (Kurzzeit.kt).
+        root.put("timer", Kurzzeit.haJson(ctx))
+        root.put("stoppuhr", Kurzzeit.stoppuhrJson(ctx))
+
         root.put("prewarn_minutes", Prefs.prewarnMinutes(ctx))
         root.put("device_time", iso(now))
+        // Uhr des Handys in Millisekunden: daran gleicht Home Assistant die
+        // Zeitpunkte von Stoppuhr und Timer mit seiner eigenen Uhr ab
+        root.put("device_ts", now)
         root.put("timezone", TimeZone.getDefault().id)
-        root.put("api_version", 3)
+        root.put("api_version", 4)
         return root
     }
 }

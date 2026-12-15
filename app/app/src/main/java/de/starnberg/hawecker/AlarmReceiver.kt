@@ -90,6 +90,9 @@ class AlarmReceiver : BroadcastReceiver() {
                     RingState.ringingSince = System.currentTimeMillis()
                     RingService.start(ctx, TIMER_ID)
                     if (wl.isHeld) runCatching { wl.release() }
+                    // Home Assistant sieht "abgelaufen" - als Timer, nicht als klingelnden Wecker
+                    HaPush.pushAsync(ctx, pending)
+                    return
                 }
                 runCatching { pending.finish() }
                 return
@@ -102,7 +105,7 @@ class AlarmReceiver : BroadcastReceiver() {
                     ACTION_TIMER_PAUSE -> Kurzzeit.pause(ctx)
                     else -> Kurzzeit.weiter(ctx)
                 }
-                runCatching { pending.finish() }
+                HaPush.pushAsync(ctx, pending)
                 return
             }
 

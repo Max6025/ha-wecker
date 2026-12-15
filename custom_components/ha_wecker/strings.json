@@ -139,6 +139,83 @@
           "kein_strom": "Kein Strom",
           "aus": "Aus"
         }
+      },
+      "timer": {
+        "name": "Timer",
+        "state": {
+          "bereit": "Bereit",
+          "laeuft": "Läuft",
+          "angehalten": "Angehalten",
+          "abgelaufen": "Abgelaufen"
+        }
+      },
+      "timer_restzeit": {
+        "name": "Timer Restzeit"
+      },
+      "timer_dauer": {
+        "name": "Timer Dauer"
+      },
+      "timer_nachlauf": {
+        "name": "Timer Nachlauf"
+      },
+      "timer_ende": {
+        "name": "Timer Ende"
+      },
+      "timer_gestartet": {
+        "name": "Timer gestartet"
+      },
+      "timer_gestoppt": {
+        "name": "Timer gestoppt"
+      },
+      "timer_ereignis": {
+        "name": "Timer letztes Ereignis",
+        "state": {
+          "gestartet": "Gestartet",
+          "nochmal": "Nochmal gestartet",
+          "angehalten": "Angehalten",
+          "fortgesetzt": "Fortgesetzt",
+          "abgelaufen": "Abgelaufen",
+          "gestoppt": "Gestoppt",
+          "abgebrochen": "Zurückgesetzt",
+          "vom_wecker_abgeloest": "Vom Wecker abgelöst",
+          "verpasst": "Verpasst"
+        }
+      },
+      "stoppuhr": {
+        "name": "Stoppuhr",
+        "state": {
+          "bereit": "Bereit",
+          "laeuft": "Läuft",
+          "angehalten": "Angehalten"
+        }
+      },
+      "stoppuhr_zeit": {
+        "name": "Stoppuhr Zeit"
+      },
+      "stoppuhr_runden": {
+        "name": "Stoppuhr Runden"
+      },
+      "stoppuhr_runde": {
+        "name": "Stoppuhr laufende Runde"
+      },
+      "stoppuhr_gestartet": {
+        "name": "Stoppuhr gestartet"
+      },
+      "stoppuhr_angehalten": {
+        "name": "Stoppuhr angehalten"
+      },
+      "stoppuhr_fortgesetzt": {
+        "name": "Stoppuhr fortgesetzt"
+      },
+      "stoppuhr_ereignis": {
+        "name": "Stoppuhr letztes Ereignis",
+        "state": {
+          "gestartet": "Gestartet",
+          "angehalten": "Angehalten",
+          "fortgesetzt": "Fortgesetzt",
+          "runde": "Runde",
+          "zurueckgesetzt": "Zurückgesetzt"
+        }
       }
     },
     "select": {
@@ -157,6 +234,17 @@
           "smiley": "Smiley",
           "voll": "Alles an"
         }
+      }
+    },
+    "binary_sensor": {
+      "timer_laeuft": {
+        "name": "Timer läuft"
+      },
+      "timer_abgelaufen": {
+        "name": "Timer abgelaufen"
+      },
+      "stoppuhr_laeuft": {
+        "name": "Stoppuhr läuft"
       }
     }
   },

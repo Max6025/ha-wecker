@@ -89,25 +89,38 @@ class UiBridge(private val act: MainActivity) {
     @JavascriptInterface
     fun timerStarten(sekunden: Int): String {
         Kurzzeit.starten(ctx, sekunden)
+        HaPush.pushAsync(ctx)
         return Kurzzeit.json(ctx)
     }
 
     @JavascriptInterface
     fun timerPause(): String {
         Kurzzeit.pause(ctx)
+        HaPush.pushAsync(ctx)
         return Kurzzeit.json(ctx)
     }
 
     @JavascriptInterface
     fun timerWeiter(): String {
         Kurzzeit.weiter(ctx)
+        HaPush.pushAsync(ctx)
         return Kurzzeit.json(ctx)
     }
 
     @JavascriptInterface
     fun timerAbbrechen(): String {
         Kurzzeit.beenden(ctx)
+        HaPush.pushAsync(ctx)
         return Kurzzeit.json(ctx)
+    }
+
+    /**
+     * Stand der Stoppuhr aus der Seite (sie laeuft dort): ablegen und an Home
+     * Assistant melden, wenn er sich geaendert hat.
+     */
+    @JavascriptInterface
+    fun stoppuhrMelden(json: String) {
+        if (Kurzzeit.stoppuhrSetzen(ctx, json)) HaPush.pushAsync(ctx)
     }
 
     @JavascriptInterface

@@ -1008,8 +1008,9 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   sonst stuende das Timer-Ende im System als „naechster Wecker" (Sperrbildschirm, Sensor der HA-App).
 - **Klingeln geht ueber den Weckruf** mit der kuenstlichen ID `TIMER_ID = -98`: `RingService`, `RingPlayer`
   (Standard-Weckton), `RingActivity` mit ring.html im Timer-Zustand (Zeit laeuft ins Minus, „Nochmal" statt
-  Schlummern). Die ID ist negativ, damit Home Assistant nichts erfaehrt: kein `ringing`, kein Push, keine
-  Frage nach Befehlen (`if (!timer)` in `RingService`). Beendet wird ueber `ACTION_TIMER_STOP`, nie ueber
+  Schlummern). Die ID ist negativ, damit er nie als klingelnder Wecker gilt: kein `ringing`, keine
+  Frage nach Befehlen (`if (!timer)` in `RingService`). Seit 2.14 sieht Home Assistant ihn trotzdem - als
+  eigenen Block, siehe den naechsten Abschnitt. Beendet wird ueber `ACTION_TIMER_STOP`, nie ueber
   `ACTION_DISMISS` - sonst bliebe der Stand auf „fertig".
 - **Wecker vor Timer.** Laeuft der Timer ab, waehrend ein Wecker klingelt, wartet er (alle 10 s neu) und
   klingelt danach; klingelt der Timer und ein Wecker kommt, uebernimmt der Wecker (`Kurzzeit.verdraengt`,
@@ -1027,3 +1028,35 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   je nach Seite woanders.
 - Bei entsperrtem Handy legt Android (Emulator, API 34) den Hinweis oben ueber die Weckruf-Seite - beim
   Wecker genauso wie beim Timer; das war schon vor 2.13 so.
+
+## Stoppuhr und Timer in Home Assistant (App 2.14, Integration 2.39.0, 15.12.2026)
+
+- **Zwei Bloecke im gewohnten Rumpf**, `timer` und `stoppuhr`, dazu `device_ts` (`api_version` 4). Darin stehen
+  nur Zeitpunkte; gemeldet wird bei jedem Ereignis (Start, Pause, Weiter, Runde, abgelaufen, gestoppt,
+  Nochmal, abgebrochen, zurueckgesetzt), nie im Takt - die Regel "kein Hintergrunddienst" gilt weiter.
+  Restzeit, Nachlauf und laufende Zeit zaehlt Home Assistant selbst (`kurzzeit.py`, Sekundentakt nur solange
+  etwas laeuft; die Stoppuhr nach einer Stunde alle 10 s, der Nachlauf hoechstens 30 min).
+- **Ein abgelaufener Timer ist kein Weckruf und bleibt es** (Max am 15.12.2026: "erstmal noch nicht irgendein
+  Alarm an der Signalsaeule"). `ringing` bleibt falsch; `test_abgelaufener_timer_ist_kein_weckruf` haelt fest,
+  dass weder Licht noch Saeule noch das Protokoll des Weckablaufs etwas davon merken. Nicht ungefragt an den
+  Weckablauf haengen - wer etwas will, nimmt `binary_sensor … Timer abgelaufen` in einer eigenen Automation.
+- **Die Uhren werden abgeglichen:** `versatz_ms` = Empfangszeit in Home Assistant minus `device_ts`. Alle
+  Zeitpunkte der App gehen durch `zeitpunkt()`; nie einen `…_ts` roh mit der Uhr von Home Assistant vergleichen.
+- **Die Stoppuhr lebt weiter in der Seite.** `swSichern(ereignis)` legt ihren Stand ueber
+  `Android.stoppuhrMelden(json)` im Backend ab (`Kurzzeit.stoppuhrSetzen`, Einstellungsdatei `hawecker_timer`,
+  Schluessel `stoppuhr`); gemeldet wird nur, wenn er sich geaendert hat. Die Zeitpunkte `beginn`, `halt`,
+  `weiter`, `zurueck` und je Runde `um` gibt es nur fuer Home Assistant - die Anzeige braucht sie nicht.
+- **`HaPush` verschluckt nichts mehr.** Frueher fiel eine Meldung weg, wenn gerade eine unterwegs war (`busy`);
+  jetzt wird danach noch einmal gesendet (`nochmal`, die wartenden `PendingResult` werden erst dann
+  freigegeben). Im Emulator gemessen: drei Runden in 0,5 s kamen alle an. Der Rumpf wird beim Senden gebaut,
+  `device_ts` ist also immer frisch.
+- **Der Timer meldet aus dem Empfaenger** (`AlarmReceiver`: abgelaufen, Stopp/Nochmal/Pause/Weiter aus der
+  Benachrichtigung und von der Weckruf-Seite) und aus der Bruecke (`UiBridge.timer…`). `Kurzzeit.schreiben`
+  haelt mit jedem `ereignis` die Zeitpunkte fest; "gestoppt" = klingelte und wurde abgeschaltet (mit
+  `nachlauf_ms`), "abgebrochen" = lief noch (in Home Assistant "Zurueckgesetzt").
+- **Im Emulator gegen einen Test-Webhook geprueft** (Debug-Bau, `ha_adresse` = `http://10.0.2.2:<port>` in
+  `hawecker_prefs.xml`): Stoppuhr mit Runden, Pause, Weiter, Zuruecksetzen; Timer mit Pause/Weiter, Ablauf bei
+  offener und bei beendeter App, Nochmal, Abbrechen, Stopp am Schieber (Nachlauf 12,4 s). `ringing` blieb
+  ueberall falsch, keine Frage nach Befehlen. **Nicht geprueft:** das Samsung-Handy, der Weg ueber das Internet,
+  wie die Entitaeten in Max' Home Assistant aussehen, solange die App 2.14 dort noch nicht installiert ist
+  (bis dahin "nicht verfuegbar").

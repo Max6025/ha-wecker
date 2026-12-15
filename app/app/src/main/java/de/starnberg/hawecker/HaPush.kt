@@ -12,7 +12,7 @@ import java.util.Locale
 import org.json.JSONObject
 
 /**
- * Meldet den Weckerstand an Home Assistant - per Webhook, rein ereignisgesteuert.
+ * Meldet den Stand von Weckern, Stoppuhr und Timer an Home Assistant - per Webhook, rein ereignisgesteuert.
  *
  * Kein Dienst, kein Intervall, kein Hintergrundbetrieb: gesendet wird nur,
  * wenn sich wirklich etwas aendert (Wecker angelegt, geaendert, geschaltet,
@@ -26,8 +26,11 @@ import org.json.JSONObject
  */
 object HaPush {
 
-    @Volatile
+    private val lock = Any()
     private var busy = false
+    /** Waehrend des Versands hat sich wieder etwas geaendert: danach gleich noch einmal senden. */
+    private var nochmal = false
+    private val wartende = ArrayList<BroadcastReceiver.PendingResult>()
 
     fun configured(ctx: Context): Boolean {
         val url = Prefs.webhookUrl(ctx)
@@ -43,24 +46,48 @@ object HaPush {
         pending: BroadcastReceiver.PendingResult? = null
     ) {
         val app = ctx.applicationContext
-        if (!configured(app) || busy) {
+        if (!configured(app)) {
             runCatching { pending?.finish() }
             return
         }
-        busy = true
+        // Laeuft schon ein Versand, wird danach noch einmal gesendet. Frueher fiel
+        // die zweite Meldung weg - bei Stoppuhr und Timer folgen Aenderungen aber
+        // dicht aufeinander (Runde, Runde, Stopp), und die letzte muss ankommen.
+        synchronized(lock) {
+            if (busy) {
+                nochmal = true
+                pending?.let { wartende.add(it) }
+                return
+            }
+            busy = true
+        }
         Thread {
+            val fertig = ArrayList<BroadcastReceiver.PendingResult>()
+            pending?.let { fertig.add(it) }
             try {
-                val ok = send(app)
-                if (ok) {
-                    AlarmScheduler.cancelPushRetry(app)
-                } else {
-                    AlarmScheduler.schedulePushRetry(app)
+                while (true) {
+                    val ok = runCatching { send(app) }.getOrDefault(false)
+                    runCatching {
+                        if (ok) AlarmScheduler.cancelPushRetry(app) else AlarmScheduler.schedulePushRetry(app)
+                    }
+                    val weiter = synchronized(lock) {
+                        fertig.addAll(wartende)
+                        wartende.clear()
+                        // nach einem Fehlschlag nicht gleich wieder: der Wiederholungsversuch ist geplant
+                        val w = nochmal && ok
+                        nochmal = false
+                        if (!w) busy = false
+                        w
+                    }
+                    if (!weiter) break
                 }
-            } catch (_: Exception) {
-                runCatching { AlarmScheduler.schedulePushRetry(app) }
             } finally {
-                busy = false
-                runCatching { pending?.finish() }
+                synchronized(lock) {
+                    busy = false
+                    fertig.addAll(wartende)
+                    wartende.clear()
+                }
+                fertig.forEach { runCatching { it.finish() } }
             }
         }.apply { isDaemon = true; name = "hawecker-push" }.start()
     }

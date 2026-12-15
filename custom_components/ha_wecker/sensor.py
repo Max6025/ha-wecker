@@ -22,6 +22,7 @@ from .const import DOMAIN
 from .drucker import LAGE_ALLE, LAGE_TEXT
 from .entity import GarageEntity, SaeuleEntity, WeckerEntity
 from .kalender import KalenderCoordinator, entitaeten as kalender_entitaeten
+from .kurzzeit import entitaeten as kurzzeit_entitaeten
 from .garage import AMPEL_ALLE, GarageCoordinator
 from .saeule import SaeuleCoordinator
 
@@ -75,6 +76,8 @@ async def async_setup_entry(
             ActiveCountSensor(data),
             LastSeenSensor(data),
             WebhookSensor(data),
+            # Stoppuhr und Timer der App (kurzzeit.py)
+            *kurzzeit_entitaeten(data, "sensor"),
         ]
     )
 

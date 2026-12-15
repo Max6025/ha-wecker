@@ -100,7 +100,8 @@ ha-wecker/
 - Abgelaufen klingelt der Timer wie ein Weckruf (Vollbild, auch bei geschlossener App und dunklem
   Bildschirm, Standard-Weckton): die Zeit laeuft ins Minus, bis man schiebt; „Nochmal" startet
   dieselbe Dauer. Solange er laeuft, steht er als stille Benachrichtigung mit Countdown oben
-- Home Assistant erfaehrt vom Timer nichts (kein `ringing`, kein Weckablauf)
+- Beide stehen seit 2.14 in Home Assistant (Abschnitt 5d) - der abgelaufene Timer aber nie als
+  klingelnder Wecker: kein `ringing`, kein Weckablauf, nichts an der Signalsaeule
 
 **Home Assistant**
 - Meldet **alle** Wecker per Webhook, mit `enabled: true/false` – also auch die
@@ -177,6 +178,38 @@ Die Release-APK wird mit dem Debug-Key signiert und ist direkt installierbar.
 Dazu seit App 1.6 (`api_version` 2) ein Block `sleep` mit `enabled`, `active`,
 `start`, `end`, `days_mask`, `next_start`, `next_end`, `remaining_minutes`, sowie
 `sleep_active` und `prewarn_minutes` auf oberster Ebene.
+
+Seit App 2.14 (`api_version` 4) dazu `device_ts` (Uhr des Handys in Millisekunden) und zwei Bloecke.
+Alle Zeitpunkte darin sind Millisekunden nach der Uhr des Handys oder `null`:
+
+```json
+"timer": {
+  "zustand": "laeuft",            // neu | laeuft | pause | fertig (= klingelt)
+  "dauer_s": 300,                 // worauf er gestellt wurde
+  "ende_ts": 1797331500000,       // nur solange er laeuft oder klingelt
+  "rest_ms": 287400,              // beim Senden; angehalten bleibt es stehen
+  "gestartet_ts": 1797331200000, "angehalten_ts": null, "fortgesetzt_ts": null,
+  "abgelaufen_ts": null, "gestoppt_ts": null,
+  "nachlauf_ms": 0,               // wie lange er geklingelt hat, bis abgeschaltet wurde
+  "ereignis": "gestartet",        // gestartet | nochmal | angehalten | fortgesetzt | abgelaufen |
+                                  // gestoppt | abgebrochen | vom_wecker_abgeloest | verpasst
+  "ereignis_ts": 1797331200000,
+  "zuletzt_s": [300, 60]
+},
+"stoppuhr": {
+  "zustand": "laeuft",            // bereit | laeuft | angehalten
+  "summe_ms": 42000,              // gelaufen bis zum letzten Start; laeuft sie, kommt die Zeit seit seit_ts dazu
+  "seit_ts": 1797331242000,
+  "gestartet_ts": 1797331200000, "angehalten_ts": 1797331230000,
+  "fortgesetzt_ts": 1797331242000, "zurueckgesetzt_ts": null,
+  "ereignis": "runde",            // gestartet | angehalten | fortgesetzt | runde | zurueckgesetzt
+  "ereignis_ts": 1797331260000,
+  "runden": [{"nr": 1, "zeit_ms": 30000, "gesamt_ms": 30000, "ts": 1797331230000}]
+}
+```
+
+Gemeldet wird wie bei den Weckern nur, wenn etwas passiert - nie im Takt. `ringing` bleibt beim
+abgelaufenen Timer `false`.
 
 Jeder Eintrag in `alarms` hat: `id`, `name`, `label`, `time`, `hour`, `minute`,
 `enabled`, `repeating`, `days_mask`, `days_label`, `days`, `vibrate`,
@@ -321,6 +354,33 @@ Im Normalbetrieb zeigt die App nichts an und hat keine Daueranzeige. Ausnahmen:
 - **Weckruf**: Vollbild plus Benachrichtigung, solange er laeuft.
 
 ---
+
+## 5d. Stoppuhr und Timer in Home Assistant (App 2.14, Integration 2.39.0)
+
+Am Geraet des Weckers haengen dafuer eigene Entitaeten (`<wecker>` ist der Name des Eintrags):
+
+| Entitaet | Bedeutung |
+|---|---|
+| `sensor.<wecker>_timer` | Bereit, Laeuft, Angehalten, Abgelaufen. Attribute: `dauer`, `endet_um`, `gestartet_um`, `angehalten_um`, `fortgesetzt_um`, `abgelaufen_um`, `gestoppt_um`, `zurueckgesetzt`, `letztes_ereignis`, `zuletzt` |
+| `sensor.<wecker>_timer_restzeit` | Sekunden bis zum Ende, zaehlt im Sekundentakt herunter (Attribute `text` "04:30", `prozent_uebrig`) |
+| `sensor.<wecker>_timer_dauer` | worauf der Timer gestellt wurde, in Sekunden |
+| `sensor.<wecker>_timer_ende`, `…_timer_gestartet`, `…_timer_gestoppt` | Zeitpunkte |
+| `sensor.<wecker>_timer_nachlauf` | Sekunden seit dem Ablauf; zaehlt, solange er klingelt, und bleibt nach dem Abschalten stehen |
+| `sensor.<wecker>_timer_letztes_ereignis` | Gestartet, Angehalten, Fortgesetzt, Abgelaufen, Gestoppt, Zurueckgesetzt (`abgebrochen`) … mit `um` |
+| `binary_sensor.<wecker>_timer_lauft`, `…_timer_abgelaufen` | laeuft gerade / klingelt gerade |
+| `sensor.<wecker>_stoppuhr` | Bereit, Laeuft, Angehalten. Attribute: `gestartet_um`, `angehalten_um`, `fortgesetzt_um`, `zurueckgesetzt_um`, `letztes_ereignis`, `runden_anzahl` |
+| `sensor.<wecker>_stoppuhr_zeit` | die Zeit in Sekunden, zaehlt im Lauf mit; angehalten auf die Hundertstel genau (Attribut `text`) |
+| `sensor.<wecker>_stoppuhr_runden` | Anzahl; Attribut `runden` mit `nr`, `zeit`, `gesamt`, `um` (die letzten 60), `letzte_runde` |
+| `sensor.<wecker>_stoppuhr_laufende_runde` | Zeit seit der letzten Rundenmarke |
+| `sensor.<wecker>_stoppuhr_gestartet`, `…_angehalten`, `…_fortgesetzt` | Zeitpunkte |
+| `sensor.<wecker>_stoppuhr_letztes_ereignis`, `binary_sensor.<wecker>_stoppuhr_lauft` | |
+
+Die App schickt nur Zeitpunkte, wenn etwas passiert; gezaehlt wird in Home Assistant (die Uhren von
+Handy und Home Assistant gleicht `device_ts` ab). Laeuft die Stoppuhr laenger als eine Stunde, zaehlt
+die Anzeige nur noch alle zehn Sekunden weiter.
+
+**Ein abgelaufener Timer loest nichts aus** - kein Weckablauf, kein Licht, nichts an der Signalsaeule.
+Wer das spaeter will, haengt eine eigene Automation an `binary_sensor.<wecker>_timer_abgelaufen`.
 
 ## 6. Signalsaeule (Raspberry Pi Pico W, frueher Arduino UNO R4 WiFi)
 

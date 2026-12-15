@@ -687,7 +687,9 @@ function klickTon(){
 /* ===================== Stoppuhr und Timer (seit 2.13) ===================== */
 /* Zeiten haengen an der Uhr, nicht an einem Zaehler: Stoppuhr und Timer laufen
    weiter, waehrend eine andere Seite offen oder die App zu ist.
-   Die Stoppuhr lebt nur in der Seite (gemerkt im localStorage). Der Timer liegt
+   Die Stoppuhr lebt nur in der Seite (gemerkt im localStorage); ihren Stand
+   legt sie bei jeder Aenderung im Backend ab, das ihn an Home Assistant meldet
+   (seit 2.14, Kurzzeit.kt). Der Timer liegt
    im Backend (Kurzzeit.kt), denn er muss auch bei geschlossener App klingeln;
    abgelaufen oeffnet Android die Weckruf-Seite (ring.html), nicht diese hier. */
 function zeitTeile(ms){
@@ -725,8 +727,17 @@ striche($("#sw-striche")); striche($("#tm-striche"));
 /* seit = Uhrzeit des letzten Starts, summe = davor gelaufene Zeit; so ueberlebt
    der Lauf auch, wenn Android die Seite im Hintergrund wegraeumt. */
 var SW={laeuft:false,seit:0,summe:0,runden:[]};
+/* Fuer Home Assistant: wann zuerst gestartet (beginn), angehalten (halt),
+   fortgesetzt (weiter), zurueckgesetzt (zurueck), und was zuletzt passiert ist. */
+var SW_ZEITEN=["beginn","halt","weiter","zurueck","ereignisUm"];
+SW_ZEITEN.forEach(function(k){ SW[k]=0 }); SW.ereignis="";
 var SW_MERKER="hawecker_stoppuhr";
-function swSichern(){ try{ localStorage.setItem(SW_MERKER,JSON.stringify(SW)); }catch(e){} }
+function swSichern(ereignis){
+ if(ereignis){ SW.ereignis=ereignis; SW.ereignisUm=Date.now(); }
+ var text=JSON.stringify(SW);
+ try{ localStorage.setItem(SW_MERKER,text); }catch(e){}
+ if(A&&A.stoppuhrMelden)try{ A.stoppuhrMelden(text); }catch(e){}
+}
 (function(){
  try{
   var n=JSON.parse(localStorage.getItem(SW_MERKER)||"null");
@@ -735,6 +746,7 @@ function swSichern(){ try{ localStorage.setItem(SW_MERKER,JSON.stringify(SW)); }
   /* eine Startzeit in der Zukunft gibt es nur nach einer verstellten Uhr */
   SW.seit=Math.min(+n.seit||0,Date.now());
   SW.runden=n.runden.filter(function(x){ return x&&x.zeit>0&&x.gesamt>0 });
+  SW_ZEITEN.forEach(function(k){ SW[k]=+n[k]||0 }); SW.ereignis=String(n.ereignis||"");
  }catch(e){}
 })();
 function swJetzt(){ return Math.floor((SW.summe+(SW.laeuft?Date.now()-SW.seit:0))/10)*10 }
@@ -788,21 +800,26 @@ function swZeichnen(frisch){
  swZeit();
 }
 $("#sw-k-haupt").addEventListener("click",function(){
- if(SW.laeuft){ SW.summe+=Date.now()-SW.seit; SW.laeuft=false; }
- else{ SW.seit=Date.now(); SW.laeuft=true; }
- haptik(14); swSichern(); swZeichnen(); zeitTaktStarten();
+ var jetzt=Date.now(), was;
+ if(SW.laeuft){ SW.summe+=jetzt-SW.seit; SW.laeuft=false; SW.halt=jetzt; was="angehalten"; }
+ else{
+  var erster=SW.summe===0&&!SW.runden.length;
+  if(erster){ SW.beginn=jetzt; SW.halt=0; SW.weiter=0; } else SW.weiter=jetzt;
+  SW.seit=jetzt; SW.laeuft=true; was=erster?"gestartet":"fortgesetzt";
+ }
+ haptik(14); swSichern(was); swZeichnen(); zeitTaktStarten();
 });
 $("#sw-k-runde").addEventListener("click",function(){
  if(!SW.laeuft)return;
  var jetzt=swJetzt(), zeit=jetzt-swLetzte();
  if(zeit<=0)return;
- SW.runden.push({zeit:zeit,gesamt:jetzt});
- haptik(10); swSichern(); swZeichnen(true);
+ SW.runden.push({zeit:zeit,gesamt:jetzt,um:Date.now()});
+ haptik(10); swSichern("runde"); swZeichnen(true);
 });
 $("#sw-k-neu").addEventListener("click",function(){
  if(SW.laeuft||swJetzt()===0)return;
- SW.summe=0; SW.seit=0; SW.runden=[];
- haptik(14); swSichern(); swZeichnen();
+ SW.summe=0; SW.seit=0; SW.runden=[]; SW.beginn=0; SW.halt=0; SW.weiter=0; SW.zurueck=Date.now();
+ haptik(14); swSichern("zurueckgesetzt"); swZeichnen();
 });
 rundInhalt($("#sw-k-runde"),"flagge","Runde");
 rundInhalt($("#sw-k-neu"),"neu","Zurücksetzen");
@@ -991,6 +1008,8 @@ window.zeigen=function(v){ if($("#v-"+v))show(v); };
 
 if(TM_ECHT)tmRuf("timer");
 if(TM.grund>0)TM.wahl=Math.min(WAHL_MAX,TM.grund);
+/* den Stand der Stoppuhr im Backend ablegen (gemeldet wird nur, wenn er dort noch nicht liegt) */
+swSichern();
 swZeichnen();
 tmZeichnen();
 zeitTaktStarten();

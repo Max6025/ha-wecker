@@ -146,7 +146,8 @@ class RingService : Service() {
 
         timeout?.let { handler.removeCallbacks(it) }
         // Der Timer ist kein Wecker: er endet ueber seinen eigenen Weg, und Home
-        // Assistant wird weder benachrichtigt noch nach Befehlen gefragt.
+        // Assistant wird hier nicht nach Befehlen gefragt. Gemeldet hat ihn schon
+        // der Empfaenger (Block "timer", nie als "ringing").
         val timer = alarm.id == AlarmReceiver.TIMER_ID
         val t = Runnable {
             sendBroadcast(

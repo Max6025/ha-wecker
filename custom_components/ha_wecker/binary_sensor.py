@@ -25,6 +25,7 @@ from . import WeckerData
 from .const import DOMAIN, SIGNAL_UPDATE
 from .entity import GarageEntity, SaeuleEntity, WeckerEntity
 from .kalender import KalenderCoordinator, entitaeten as kalender_entitaeten
+from .kurzzeit import entitaeten as kurzzeit_entitaeten
 from .garage import GarageCoordinator
 from .saeule import SaeuleCoordinator
 
@@ -85,7 +86,14 @@ async def async_setup_entry(
         )
         return
     data: WeckerData = obj
-    async_add_entities([RingingBinarySensor(data), SleepBinarySensor(data)])
+    async_add_entities(
+        [
+            RingingBinarySensor(data),
+            SleepBinarySensor(data),
+            # Stoppuhr und Timer der App (kurzzeit.py)
+            *kurzzeit_entitaeten(data, "binary_sensor"),
+        ]
+    )
 
     known: dict[int, AlarmBinarySensor] = {}
 

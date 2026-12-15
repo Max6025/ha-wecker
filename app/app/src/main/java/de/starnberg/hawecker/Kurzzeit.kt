@@ -19,8 +19,14 @@ import org.json.JSONObject
  * setAlarmClock: sonst stuende das Ende des Timers im System als "naechster
  * Wecker" (Sperrbildschirm, Wecker-Symbol, Sensor der Home-Assistant-App).
  *
- * Home Assistant erfaehrt vom Timer nichts: die ID ist negativ, damit gilt er
- * nirgends als klingelnder Wecker (RingState.isRinging, ApiPayload).
+ * Home Assistant sieht den Timer seit 2.14 als eigenen Block "timer" im
+ * Webhook-Rumpf ([haJson]) - aber nie als klingelnden Wecker: die ID ist
+ * negativ, `ringing` bleibt falsch, und damit laeuft dort kein Weckablauf
+ * (Licht, Saeule). Gemeldet wird wie bei den Weckern nur, wenn sich etwas
+ * aendert; die laufende Zeit rechnet Home Assistant selbst aus den Zeitpunkten.
+ *
+ * Hier liegt auch der Stand der Stoppuhr fuer Home Assistant. Sie selbst lebt
+ * in der Seite (app.js) und legt ihn bei jeder Aenderung hier ab.
  */
 object Kurzzeit {
 
@@ -29,6 +35,21 @@ object Kurzzeit {
     const val PAUSE = "pause"
     /** Abgelaufen und klingelt gerade. */
     const val FERTIG = "fertig"
+
+    // Was zuletzt passiert ist (Feld "ereignis" fuer Home Assistant)
+    private const val E_GESTARTET = "gestartet"
+    private const val E_NOCHMAL = "nochmal"
+    private const val E_ANGEHALTEN = "angehalten"
+    private const val E_FORTGESETZT = "fortgesetzt"
+    private const val E_ABGELAUFEN = "abgelaufen"
+    /** Klingelte und wurde abgeschaltet. */
+    private const val E_GESTOPPT = "gestoppt"
+    /** Lief noch und wurde abgebrochen. */
+    private const val E_ABGEBROCHEN = "abgebrochen"
+    /** Klingelte, dann kam ein Wecker und hat uebernommen. */
+    private const val E_ABGELOEST = "vom_wecker_abgeloest"
+    /** Das Handy war aus, als er ablief. */
+    private const val E_VERPASST = "verpasst"
 
     private const val REQ_ENDE = 400021
     private const val REQ_ZEIGEN = 400022
@@ -70,13 +91,38 @@ object Kurzzeit {
         )
     }
 
-    private fun schreiben(ctx: Context, zustand: String, grund: Int, ende: Long, rest: Long, zuletzt: List<Int>? = null) {
+    /**
+     * [ereignis] ist das, was gerade passiert ist - fuer Home Assistant, das
+     * daran und an den Zeitpunkten sieht, wann gestartet, angehalten,
+     * fortgesetzt, abgelaufen und gestoppt wurde.
+     */
+    private fun schreiben(
+        ctx: Context, zustand: String, grund: Int, ende: Long, rest: Long,
+        zuletzt: List<Int>? = null, ereignis: String? = null
+    ) {
         val e = p(ctx).edit()
             .putString("zustand", zustand)
             .putInt("grund", grund)
             .putLong("ende", ende)
             .putLong("rest", rest)
         if (zuletzt != null) e.putString("zuletzt", JSONArray(zuletzt).toString())
+        if (ereignis != null) {
+            val jetzt = System.currentTimeMillis()
+            e.putString("ereignis", ereignis).putLong("ereignis_ts", jetzt)
+            when (ereignis) {
+                E_GESTARTET, E_NOCHMAL ->
+                    e.putLong("gestartet_ts", jetzt).putLong("angehalten_ts", 0L).putLong("fortgesetzt_ts", 0L)
+                        .putLong("abgelaufen_ts", 0L).putLong("gestoppt_ts", 0L).putLong("nachlauf_ms", 0L)
+                E_ANGEHALTEN -> e.putLong("angehalten_ts", jetzt)
+                E_FORTGESETZT -> e.putLong("fortgesetzt_ts", jetzt)
+                E_ABGELAUFEN -> e.putLong("abgelaufen_ts", ende)
+                // wie lange es geklingelt hat, bis jemand abgeschaltet hat
+                E_GESTOPPT, E_ABGELOEST ->
+                    e.putLong("gestoppt_ts", jetzt)
+                        .putLong("nachlauf_ms", (jetzt - p(ctx).getLong("abgelaufen_ts", jetzt)).coerceAtLeast(0L))
+                E_ABGEBROCHEN, E_VERPASST -> e.putLong("gestoppt_ts", jetzt).putLong("nachlauf_ms", 0L)
+            }
+        }
         // commit: der Empfaenger liest den Stand gleich danach in einem anderen Aufruf
         e.commit()
     }
@@ -96,9 +142,86 @@ object Kurzzeit {
             .toString()
     }
 
+    // ------------------------------------------------------------------ Home Assistant
+
+    private fun oderNull(v: Long): Any = if (v > 0L) v else JSONObject.NULL
+
+    /**
+     * Block "timer" im Webhook-Rumpf (ApiPayload). Zeitpunkte in Millisekunden
+     * nach der Uhr des Handys; Home Assistant gleicht sie ueber `device_ts` mit
+     * seiner eigenen Uhr ab und zaehlt Restzeit und Nachlauf selbst.
+     */
+    fun haJson(ctx: Context): JSONObject {
+        val s = stand(ctx)
+        val q = p(ctx)
+        val zustand = if (s.zustand == FERTIG && RingState.ringingId != AlarmReceiver.TIMER_ID) NEU else s.zustand
+        val jetzt = System.currentTimeMillis()
+        val rest: Any = when (zustand) {
+            LAEUFT -> (s.ende - jetzt).coerceAtLeast(0L)
+            PAUSE -> s.rest
+            else -> JSONObject.NULL
+        }
+        return JSONObject()
+            .put("zustand", zustand)
+            .put("dauer_s", s.grund)
+            .put("ende_ts", if (zustand == LAEUFT || zustand == FERTIG) oderNull(s.ende) else JSONObject.NULL)
+            .put("rest_ms", rest)
+            .put("gestartet_ts", oderNull(q.getLong("gestartet_ts", 0L)))
+            .put("angehalten_ts", oderNull(q.getLong("angehalten_ts", 0L)))
+            .put("fortgesetzt_ts", oderNull(q.getLong("fortgesetzt_ts", 0L)))
+            .put("abgelaufen_ts", oderNull(q.getLong("abgelaufen_ts", 0L)))
+            .put("gestoppt_ts", oderNull(q.getLong("gestoppt_ts", 0L)))
+            .put("nachlauf_ms", q.getLong("nachlauf_ms", 0L))
+            .put("ereignis", q.getString("ereignis", null) ?: JSONObject.NULL)
+            .put("ereignis_ts", oderNull(q.getLong("ereignis_ts", 0L)))
+            .put("zuletzt_s", JSONArray(s.zuletzt))
+    }
+
+    /**
+     * Die Seite legt den Stand der Stoppuhr ab (app.js, swSichern). Liefert
+     * true, wenn er sich geaendert hat - nur dann wird Home Assistant gemeldet.
+     */
+    fun stoppuhrSetzen(ctx: Context, json: String): Boolean {
+        val neu = runCatching { JSONObject(json) }.getOrNull() ?: return false
+        val text = neu.toString()
+        if (text.length > 200_000 || text == p(ctx).getString("stoppuhr", null)) return false
+        p(ctx).edit().putString("stoppuhr", text).commit()
+        return true
+    }
+
+    /** Block "stoppuhr" im Webhook-Rumpf, aus dem Stand der Seite. */
+    fun stoppuhrJson(ctx: Context): JSONObject {
+        val s = runCatching { JSONObject(p(ctx).getString("stoppuhr", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        val laeuft = s.optBoolean("laeuft", false)
+        val summe = s.optLong("summe", 0L).coerceAtLeast(0L)
+        val runden = JSONArray()
+        val alt = s.optJSONArray("runden") ?: JSONArray()
+        for (i in 0 until alt.length()) {
+            val r = alt.optJSONObject(i) ?: continue
+            runden.put(
+                JSONObject().put("nr", i + 1)
+                    .put("zeit_ms", r.optLong("zeit", 0L))
+                    .put("gesamt_ms", r.optLong("gesamt", 0L))
+                    .put("ts", oderNull(r.optLong("um", 0L)))
+            )
+        }
+        return JSONObject()
+            .put("zustand", if (laeuft) "laeuft" else if (summe > 0L || runden.length() > 0) "angehalten" else "bereit")
+            // gelaufene Zeit bis zum letzten Start; laeuft sie, kommt die Zeit seit "seit_ts" dazu
+            .put("summe_ms", summe)
+            .put("seit_ts", if (laeuft) oderNull(s.optLong("seit", 0L)) else JSONObject.NULL)
+            .put("gestartet_ts", oderNull(s.optLong("beginn", 0L)))
+            .put("angehalten_ts", oderNull(s.optLong("halt", 0L)))
+            .put("fortgesetzt_ts", oderNull(s.optLong("weiter", 0L)))
+            .put("zurueckgesetzt_ts", oderNull(s.optLong("zurueck", 0L)))
+            .put("ereignis", s.optString("ereignis", "").ifEmpty { JSONObject.NULL })
+            .put("ereignis_ts", oderNull(s.optLong("ereignisUm", 0L)))
+            .put("runden", runden)
+    }
+
     // ------------------------------------------------------------------ Bedienung
 
-    fun starten(ctx: Context, sekunden: Int) {
+    fun starten(ctx: Context, sekunden: Int, ereignis: String = E_GESTARTET) {
         val s = sekunden.coerceIn(1, MAX_S)
         synchronized(lock) {
             val alt = stand(ctx)
@@ -106,7 +229,7 @@ object Kurzzeit {
             // vorn einreihen, doppelte heraus, hoechstens drei (Max, 14.12.2026)
             val zuletzt = (listOf(s) + alt.zuletzt.filter { it != s }).take(ZULETZT_MAX)
             val ende = System.currentTimeMillis() + s * 1000L
-            schreiben(ctx, LAEUFT, s, ende, 0L, zuletzt)
+            schreiben(ctx, LAEUFT, s, ende, 0L, zuletzt, ereignis)
             planen(ctx, ende)
             Notifications.showTimer(ctx, stand(ctx))
         }
@@ -118,7 +241,7 @@ object Kurzzeit {
             val s = stand(ctx)
             if (s.zustand != LAEUFT) return
             val rest = (s.ende - System.currentTimeMillis()).coerceAtLeast(0L)
-            schreiben(ctx, PAUSE, s.grund, 0L, rest)
+            schreiben(ctx, PAUSE, s.grund, 0L, rest, ereignis = E_ANGEHALTEN)
             planungLoeschen(ctx)
             Notifications.showTimer(ctx, stand(ctx))
         }
@@ -130,7 +253,7 @@ object Kurzzeit {
             val s = stand(ctx)
             if (s.zustand != PAUSE) return
             val ende = System.currentTimeMillis() + s.rest
-            schreiben(ctx, LAEUFT, s.grund, ende, 0L)
+            schreiben(ctx, LAEUFT, s.grund, ende, 0L, ereignis = E_FORTGESETZT)
             planen(ctx, ende)
             Notifications.showTimer(ctx, stand(ctx))
         }
@@ -141,8 +264,9 @@ object Kurzzeit {
     fun beenden(ctx: Context) {
         synchronized(lock) {
             val s = stand(ctx)
+            if (s.zustand == NEU) return
             if (s.zustand == FERTIG) klingelnBeenden(ctx)
-            schreiben(ctx, NEU, s.grund, 0L, 0L)
+            schreiben(ctx, NEU, s.grund, 0L, 0L, ereignis = if (s.zustand == FERTIG) E_GESTOPPT else E_ABGEBROCHEN)
             planungLoeschen(ctx)
             Notifications.cancelTimer(ctx)
         }
@@ -152,7 +276,7 @@ object Kurzzeit {
     /** "Nochmal" auf der Weckruf-Seite: dieselbe Dauer von vorn. */
     fun nochmal(ctx: Context) {
         val grund = stand(ctx).grund
-        if (grund > 0) starten(ctx, grund) else beenden(ctx)
+        if (grund > 0) starten(ctx, grund, E_NOCHMAL) else beenden(ctx)
     }
 
     // ------------------------------------------------------------------ Ablauf
@@ -177,7 +301,7 @@ object Kurzzeit {
                 planen(ctx, jetzt + 10_000L)
                 return false
             }
-            schreiben(ctx, FERTIG, s.grund, s.ende, 0L)
+            schreiben(ctx, FERTIG, s.grund, s.ende, 0L, ereignis = E_ABGELAUFEN)
             Notifications.cancelTimer(ctx)
         }
         melden()
@@ -189,7 +313,7 @@ object Kurzzeit {
         synchronized(lock) {
             val s = stand(ctx)
             if (s.zustand != FERTIG) return
-            schreiben(ctx, NEU, s.grund, 0L, 0L)
+            schreiben(ctx, NEU, s.grund, 0L, 0L, ereignis = E_ABGELOEST)
         }
         melden()
     }
@@ -202,7 +326,7 @@ object Kurzzeit {
             when (s.zustand) {
                 LAEUFT ->
                     if (jetzt - s.ende > VERPASST_MS) {
-                        schreiben(ctx, NEU, s.grund, 0L, 0L)
+                        schreiben(ctx, NEU, s.grund, 0L, 0L, ereignis = E_VERPASST)
                         Notifications.cancelTimer(ctx)
                     } else {
                         planen(ctx, s.ende)
@@ -210,7 +334,9 @@ object Kurzzeit {
                     }
                 PAUSE -> Notifications.showTimer(ctx, s)
                 // klingelte beim Ausschalten: der Dienst ist weg, also aufraeumen
-                FERTIG -> if (RingState.ringingId != AlarmReceiver.TIMER_ID) schreiben(ctx, NEU, s.grund, 0L, 0L)
+                FERTIG -> if (RingState.ringingId != AlarmReceiver.TIMER_ID) {
+                    schreiben(ctx, NEU, s.grund, 0L, 0L, ereignis = E_GESTOPPT)
+                }
             }
         }
     }
