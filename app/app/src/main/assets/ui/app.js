@@ -738,9 +738,14 @@ function swSichern(ereignis){
  try{ localStorage.setItem(SW_MERKER,text); }catch(e){}
  if(A&&A.stoppuhrMelden)try{ A.stoppuhrMelden(text); }catch(e){}
 }
-(function(){
+/* Den Stand holen: aus dem Backend (dort kann auch die Benachrichtigung die Uhr bedienen, seit 2.15),
+   sonst - Vorschau am Rechner, erste Oeffnung nach einem Update - aus dem localStorage. */
+function swLaden(){
  try{
-  var n=JSON.parse(localStorage.getItem(SW_MERKER)||"null");
+  var roh="";
+  if(A&&A.stoppuhr)try{ roh=A.stoppuhr()||"" }catch(e){}
+  if(roh.length<3)roh=localStorage.getItem(SW_MERKER)||"null";
+  var n=JSON.parse(roh);
   if(!n||typeof n.summe!=="number"||!Array.isArray(n.runden))return;
   SW.summe=Math.max(0,n.summe); SW.laeuft=!!n.laeuft;
   /* eine Startzeit in der Zukunft gibt es nur nach einer verstellten Uhr */
@@ -748,7 +753,8 @@ function swSichern(ereignis){
   SW.runden=n.runden.filter(function(x){ return x&&x.zeit>0&&x.gesamt>0 });
   SW_ZEITEN.forEach(function(k){ SW[k]=+n[k]||0 }); SW.ereignis=String(n.ereignis||"");
  }catch(e){}
-})();
+}
+swLaden();
 function swJetzt(){ return Math.floor((SW.summe+(SW.laeuft?Date.now()-SW.seit:0))/10)*10 }
 function swLetzte(){ return SW.runden.length?SW.runden[SW.runden.length-1].gesamt:0 }
 function swLaengste(){ var m=0; SW.runden.forEach(function(x){ if(x.zeit>m)m=x.zeit }); return m }
@@ -1003,7 +1009,14 @@ function zeitTakt(){
 function zeitTaktStarten(){ if(!zeitTaktAn){ zeitTaktAn=true; requestAnimationFrame(zeitTakt); } }
 /* Android meldet: der Timer hat sich geaendert (abgelaufen, gestoppt, "Nochmal") */
 window.timerNeu=function(){ tmLaden(); zeitTaktStarten(); };
-/* Antippen der Timer-Benachrichtigung oeffnet gleich die richtige Seite */
+/* Android meldet: die Stoppuhr wurde in ihrer Benachrichtigung bedient. Nur lesen und zeichnen -
+   nicht zurueckschreiben, der Stand kommt ja gerade von dort. */
+window.stoppuhrNeu=function(){
+ swLaden();
+ try{ localStorage.setItem(SW_MERKER,JSON.stringify(SW)); }catch(e){}
+ swZeichnen(); zeitTaktStarten();
+};
+/* Antippen einer Benachrichtigung oeffnet gleich die richtige Seite */
 window.zeigen=function(v){ if($("#v-"+v))show(v); };
 
 if(TM_ECHT)tmRuf("timer");

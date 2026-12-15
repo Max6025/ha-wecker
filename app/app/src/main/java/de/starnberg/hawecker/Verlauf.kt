@@ -44,6 +44,19 @@ object Verlauf {
     /** Etwas hellere Variante fuer den Anfang des Verlaufs. */
     fun hell(c: Int): Int = deckend(mische(c, Color.WHITE, 0.35f))
 
+    // Wie der Ring auf der Timer-Seite (app.js, TM_FARBEN und TM_ORANGE_AB/_DA, TM_ROT_DA)
+    private val BLAU = Color.rgb(78, 151, 245)
+    private val ORANGE = Color.rgb(255, 138, 60)
+    private val ROT = Color.rgb(240, 72, 56)
+
+    /** Farbe des Timers nach dem Anteil der Restzeit (1 = gerade gestartet, 0 = abgelaufen). */
+    fun timerFarbe(anteil: Float): Int = when {
+        anteil <= 0.05f -> ROT
+        anteil < 1f / 6f -> mische(ORANGE, ROT, (1f / 6f - anteil) / (1f / 6f - 0.05f))
+        anteil < 0.25f -> mische(BLAU, ORANGE, (0.25f - anteil) / (0.25f - 1f / 6f))
+        else -> BLAU
+    }
+
     private fun deckend(c: Int): Int = Color.rgb(Color.red(c), Color.green(c), Color.blue(c))
 
     private fun mische(a: Int, b: Int, t: Float): Int {

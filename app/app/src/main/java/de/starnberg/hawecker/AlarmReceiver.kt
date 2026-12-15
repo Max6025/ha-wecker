@@ -24,6 +24,11 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_TIMER_AGAIN = "de.starnberg.hawecker.TIMER_AGAIN"
         const val ACTION_TIMER_PAUSE = "de.starnberg.hawecker.TIMER_PAUSE"
         const val ACTION_TIMER_WEITER = "de.starnberg.hawecker.TIMER_WEITER"
+        /** Stoppuhr: die Tasten ihrer Benachrichtigung (seit 2.15). */
+        const val ACTION_UHR_HALT = "de.starnberg.hawecker.UHR_HALT"
+        const val ACTION_UHR_WEITER = "de.starnberg.hawecker.UHR_WEITER"
+        const val ACTION_UHR_RUNDE = "de.starnberg.hawecker.UHR_RUNDE"
+        const val ACTION_UHR_NEU = "de.starnberg.hawecker.UHR_NEU"
         const val EXTRA_ID = "alarm_id"
         const val RING_NOTIFICATION_ID = 4711
 
@@ -106,6 +111,20 @@ class AlarmReceiver : BroadcastReceiver() {
                     else -> Kurzzeit.weiter(ctx)
                 }
                 HaPush.pushAsync(ctx, pending)
+                return
+            }
+
+            ACTION_UHR_HALT, ACTION_UHR_WEITER, ACTION_UHR_RUNDE, ACTION_UHR_NEU -> {
+                val geaendert = Kurzzeit.stoppuhrAktion(
+                    ctx,
+                    when (intent.action) {
+                        ACTION_UHR_HALT -> Kurzzeit.UHR_HALT
+                        ACTION_UHR_WEITER -> Kurzzeit.UHR_WEITER
+                        ACTION_UHR_RUNDE -> Kurzzeit.UHR_RUNDE
+                        else -> Kurzzeit.UHR_NEU
+                    }
+                )
+                if (geaendert) HaPush.pushAsync(ctx, pending) else runCatching { pending.finish() }
                 return
             }
 

@@ -99,7 +99,12 @@ ha-wecker/
   auf einen Tipp. Der Ring wird gegen Ende orange und rot
 - Abgelaufen klingelt der Timer wie ein Weckruf (Vollbild, auch bei geschlossener App und dunklem
   Bildschirm, Standard-Weckton): die Zeit laeuft ins Minus, bis man schiebt; „Nochmal" startet
-  dieselbe Dauer. Solange er laeuft, steht er als stille Benachrichtigung mit Countdown oben
+  dieselbe Dauer
+- Beide stehen als **Live-Benachrichtigung** oben (seit 2.15, still): der Timer mit Countdown und
+  einem Balken, der gegen Ende orange und rot wird, Tasten „Pause" / „Weiter" und „Abbrechen"; die
+  Stoppuhr mit der laufenden Zeit, Tasten „Stopp" und „Runde", angehalten „Weiter" und
+  „Zurücksetzen". Antippen oeffnet die passende Seite. Auf Android 16 steht die Zeit zusaetzlich
+  als Live-Anzeige in der Statusleiste, wenn sie fuer die App erlaubt ist
 - Beide stehen seit 2.14 in Home Assistant (Abschnitt 5d) - der abgelaufene Timer aber nie als
   klingelnder Wecker: kein `ringing`, kein Weckablauf, nichts an der Signalsaeule
 
@@ -303,6 +308,9 @@ Gesendet wird bei:
 
 Dazwischen laeuft **nichts**: kein Dienst, kein Timer, kein Wakelock. Die App
 wacht nur fuer die Wecker-Alarme auf, die der AlarmManager ohnehin ausloest.
+(Zwei kurze Ausnahmen fuer die Anzeige oben: in den Minuten vor dem Weckruf und
+solange ein Timer laeuft, stellt ein kleiner Vordergrunddienst den Balken der
+Live-Benachrichtigung nach. An Home Assistant meldet er nichts.)
 Schlaegt ein Versand fehl (kein Netz), plant die App genau einen
 Wiederholungsversuch in fuenf Minuten und schlaeft weiter.
 

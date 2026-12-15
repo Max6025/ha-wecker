@@ -999,12 +999,12 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   selben Rasterfeld).
 - **Ringfarbe des Timers nach dem Anteil der Restzeit** (Max am Beispiel 1 Minute: bis 15 s nichts, 15 -> 10 s
   nach Orange, 10 -> 3 s nach Rot): `TM_ORANGE_AB` 25 %, `TM_ORANGE_DA` 1/6, `TM_ROT_DA` 5 %.
-- **Die Stoppuhr lebt nur in der Seite** (Zeitstempel im `localStorage`, darum laeuft sie ueber ein Prozessende
-  weiter). **Der Timer liegt im Backend** (`Kurzzeit.kt`, eigene Einstellungsdatei `hawecker_timer`), weil er bei
+- **Die Stoppuhr lebte bis 2.14 nur in der Seite** (Zeitstempel im `localStorage`, darum laeuft sie ueber ein
+  Prozessende weiter; seit 2.15 ist der Stand im Backend der gueltige, siehe „Live-Benachrichtigungen"). **Der Timer liegt im Backend** (`Kurzzeit.kt`, eigene Einstellungsdatei `hawecker_timer`), weil er bei
   geschlossener App klingeln muss; die Seite fragt ueber `Android.timer…()` und bekommt jedes Mal den Stand.
   Ohne Bruecke (Vorschau am Rechner) laeuft er nur in der Seite.
-- **Kein Dienst, solange der Timer laeuft.** Das Ende plant der AlarmManager, die Anzeige oben zaehlt das
-  System selbst (Chronometer). Geplant wird mit `setExactAndAllowWhileIdle`, **nicht** mit `setAlarmClock`:
+- **Am Klingeln haengt kein Dienst.** Das Ende plant der AlarmManager, die Anzeige oben zaehlt das
+  System selbst (Chronometer); seit 2.15 stellt der `TimerService` nur den Balken nach. Geplant wird mit `setExactAndAllowWhileIdle`, **nicht** mit `setAlarmClock`:
   sonst stuende das Timer-Ende im System als „naechster Wecker" (Sperrbildschirm, Sensor der HA-App).
 - **Klingeln geht ueber den Weckruf** mit der kuenstlichen ID `TIMER_ID = -98`: `RingService`, `RingPlayer`
   (Standard-Weckton), `RingActivity` mit ring.html im Timer-Zustand (Zeit laeuft ins Minus, „Nochmal" statt
@@ -1060,6 +1060,35 @@ gibt alle Boards mit Vendor 2341 an die Gruppe `wheel`, in der max ist. Kein
   ueberall falsch, keine Frage nach Befehlen. **Nicht geprueft:** das Samsung-Handy, der Weg ueber das Internet,
   wie die Entitaeten in Max' Home Assistant aussehen, solange die App 2.14 dort noch nicht installiert ist
   (bis dahin "nicht verfuegbar").
+
+## Live-Benachrichtigungen fuer Timer und Stoppuhr (App 2.15, 15.12.2026)
+
+- **Max: "ich will das timer und stoppuhr auch als live benachtigung angezeigt werden."** Beide sind
+  `NotificationCompat` mit `setRequestPromotedOngoing(true)` auf stillen Kanaelen (`hawecker_timer`,
+  `hawecker_stoppuhr`, IMPORTANCE_LOW - dieselbe Begruendung wie bei der Vorwarnung).
+- **Laeuft etwas, gibt es keinen Kurztext** (`setShortCriticalText`): dann zeigt die Live-Anzeige von Android 16
+  den Chronometer des Systems, sekundengenau und ohne Zutun der App. Nur angehalten steht dort die feste Zeit.
+- **Timer: der Balken braucht einen Takt, darum `TimerService`** (Vordergrunddienst specialUse wie der
+  `VorwarnService`, nur solange der Timer laeuft; Takt = ein Hundertstel der Dauer, 1-15 s). Farbe wie der Ring
+  (`Verlauf.timerFarbe`, dieselben Schwellen wie `TM_ORANGE_AB` & Co. in app.js - beide Stellen zusammen aendern).
+  Alle Wege gehen ueber `Kurzzeit.anzeigen()`: laeuft -> `TimerService.start`, sonst `TimerService.stop`. Der
+  Dienst loest die Benachrichtigung beim Ende vom Dienst (`STOP_FOREGROUND_DETACH`) und stellt sie dann passend
+  (angehalten bleibt sie, sonst weg) - ein blosses `stopService` nahme sie weg und sie kaeme flackernd wieder.
+  Darf der Dienst nicht starten, steht die Benachrichtigung trotzdem (nur der Balken bleibt stehen).
+  **Das Klingeln haengt nicht am Dienst**, das plant weiter der AlarmManager.
+- **Stoppuhr: kein Dienst**, der Chronometer zaehlt hoch (`setWhen(seit - summe)`). Die Tasten der
+  Benachrichtigung (`ACTION_UHR_HALT/WEITER/RUNDE/NEU` im `AlarmReceiver`) gehen an `Kurzzeit.stoppuhrAktion` -
+  **dieselben Schritte wie die Tasten in app.js, an zwei Stellen gepflegt**. Seither ist der Stand im Backend
+  der gueltige: die Seite liest ihn beim Oeffnen (`Android.stoppuhr()`, `swLaden`) und nach einer Taste der
+  Benachrichtigung (`window.stoppuhrNeu`, ueber die Zuhoerer von `Kurzzeit`); dabei schreibt sie **nicht**
+  zurueck. `stoppuhrSetzen` (Seite -> Backend) ruft die Zuhoerer nicht, sonst liefe es im Kreis.
+- **Nach einem Neustart des Handys** stellt `Kurzzeit.nachStart` beide Anzeigen wieder her.
+- **Im Emulator geprueft** (API 34, Debug-Bau): Balken laeuft mit (5 -> 33 -> 59 -> 87 %, am Ende orange),
+  Pause/Weiter/Abbrechen aus der Benachrichtigung bei geschlossener Seite, Ablauf (Dienst und Anzeige weg,
+  Weckruf-Seite da), Prozess abgeschossen (Dienst kam von selbst wieder); Stoppuhr mit Runde, Stopp, Weiter,
+  Zuruecksetzen aus der Benachrichtigung, offene Seite zieht mit, Antippen oeffnet die Stoppuhr-Seite.
+  **Nicht geprueft:** die Live-Anzeige in der Statusleiste selbst (gibt es erst ab Android 16, der Emulator hat
+  API 34), das Samsung-Handy, ein Neustart des Handys.
 
 ## Kopplung Schaltbox <-> Display ueber zwei Adern (R4-Sketch 1.11.0, Rundanzeige 2.21.0, Integration 2.40.0, 15.12.2026)
 

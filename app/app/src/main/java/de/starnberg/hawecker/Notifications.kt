@@ -27,9 +27,13 @@ object Notifications {
     const val CH_SLEEP = "hawecker_sleep_v3"
 
     /** Benachrichtigungs-IDs der Vorwarnungen: Basis plus Wecker-ID. */
-    /** Stille Anzeige des laufenden oder angehaltenen Timers. */
+    /** Live-Benachrichtigung des laufenden oder angehaltenen Timers. */
     const val CH_TIMER = "hawecker_timer"
     const val TIMER_NOTIF_ID = 4810
+
+    /** Live-Benachrichtigung der Stoppuhr. */
+    const val CH_STOPPUHR = "hawecker_stoppuhr"
+    const val STOPPUHR_NOTIF_ID = 4811
 
     const val PRE_NOTIF_BASE = 5000
     const val SLEEP_NOTIF_ID = 4800
@@ -78,7 +82,19 @@ object Notifications {
 
         manager.createNotificationChannel(
             NotificationChannel(CH_TIMER, "Timer", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Stille Anzeige, solange ein Timer läuft"
+                description = "Stille Live-Anzeige mit Countdown, solange ein Timer läuft"
+                setSound(null, null)
+                enableVibration(false)
+                vibrationPattern = null
+                enableLights(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+        )
+
+        manager.createNotificationChannel(
+            NotificationChannel(CH_STOPPUHR, "Stoppuhr", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Stille Live-Anzeige, solange die Stoppuhr läuft oder angehalten ist"
                 setSound(null, null)
                 enableVibration(false)
                 vibrationPattern = null
@@ -290,39 +306,143 @@ object Notifications {
      * Countdown zaehlt das System selbst (Chronometer) - dafuer laeuft kein
      * Dienst und nichts wird im Takt neu geschickt.
      */
-    fun showTimer(ctx: Context, s: Kurzzeit.Stand) {
+    /**
+     * Live-Benachrichtigung des Timers (seit 2.15): oben als Live-Anzeige mit
+     * Countdown (Android 16), aufgeklappt mit Balken, der mit der Zeit waechst und
+     * gegen Ende orange und rot wird wie der Ring auf der Timer-Seite. Die Zeit
+     * zaehlt das System selbst (Chronometer); den Balken stellt der TimerService
+     * nach. Liefert null, wenn kein Timer laeuft oder angehalten ist.
+     */
+    fun buildTimer(ctx: Context, s: Kurzzeit.Stand): Notification? {
         ensureChannels(ctx)
         val laeuft = s.zustand == Kurzzeit.LAEUFT
-        if (!laeuft && s.zustand != Kurzzeit.PAUSE) {
-            cancelTimer(ctx)
-            return
-        }
+        if (!laeuft && s.zustand != Kurzzeit.PAUSE) return null
+        val gesamt = (s.grund * 1000L).coerceAtLeast(1000L)
+        val rest = (if (laeuft) s.ende - System.currentTimeMillis() else s.rest).coerceIn(0L, gesamt)
+        val prozent = (100 - rest * 100 / gesamt).toInt().coerceIn(0, 100)
+        val farbe = Verlauf.timerFarbe(rest.toFloat() / gesamt)
         val id = AlarmReceiver.TIMER_ID
-        val b = Notification.Builder(ctx, CH_TIMER)
+        val b = NotificationCompat.Builder(ctx, CH_TIMER)
             .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setCategory(Notification.CATEGORY_STOPWATCH)
+            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setContentIntent(Kurzzeit.zeigen(ctx))
+            .setColor(farbe)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(Kurzzeit.zeigen(ctx, "timer"))
+            // sonst haelt Android die Anzeige eines Vordergrunddienstes bis zu 10 s zurueck
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setRequestPromotedOngoing(true)
+            .setStyle(
+                NotificationCompat.ProgressStyle()
+                    .setStyledByProgress(false)
+                    .setProgressSegments(Verlauf.segmente(Verlauf.hell(farbe), farbe, prozent))
+                    .setProgress(prozent)
+            )
         if (laeuft) {
             val um = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(s.ende))
+            // Kein Kurztext: dann zeigt die Live-Anzeige oben den Countdown des Systems,
+            // sekundengenau und ohne dass die App dafuer etwas tun muss.
             b.setContentTitle("Timer · ${dauerText(s.grund.toLong())}")
                 .setContentText("Fertig um $um Uhr")
                 .setShowWhen(true)
                 .setWhen(s.ende)
                 .setUsesChronometer(true)
                 .setChronometerCountDown(true)
-                .addAction(action("Pause", broadcast(ctx, 963, AlarmReceiver.ACTION_TIMER_PAUSE, id)))
+                .addAction(NotificationCompat.Action.Builder(0, "Pause", broadcast(ctx, 963, AlarmReceiver.ACTION_TIMER_PAUSE, id)).build())
         } else {
+            val noch = dauerText((s.rest + 999L) / 1000L)
             b.setContentTitle("Timer angehalten")
-                .setContentText("Noch ${dauerText((s.rest + 999L) / 1000L)}")
+                .setContentText("Noch $noch von ${dauerText(s.grund.toLong())}")
                 .setShowWhen(false)
-                .addAction(action("Weiter", broadcast(ctx, 964, AlarmReceiver.ACTION_TIMER_WEITER, id)))
+                .setShortCriticalText(noch)
+                .addAction(NotificationCompat.Action.Builder(0, "Weiter", broadcast(ctx, 964, AlarmReceiver.ACTION_TIMER_WEITER, id)).build())
         }
-        b.addAction(action("Abbrechen", broadcast(ctx, 962, AlarmReceiver.ACTION_TIMER_STOP, id)))
-        runCatching { nm(ctx).notify(TIMER_NOTIF_ID, b.build()) }
+        b.addAction(NotificationCompat.Action.Builder(0, "Abbrechen", broadcast(ctx, 962, AlarmReceiver.ACTION_TIMER_STOP, id)).build())
+        return b.build()
+    }
+
+    /** Nur fuer den Augenblick, in dem der TimerService startet und kein Timer mehr laeuft. */
+    fun buildTimerLeer(ctx: Context): Notification {
+        ensureChannels(ctx)
+        return NotificationCompat.Builder(ctx, CH_TIMER)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle("Timer")
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    /** Stellt die Benachrichtigung des Timers passend zum Stand - oder raeumt sie weg. */
+    fun showTimer(ctx: Context, s: Kurzzeit.Stand) {
+        val n = buildTimer(ctx, s)
+        if (n == null) {
+            cancelTimer(ctx)
+            return
+        }
+        runCatching { nm(ctx).notify(TIMER_NOTIF_ID, n) }
+    }
+
+    // ------------------------------------------------------------------
+    //  Stoppuhr
+    // ------------------------------------------------------------------
+
+    /** "00:53,78" - wie die Stoppuhr-Seite. */
+    private fun genauText(ms: Long): String {
+        val h = ms.coerceAtLeast(0L) / 10
+        return "${dauerText(h / 100)},${String.format(java.util.Locale.GERMANY, "%02d", h % 100)}"
+    }
+
+    /**
+     * Live-Benachrichtigung der Stoppuhr (seit 2.15). Laeuft sie, zaehlt das
+     * System die Zeit selbst hoch (Chronometer) - dafuer braucht es keinen Dienst.
+     * Angehalten steht die Zeit fest; zurueckgesetzt ist die Anzeige weg.
+     */
+    fun showStoppuhr(ctx: Context) {
+        ensureChannels(ctx)
+        val u = Kurzzeit.stoppuhrStand(ctx)
+        if (!u.laeuft && u.summe <= 0L) {
+            cancelStoppuhr(ctx)
+            return
+        }
+        val b = NotificationCompat.Builder(ctx, CH_STOPPUHR)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(false)
+            .setColor(0xFF4E97F5.toInt())
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(Kurzzeit.zeigen(ctx, "stopwatch"))
+            .setRequestPromotedOngoing(true)
+        fun taste(text: String, req: Int, action: String) =
+            NotificationCompat.Action.Builder(0, text, broadcast(ctx, req, action, 0)).build()
+        if (u.laeuft) {
+            val text = if (u.runden > 0) "Runde ${u.runden + 1} · letzte ${genauText(u.letzteRunde)}"
+            else "Läuft seit " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY)
+                .format(java.util.Date(if (u.beginn > 0L) u.beginn else u.seit)) + " Uhr"
+            b.setContentTitle("Stoppuhr")
+                .setContentText(text)
+                .setShowWhen(true)
+                // der Augenblick, an dem die Uhr bei null gestanden haette
+                .setWhen(u.seit - u.summe)
+                .setUsesChronometer(true)
+                .addAction(taste("Stopp", 971, AlarmReceiver.ACTION_UHR_HALT))
+                .addAction(taste("Runde", 972, AlarmReceiver.ACTION_UHR_RUNDE))
+        } else {
+            val runden = when (u.runden) { 0 -> ""; 1 -> " · 1 Runde"; else -> " · ${u.runden} Runden" }
+            b.setContentTitle("Stoppuhr angehalten")
+                .setContentText(genauText(u.summe) + runden)
+                .setShowWhen(false)
+                .setShortCriticalText(dauerText(u.summe / 1000L))
+                .addAction(taste("Weiter", 973, AlarmReceiver.ACTION_UHR_WEITER))
+                .addAction(taste("Zurücksetzen", 974, AlarmReceiver.ACTION_UHR_NEU))
+        }
+        runCatching { nm(ctx).notify(STOPPUHR_NOTIF_ID, b.build()) }
+    }
+
+    fun cancelStoppuhr(ctx: Context) {
+        runCatching { nm(ctx).cancel(STOPPUHR_NOTIF_ID) }
     }
 
     fun cancelTimer(ctx: Context) {

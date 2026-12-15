@@ -11,9 +11,11 @@ import org.json.JSONObject
  * Der Timer (Seite "Timer" der Oberflaeche, seit 2.13). Sein Stand liegt hier
  * und nicht in der Seite, weil er auch bei geschlossener App klingeln muss.
  *
- * Ein Dienst laeuft dafuer nicht: das Ende wird ueber den AlarmManager geplant,
- * und erst wenn es klingelt, startet der Weckruf-Dienst (RingService) wie bei
- * einem Wecker - mit der kuenstlichen ID [AlarmReceiver.TIMER_ID].
+ * Das Ende wird ueber den AlarmManager geplant, und erst wenn es klingelt,
+ * startet der Weckruf-Dienst (RingService) wie bei einem Wecker - mit der
+ * kuenstlichen ID [AlarmReceiver.TIMER_ID]. Solange der Timer laeuft, stellt
+ * der [TimerService] nur den Balken der Live-Benachrichtigung nach (seit 2.15);
+ * am Klingeln haengt er nicht.
  *
  * Geplant wird mit setExactAndAllowWhileIdle und bewusst NICHT mit
  * setAlarmClock: sonst stuende das Ende des Timers im System als "naechster
@@ -25,8 +27,10 @@ import org.json.JSONObject
  * (Licht, Saeule). Gemeldet wird wie bei den Weckern nur, wenn sich etwas
  * aendert; die laufende Zeit rechnet Home Assistant selbst aus den Zeitpunkten.
  *
- * Hier liegt auch der Stand der Stoppuhr fuer Home Assistant. Sie selbst lebt
- * in der Seite (app.js) und legt ihn bei jeder Aenderung hier ab.
+ * Hier liegt auch der Stand der Stoppuhr. Gezeichnet wird sie in der Seite
+ * (app.js), die ihren Stand bei jeder Aenderung hier ablegt; seit 2.15 kann
+ * auch die Benachrichtigung sie bedienen ([stoppuhrAktion]), und die Seite
+ * liest beim Oeffnen den Stand von hier.
  */
 object Kurzzeit {
 
@@ -53,6 +57,7 @@ object Kurzzeit {
 
     private const val REQ_ENDE = 400021
     private const val REQ_ZEIGEN = 400022
+    private const val REQ_ZEIGEN_UHR = 400023
     private const val MAX_S = 23 * 3600 + 59 * 60 + 59
     private const val ZULETZT_MAX = 3
     /** Liegt das Ende beim Einschalten des Handys laenger zurueck, klingelt nichts mehr. */
@@ -186,12 +191,105 @@ object Kurzzeit {
         val text = neu.toString()
         if (text.length > 200_000 || text == p(ctx).getString("stoppuhr", null)) return false
         p(ctx).edit().putString("stoppuhr", text).commit()
+        Notifications.showStoppuhr(ctx)
+        return true
+    }
+
+    /** Der abgelegte Stand, wie die Seite ihn schreibt - sie liest ihn beim Oeffnen (app.js). */
+    fun stoppuhrText(ctx: Context): String = p(ctx).getString("stoppuhr", "") ?: ""
+
+    private fun uhr(ctx: Context): JSONObject =
+        runCatching { JSONObject(p(ctx).getString("stoppuhr", "{}") ?: "{}") }.getOrDefault(JSONObject())
+
+    class Uhr(
+        val laeuft: Boolean,
+        /** Gelaufene Zeit bis zum letzten Start (ms). */
+        val summe: Long,
+        /** Uhrzeit des letzten Starts (ms), gilt wenn sie laeuft. */
+        val seit: Long,
+        /** Uhrzeit des ersten Starts (ms). */
+        val beginn: Long,
+        val runden: Int,
+        val letzteRunde: Long
+    )
+
+    /** Fuer die Benachrichtigung. */
+    fun stoppuhrStand(ctx: Context): Uhr {
+        val s = uhr(ctx)
+        val runden = s.optJSONArray("runden") ?: JSONArray()
+        val letzte = runden.optJSONObject(runden.length() - 1)
+        val jetzt = System.currentTimeMillis()
+        return Uhr(
+            s.optBoolean("laeuft", false),
+            s.optLong("summe", 0L).coerceAtLeast(0L),
+            s.optLong("seit", 0L).coerceAtMost(jetzt),
+            s.optLong("beginn", 0L),
+            runden.length(),
+            letzte?.optLong("zeit", 0L) ?: 0L
+        )
+    }
+
+    const val UHR_HALT = "halt"
+    const val UHR_WEITER = "weiter"
+    const val UHR_RUNDE = "runde"
+    const val UHR_NEU = "neu"
+
+    /**
+     * Bedienung der Stoppuhr aus der Benachrichtigung - dieselben Schritte wie die
+     * Tasten der Seite (app.js, sw-k-haupt / sw-k-runde / sw-k-neu). Eine offene
+     * Seite erfaehrt es ueber die Zuhoerer und liest den Stand neu.
+     */
+    fun stoppuhrAktion(ctx: Context, was: String): Boolean {
+        synchronized(lock) {
+            val s = uhr(ctx)
+            val jetzt = System.currentTimeMillis()
+            val laeuft = s.optBoolean("laeuft", false)
+            val summe = s.optLong("summe", 0L).coerceAtLeast(0L)
+            val seit = s.optLong("seit", 0L).coerceAtMost(jetzt)
+            val runden = s.optJSONArray("runden") ?: JSONArray()
+            val ereignis: String
+            when (was) {
+                UHR_HALT -> {
+                    if (!laeuft) return false
+                    s.put("summe", summe + (jetzt - seit)).put("laeuft", false).put("halt", jetzt)
+                    ereignis = "angehalten"
+                }
+                UHR_WEITER -> {
+                    if (laeuft) return false
+                    val erster = summe == 0L && runden.length() == 0
+                    if (erster) s.put("beginn", jetzt).put("halt", 0L).put("weiter", 0L) else s.put("weiter", jetzt)
+                    s.put("seit", jetzt).put("laeuft", true)
+                    ereignis = if (erster) "gestartet" else "fortgesetzt"
+                }
+                UHR_RUNDE -> {
+                    if (!laeuft) return false
+                    // auf Hundertstel abgeschnitten wie die Anzeige
+                    val gesamt = (summe + (jetzt - seit)) / 10 * 10
+                    val zeit = gesamt - (runden.optJSONObject(runden.length() - 1)?.optLong("gesamt", 0L) ?: 0L)
+                    if (zeit <= 0L) return false
+                    runden.put(JSONObject().put("zeit", zeit).put("gesamt", gesamt).put("um", jetzt))
+                    s.put("runden", runden)
+                    ereignis = "runde"
+                }
+                UHR_NEU -> {
+                    if (laeuft || (summe == 0L && runden.length() == 0)) return false
+                    s.put("summe", 0L).put("seit", 0L).put("runden", JSONArray())
+                        .put("beginn", 0L).put("halt", 0L).put("weiter", 0L).put("zurueck", jetzt)
+                    ereignis = "zurueckgesetzt"
+                }
+                else -> return false
+            }
+            s.put("ereignis", ereignis).put("ereignisUm", jetzt)
+            p(ctx).edit().putString("stoppuhr", s.toString()).commit()
+            Notifications.showStoppuhr(ctx)
+        }
+        melden()
         return true
     }
 
     /** Block "stoppuhr" im Webhook-Rumpf, aus dem Stand der Seite. */
     fun stoppuhrJson(ctx: Context): JSONObject {
-        val s = runCatching { JSONObject(p(ctx).getString("stoppuhr", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        val s = uhr(ctx)
         val laeuft = s.optBoolean("laeuft", false)
         val summe = s.optLong("summe", 0L).coerceAtLeast(0L)
         val runden = JSONArray()
@@ -231,7 +329,7 @@ object Kurzzeit {
             val ende = System.currentTimeMillis() + s * 1000L
             schreiben(ctx, LAEUFT, s, ende, 0L, zuletzt, ereignis)
             planen(ctx, ende)
-            Notifications.showTimer(ctx, stand(ctx))
+            anzeigen(ctx)
         }
         melden()
     }
@@ -243,7 +341,7 @@ object Kurzzeit {
             val rest = (s.ende - System.currentTimeMillis()).coerceAtLeast(0L)
             schreiben(ctx, PAUSE, s.grund, 0L, rest, ereignis = E_ANGEHALTEN)
             planungLoeschen(ctx)
-            Notifications.showTimer(ctx, stand(ctx))
+            anzeigen(ctx)
         }
         melden()
     }
@@ -255,7 +353,7 @@ object Kurzzeit {
             val ende = System.currentTimeMillis() + s.rest
             schreiben(ctx, LAEUFT, s.grund, ende, 0L, ereignis = E_FORTGESETZT)
             planen(ctx, ende)
-            Notifications.showTimer(ctx, stand(ctx))
+            anzeigen(ctx)
         }
         melden()
     }
@@ -268,7 +366,7 @@ object Kurzzeit {
             if (s.zustand == FERTIG) klingelnBeenden(ctx)
             schreiben(ctx, NEU, s.grund, 0L, 0L, ereignis = if (s.zustand == FERTIG) E_GESTOPPT else E_ABGEBROCHEN)
             planungLoeschen(ctx)
-            Notifications.cancelTimer(ctx)
+            anzeigen(ctx)
         }
         melden()
     }
@@ -302,7 +400,7 @@ object Kurzzeit {
                 return false
             }
             schreiben(ctx, FERTIG, s.grund, s.ende, 0L, ereignis = E_ABGELAUFEN)
-            Notifications.cancelTimer(ctx)
+            anzeigen(ctx)
         }
         melden()
         return true
@@ -327,18 +425,29 @@ object Kurzzeit {
                 LAEUFT ->
                     if (jetzt - s.ende > VERPASST_MS) {
                         schreiben(ctx, NEU, s.grund, 0L, 0L, ereignis = E_VERPASST)
-                        Notifications.cancelTimer(ctx)
+                        anzeigen(ctx)
                     } else {
                         planen(ctx, s.ende)
-                        Notifications.showTimer(ctx, s)
+                        anzeigen(ctx)
                     }
-                PAUSE -> Notifications.showTimer(ctx, s)
+                PAUSE -> anzeigen(ctx)
                 // klingelte beim Ausschalten: der Dienst ist weg, also aufraeumen
                 FERTIG -> if (RingState.ringingId != AlarmReceiver.TIMER_ID) {
                     schreiben(ctx, NEU, s.grund, 0L, 0L, ereignis = E_GESTOPPT)
                 }
             }
         }
+        // Nach einem Neustart des Handys sind alle Benachrichtigungen weg
+        Notifications.showStoppuhr(ctx)
+    }
+
+    /**
+     * Live-Benachrichtigung des Timers passend zum Stand: laeuft er, haelt der
+     * TimerService sie (und stellt den Balken nach); sonst geht der Dienst, und
+     * die Anzeige bleibt (angehalten) oder verschwindet.
+     */
+    private fun anzeigen(ctx: Context) {
+        if (stand(ctx).zustand == LAEUFT) TimerService.start(ctx) else TimerService.stop(ctx)
     }
 
     private fun klingelnBeenden(ctx: Context) {
@@ -379,12 +488,12 @@ object Kurzzeit {
         pending(ctx, false)?.let { runCatching { am.cancel(it) }; it.cancel() }
     }
 
-    /** Oeffnet die App auf der Seite "Timer" (Antippen der Benachrichtigung). */
-    fun zeigen(ctx: Context): PendingIntent =
+    /** Oeffnet die App auf der Seite "timer" oder "stopwatch" (Antippen der Benachrichtigung). */
+    fun zeigen(ctx: Context, seite: String): PendingIntent =
         PendingIntent.getActivity(
-            ctx, REQ_ZEIGEN,
+            ctx, if (seite == "timer") REQ_ZEIGEN else REQ_ZEIGEN_UHR,
             Intent(ctx, MainActivity::class.java)
-                .putExtra(MainActivity.EXTRA_SEITE, "timer")
+                .putExtra(MainActivity.EXTRA_SEITE, seite)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

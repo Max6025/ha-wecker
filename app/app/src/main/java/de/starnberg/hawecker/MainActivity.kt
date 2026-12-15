@@ -42,7 +42,7 @@ class MainActivity : Activity() {
     private var lastResumePush = 0L
     private var insetsJs = ""
     private val storeListener: () -> Unit = { js("window.aktualisieren&&window.aktualisieren()") }
-    private val timerListener: () -> Unit = { js("window.timerNeu&&window.timerNeu()") }
+    private val timerListener: () -> Unit = { js("window.timerNeu&&window.timerNeu();window.stoppuhrNeu&&window.stoppuhrNeu()") }
 
     private fun seiteZeigen(intent: Intent?) {
         val seite = intent?.getStringExtra(EXTRA_SEITE) ?: return

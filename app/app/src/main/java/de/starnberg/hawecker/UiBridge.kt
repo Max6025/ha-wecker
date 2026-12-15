@@ -118,6 +118,10 @@ class UiBridge(private val act: MainActivity) {
      * Stand der Stoppuhr aus der Seite (sie laeuft dort): ablegen und an Home
      * Assistant melden, wenn er sich geaendert hat.
      */
+    /** Stand der Stoppuhr fuer die Seite: beim Oeffnen und nach einer Taste der Benachrichtigung. */
+    @JavascriptInterface
+    fun stoppuhr(): String = Kurzzeit.stoppuhrText(ctx)
+
     @JavascriptInterface
     fun stoppuhrMelden(json: String) {
         if (Kurzzeit.stoppuhrSetzen(ctx, json)) HaPush.pushAsync(ctx)

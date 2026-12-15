@@ -104,5 +104,14 @@
                 android:value="Live-Anzeige mit Countdown in den Minuten vor dem Weckruf" />
         </service>
 
+        <service
+            android:name=".TimerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Live-Anzeige mit Countdown und Balken, solange ein Timer laeuft" />
+        </service>
+
     </application>
 </manifest>
