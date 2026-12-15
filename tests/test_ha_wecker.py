@@ -4753,3 +4753,28 @@ async def test_zimmer_einstellen(hass: HomeAssistant, aioclient_mock, monkeypatc
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
     assert hass.data[DOMAIN][entry.entry_id].zimmer.cfg["led_blau_automatik"] == "aus"
+
+
+async def test_zimmer_szene_vorschau(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Die Vorschau zeigt eine Szene, gilt nicht als Handbedienung und stellt danach das alte Bild wieder her."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    await _weiter(hass, 2)
+    stand = zimmer.bett_stand
+    assert stand.startswith("lava:")
+    rufe.clear()
+    await hass.services.async_call(DOMAIN, "zimmer_einstellen", {"vorschau": "Natur · Fire", "vorschau_s": 5}, blocking=True)
+    await hass.async_block_till_done()
+    an = _nur(rufe, "light.turn_on")
+    assert an and an[-1]["effect"] == "Natur · Fire"
+    hass.states.async_set("light.bett", "on", {"brightness": 128, "effect": "Natur · Fire"})
+    await hass.async_block_till_done()
+    assert zimmer.bett_stand == stand
+    rufe.clear()
+    await _weiter(hass, 6)
+    an = _nur(rufe, "light.turn_on")
+    assert an and an[-1]["effect"] == zimmer.cfg["szene_lava"] and zimmer.bett_stand == stand
+    # eine neue Szene fuer den laufenden Modus wird gleich gezeigt
+    rufe.clear()
+    await hass.services.async_call(DOMAIN, "zimmer_einstellen", {"werte": {"szene_lava": "Natur · Ocean"}}, blocking=True)
+    await hass.async_block_till_done()
+    assert _nur(rufe, "light.turn_on")[-1]["effect"] == "Natur · Ocean"

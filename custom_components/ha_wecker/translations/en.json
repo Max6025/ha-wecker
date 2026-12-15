@@ -540,6 +540,14 @@
         "werte": {
           "name": "Values",
           "description": "Name and new value. Leave empty to only read."
+        },
+        "vorschau": {
+          "name": "Preview",
+          "description": "Show this scene briefly on the bed lamp."
+        },
+        "vorschau_s": {
+          "name": "Preview duration",
+          "description": "Seconds, then the usual picture returns."
         }
       }
     }

@@ -231,3 +231,12 @@ zimmer_einstellen:
     werte:
       selector:
         object:
+    vorschau:
+      selector:
+        text:
+    vorschau_s:
+      selector:
+        number:
+          min: 3
+          max: 60
+          unit_of_measurement: s

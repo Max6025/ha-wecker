@@ -540,6 +540,14 @@
         "werte": {
           "name": "Werte",
           "description": "Name und neuer Wert, z. B. led_blau_automatik: aus. Leer lassen, um nur zu lesen."
+        },
+        "vorschau": {
+          "name": "Vorschau",
+          "description": "Diese Szene kurz an der Bettlampe zeigen."
+        },
+        "vorschau_s": {
+          "name": "Dauer der Vorschau",
+          "description": "Sekunden, danach steht wieder das gewohnte Bild."
         }
       }
     }

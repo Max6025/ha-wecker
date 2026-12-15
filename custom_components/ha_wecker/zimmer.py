@@ -163,6 +163,7 @@ class Zimmer:
         self._sperre_aus_um: float | None = None
         self._bett_hell = 0
         self._bett_ruhe_bis = 0.0
+        self._vorschau = False                  # eine Szene wird gerade zur Probe gezeigt
         self._zeitgeber: dict[str, CALLBACK_TYPE] = {}
         self._ab: list[CALLBACK_TYPE] = []
         self._hoerer: list[Callable[[], None]] = []
@@ -1022,6 +1023,8 @@ class Zimmer:
             return
         if self.demo and not self._ist("klingelt"):
             return
+        if self._vorschau and not self._ist("klingelt"):
+            return                                   # die Vorschau endet von selbst und stellt dann neu
         if self.haupt and not self.sperre and self.nacht_szene:
             self.nacht_szene = False                 # Hauptschalter ein: die Nachtszene vom Vorabend ist vorbei
         modus = self._bett_modus()
@@ -1069,6 +1072,8 @@ class Zimmer:
 
     @callback
     def _bettlampe_gemeldet(self, event: Event) -> None:
+        if self._vorschau:
+            return                                   # die Probe-Szene ist keine Handbedienung
         alt, neu = event.data.get("old_state"), event.data.get("new_state")
         war, ist = (alt.state if alt else None), (neu.state if neu else None)
         if ist == "on":
@@ -1124,6 +1129,30 @@ class Zimmer:
         self._merken()
         self._neu()
 
+    def vorschau(self, szene: str, sekunden: float = 15) -> None:
+        """Eine Szene kurz an der Bettlampe zeigen; danach steht wieder, was die Lage verlangt."""
+        lampe = self.cfg.get("bettlampe")
+        if not lampe or not self.aktiv:
+            raise ValueError("Keine Bettlampe eingerichtet oder die Zimmersteuerung ist aus")
+        if self._ist("klingelt") or self.wecker == WECKER_LOESEN:
+            raise ValueError("Der Wecker hat die Bettlampe gerade")
+        self._vorschau = True
+        st = self.hass.states.get(lampe)
+        hell = round((st.attributes.get("brightness") or 0) / 2.55) if st is not None and st.state == "on" else 0
+        self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": max(hell, int(self.auto_hell)), "effect": szene})
+        self._notiz(f"Vorschau: {szene}")
+        self._spaeter("vorschau", max(3.0, min(60.0, float(sekunden))), self._vorschau_ende)
+
+    def _vorschau_ende(self) -> None:
+        if not self._vorschau:
+            return
+        self._vorschau = False
+        if self.bett_stand.startswith("hand:"):      # sie war von Hand aus: wieder aus
+            if lampe := self.cfg.get("bettlampe"):
+                self._ruf("light", "turn_off", {"entity_id": lampe})
+            return
+        self._bett(neu=True)
+
     def einstellungen_lesen(self) -> dict[str, Any]:
         """Alle verstellbaren Werte, wie sie gerade gelten."""
         return {k: (getattr(self, k) if k in ("anteil", "auto_hell") else self.cfg.get(k)) for k in EINSTELLBAR}
@@ -1164,6 +1193,8 @@ class Zimmer:
             self._notiz("eingestellt: " + ", ".join(f"{k}={v}" for k, v in fertig.items()))
             self._merken()
             self._neu()
+            if any(k.startswith("szene_") for k in fertig) and not self._vorschau:
+                self._bett(neu=True)                 # laeuft diese Szene gerade, gleich die neue zeigen
         return self.einstellungen_lesen()
 
 
@@ -1183,12 +1214,15 @@ def zimmer_dienste(hass: HomeAssistant) -> None:
         if len(zimmer) != 1:
             raise HomeAssistantError("Es ist keine (oder mehr als eine) Zimmersteuerung eingerichtet")
         try:
+            if szene := call.data.get("vorschau"):
+                zimmer[0].vorschau(str(szene), call.data.get("vorschau_s", 15))
             werte = zimmer[0].einstellen(dict(call.data.get("werte") or {}))
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
         return {"einstellungen": werte} if call.return_response else None
 
     hass.services.async_register(
-        DOMAIN, DIENST_EINSTELLEN, einstellen, vol.Schema({vol.Optional("werte"): dict}),
+        DOMAIN, DIENST_EINSTELLEN, einstellen, vol.Schema({vol.Optional("werte"): dict, vol.Optional("vorschau"): str,
+                                               vol.Optional("vorschau_s"): vol.All(vol.Coerce(float), vol.Range(min=3, max=60))}),
         supports_response=SupportsResponse.OPTIONAL,
     )
