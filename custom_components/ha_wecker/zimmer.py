@@ -32,7 +32,9 @@ import logging
 import time
 from typing import Any, Callable
 
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+import voluptuous as vol
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -58,8 +60,31 @@ VORGABE: dict[str, Any] = {
     "nacht_hell": 30, "rote_reihen": [9, 10, 11], "nachlauf_s": 120,
     # Nacht (fuer Bettlampe am Taster und die Lade-Erinnerung)
     "nacht_von": 20, "nacht_bis": 6, "handy_schwelle": 30, "handy_max_s": 600,
+    # LEDs im Taster: was sie bei eingeschalteter Helligkeits-Automatik zeigen ("an", "aus", "blinkt")
+    "led_gruen_automatik": "an",     # Start-LED (gruen); ohne Automatik leuchtet sie, solange das Licht an ist
+    "led_blau_automatik": "an",      # Not-Aus-LED (blau)
+    "led_gruen_licht": True,         # Start-LED leuchtet, solange das Licht an ist
+    "led_blau_pc": True,             # blaue LED erinnert: Licht aus, aber der PC laeuft noch
+    "led_bestaetigung": True,        # Flackern der Start-LED beim Umschalten der Automatik
+    "doppeldruck": "automatik",      # was ein Doppeldruck tut: "automatik" umschalten oder "nichts"
     "spiegel": {},
 }
+
+# Was sich im Betrieb verstellen laesst (Aktion zimmer_einstellen, Programm "Zimmer-Einstellungen"):
+# Name -> (Art, kleinster, groesster Wert) bzw. die erlaubten Worte
+EINSTELLBAR: dict[str, Any] = {
+    "lang_s": (float, 0.3, 2.0), "doppel_s": (float, 0.2, 1.0), "dimm_rate": (float, 3.0, 40.0),
+    "szene_lava": str, "szene_abfahrt": str, "szene_wolken": str, "szene_nacht": str,
+    "warmweiss_k": (int, 2000, 6500), "wecker_hell": (int, 1, 100), "nach_wecker_hell": (int, 1, 100),
+    "start_hell": (int, 1, 100), "wolken_hell": (int, 1, 100), "nacht_hell": (int, 1, 100),
+    "nachlauf_s": (int, 0, 1800), "nacht_von": (int, 0, 23), "nacht_bis": (int, 0, 23),
+    "handy_schwelle": (int, 0, 100), "handy_max_s": (int, 30, 3600),
+    "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
+    "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool,
+    "doppeldruck": ("automatik", "nichts"),
+    "anteil": (int, 0, 100), "auto_hell": (int, 1, 100),
+}
+LED_BLINKT_MS = 1000
 
 LED_START = "start"
 LED_NOTHALT = "nothalt"
@@ -70,7 +95,7 @@ WECKER_KLINGELT = "klingelt"
 WECKER_LOESEN = "loesen"
 
 # Was ueber einen Neustart von Home Assistant hinweg gilt
-MERKER = ("aktiv", "uebernommen", "sperre", "wecker", "hoch", "handy", "nach_wecker", "nacht_szene", "bett_taster",
+MERKER = ("aktiv", "uebernommen", "einstellungen", "sperre", "wecker", "hoch", "handy", "nach_wecker", "nacht_szene", "bett_taster",
           "bett_stand", "ausgleich", "anteil", "auto_hell")
 
 
@@ -99,6 +124,7 @@ class Zimmer:
         self._store: Store = Store(hass, 1, f"{DOMAIN}.zimmer.{box.entry.entry_id}")
         # --- Merker (im Store) ---
         self.aktiv = False
+        self.einstellungen: dict[str, Any] = {}      # was im Betrieb verstellt wurde (geht vor Optionen und Vorgabe)
         self.uebernommen = False         # der Stand der alten Helfer ist einmal geholt
         self.sperre = False              # Not-Aus ausgeloest: der Hauptschalter schaltet nichts ein
         self.wecker = WECKER_AUS         # aus / klingelt / loesen (Not-Aus hat den Wecker beendet und steckt noch)
@@ -150,6 +176,7 @@ class Zimmer:
         for k in MERKER:
             if k in alt:
                 setattr(self, k, alt[k])
+        self.cfg.update({k: v for k, v in self.einstellungen.items() if k in EINSTELLBAR and k not in ("anteil", "auto_hell")})
         self._lage_lesen()
         self._box_war_da = self._box_gilt()
         self._ab.append(self.box.async_add_listener(self._box_gemeldet))
@@ -325,9 +352,9 @@ class Zimmer:
 
     @property
     def erinnerung(self) -> bool:
-        """Blaue LED: die Helligkeits-Automatik laeuft - oder das Licht ist aus und der PC laeuft noch."""
-        if self.licht_an:
-            return self.automatik
+        """Das Licht ist aus und der PC laeuft noch (blaue LED, wenn so eingestellt)."""
+        if self.licht_an or not self.cfg["led_blau_pc"]:
+            return False
         seit = None if self._licht_aus_um is None else _jetzt() - self._licht_aus_um
         return self.pc_an and not self.aus_laeuft and (seit is None or seit >= 2)
 
@@ -349,7 +376,7 @@ class Zimmer:
         self._lauf_s = (self.box.data or {}).get("uptime_s")
 
     def attribute(self) -> dict[str, Any]:
-        return {**self._daten(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
+        return {**self._daten(), "einstellungen": self.einstellungen_lesen(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
                 "led": {k: list(v) for k, v in self._led_soll().items()}, "protokoll": self.protokoll[:12]}
 
     # ------------------------------------------------------------------ Anlaesse
@@ -602,6 +629,9 @@ class Zimmer:
 
     def _doppelt(self) -> None:
         """Doppeldruck: die Helligkeits-Automatik umschalten."""
+        if self.cfg["doppeldruck"] != "automatik":
+            self._notiz("Start doppelt: nichts eingestellt")
+            return
         self._notiz("Start doppelt: Helligkeits-Automatik umschalten")
         self._doppel_um = _jetzt()
         if eid := self.cfg.get("automatik"):
@@ -800,8 +830,9 @@ class Zimmer:
             return
         if neu.state == "on":
             self._ausgleich_setzen(0)                # die Automatik regelt selbst
-            self._overlay_setzen("automatik_an", 80, 1.5)         # schnelles Flackern
-        elif self.licht_an or _jetzt() - self._doppel_um < 3:
+            if self.cfg["led_bestaetigung"]:
+                self._overlay_setzen("automatik_an", 80, 1.5)     # schnelles Flackern
+        elif self.cfg["led_bestaetigung"] and (self.licht_an or _jetzt() - self._doppel_um < 3):
             self._overlay_setzen("automatik_aus", 400, 1.6)       # zweimal langsam
         self._neu()
 
@@ -873,11 +904,20 @@ class Zimmer:
             return {LED_ALLE: (True, 500, False)}                 # es klingelt: beide blinken
         if self.handy:
             return {LED_ALLE: (True, 400, True)}                  # Handy nicht am Ladegeraet: im Wechsel
-        start = (True, self._overlay[1], False) if self._overlay else (self.licht_an, 0, False)
+        auto = self.licht_an and self.automatik                   # die Helligkeits-Automatik regelt gerade
+        bild = {"an": (True, 0, False), "aus": (False, 0, False), "blinkt": (True, LED_BLINKT_MS, False)}
+        if self._overlay:
+            start = (True, self._overlay[1], False)
+        elif auto:
+            start = bild[self.cfg["led_gruen_automatik"]]
+        else:
+            start = (self.licht_an and bool(self.cfg["led_gruen_licht"]), 0, False)
         if self.wecker == WECKER_LOESEN:
             nothalt = (True, 150, False)                          # Not-Aus hat den Wecker beendet und steckt noch
         elif self.sperre:
             nothalt = (True, 500, False)
+        elif auto:
+            nothalt = bild[self.cfg["led_blau_automatik"]]
         else:
             nothalt = (self.erinnerung, 0, False)
         return {LED_START: start, LED_NOTHALT: nothalt}
@@ -968,9 +1008,12 @@ class Zimmer:
         return "abfahrt" if self._ist("fenster") else "lava"
 
     def _szene_pct(self) -> int:
-        """Die Helligkeit der Szene: wie das Hauptlicht - mit Automatik aber nie unter der eigenen Stufe."""
-        pct = max(1, self.licht_pct)
-        return max(pct, int(self.auto_hell)) if self.automatik else pct
+        """Die Helligkeit der Szene: wie das Hauptlicht - mit Automatik ihre eigene, feste Stufe.
+
+        Mit Automatik folgte sie dem Hauptlicht erst nach unten bis zu ihrer Stufe; beim Wechsel in die
+        gemuetliche Stufe ging sie darum hell an und dimmte dann schrittweise mit (Max am 15.12.2026: "die
+        Bettlampe dimmt staendig hoch und runter, was gar keinen Sinn macht")."""
+        return int(self.auto_hell) if self.automatik else max(1, self.licht_pct)
 
     @callback
     def _bett(self, neu: bool = False) -> None:
@@ -1080,3 +1123,72 @@ class Zimmer:
         setattr(self, key, int(wert))
         self._merken()
         self._neu()
+
+    def einstellungen_lesen(self) -> dict[str, Any]:
+        """Alle verstellbaren Werte, wie sie gerade gelten."""
+        return {k: (getattr(self, k) if k in ("anteil", "auto_hell") else self.cfg.get(k)) for k in EINSTELLBAR}
+
+    def einstellen(self, werte: dict[str, Any]) -> dict[str, Any]:
+        """Werte im Betrieb verstellen. Unbekannte Namen und unpassende Werte sind ein Fehler - nichts wird geraten."""
+        fertig: dict[str, Any] = {}
+        for key, wert in werte.items():
+            art = EINSTELLBAR.get(key)
+            if art is None:
+                raise ValueError(f"'{key}' laesst sich nicht einstellen")
+            if art is bool:
+                if not isinstance(wert, bool):
+                    raise ValueError(f"'{key}' ist ein Schalter (true/false)")
+            elif art is str:
+                wert = str(wert).strip()
+                if not wert:
+                    raise ValueError(f"'{key}' darf nicht leer sein")
+            elif isinstance(art[0], str):
+                if wert not in art:
+                    raise ValueError(f"'{key}' kennt nur {', '.join(art)}")
+            else:
+                typ, kleinst, groesst = art
+                try:
+                    wert = typ(float(wert))
+                except (TypeError, ValueError) as err:
+                    raise ValueError(f"'{key}' braucht eine Zahl") from err
+                if not kleinst <= wert <= groesst:
+                    raise ValueError(f"'{key}' muss zwischen {kleinst} und {groesst} liegen")
+            fertig[key] = wert
+        for key, wert in fertig.items():
+            if key in ("anteil", "auto_hell"):
+                setattr(self, key, wert)
+            else:
+                self.cfg[key] = wert
+                self.einstellungen[key] = wert
+        if fertig:
+            self._notiz("eingestellt: " + ", ".join(f"{k}={v}" for k, v in fertig.items()))
+            self._merken()
+            self._neu()
+        return self.einstellungen_lesen()
+
+
+# ---------------------------------------------------------------------------
+# Aktion: Einstellungen lesen und verstellen (das Programm "Zimmer-Einstellungen" am PC ruft sie)
+# ---------------------------------------------------------------------------
+
+DIENST_EINSTELLEN = "zimmer_einstellen"
+
+
+def zimmer_dienste(hass: HomeAssistant) -> None:
+    if hass.services.has_service(DOMAIN, DIENST_EINSTELLEN):
+        return
+
+    async def einstellen(call: ServiceCall) -> ServiceResponse:
+        zimmer = [o.zimmer for o in hass.data.get(DOMAIN, {}).values() if getattr(o, "zimmer", None) is not None]
+        if len(zimmer) != 1:
+            raise HomeAssistantError("Es ist keine (oder mehr als eine) Zimmersteuerung eingerichtet")
+        try:
+            werte = zimmer[0].einstellen(dict(call.data.get("werte") or {}))
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        return {"einstellungen": werte} if call.return_response else None
+
+    hass.services.async_register(
+        DOMAIN, DIENST_EINSTELLEN, einstellen, vol.Schema({vol.Optional("werte"): dict}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )

@@ -532,6 +532,16 @@
           "description": "The id from the task list."
         }
       }
+    },
+    "zimmer_einstellen": {
+      "name": "Set room control",
+      "description": "Reads the room control settings and changes single values.",
+      "fields": {
+        "werte": {
+          "name": "Values",
+          "description": "Name and new value. Leave empty to only read."
+        }
+      }
     }
   }
 }

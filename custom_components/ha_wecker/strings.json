@@ -513,6 +513,16 @@
           "description": "Die id aus der Aufgabenliste."
         }
       }
+    },
+    "zimmer_einstellen": {
+      "name": "Zimmersteuerung einstellen",
+      "description": "Liest die Einstellungen der Zimmersteuerung und verstellt einzelne Werte (Tasterzeiten, LEDs, Bettlampe).",
+      "fields": {
+        "werte": {
+          "name": "Werte",
+          "description": "Name und neuer Wert, z. B. led_blau_automatik: aus. Leer lassen, um nur zu lesen."
+        }
+      }
     }
   }
 }

@@ -225,3 +225,9 @@ kalender_aufgabe_erledigt:
         number:
           min: 0
           mode: box
+
+zimmer_einstellen:
+  fields:
+    werte:
+      selector:
+        object:

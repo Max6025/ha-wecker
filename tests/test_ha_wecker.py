@@ -4667,6 +4667,13 @@ async def test_zimmer_bettlampe_folgt_der_lage(hass: HomeAssistant, aioclient_mo
     hass.states.async_set("light.haupt", "on", {"brightness": 26})
     await hass.async_block_till_done()
     assert zimmer.bett_stand == "lava:50"
+    # ... und sie laeuft auch nicht mit, wenn die Automatik das Hauptlicht hoeher stellt: ihre Stufe steht fest
+    rufe.clear()
+    hass.states.async_set("light.haupt", "on", {"brightness": 200})
+    await hass.async_block_till_done()
+    assert zimmer.bett_stand == "lava:50" and not _nur(rufe, "light.turn_on")
+    hass.states.async_set("light.haupt", "on", {"brightness": 26})
+    await hass.async_block_till_done()
     # am PC mit Automatik: aus
     hass.states.async_set("input_boolean.arbeitslicht", "on")
     await hass.async_block_till_done()
@@ -4720,3 +4727,29 @@ async def test_zimmer_merker_ueberstehen_neuladen(hass: HomeAssistant, aioclient
         await hass.async_block_till_done()
     neu = hass.data[DOMAIN][entry.entry_id].zimmer
     assert neu is not zimmer and neu.aktiv and neu.sperre
+
+
+async def test_zimmer_einstellen(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """LED-Regeln und Zeiten lassen sich im Betrieb verstellen, bleiben ueber ein Neuladen und werden geprueft."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    hass.states.async_set("switch.automatik", "on")
+    await hass.async_block_till_done()
+    await _weiter(hass, 2)
+    assert zimmer._led_soll() == {"start": (True, 0, False), "nothalt": (True, 0, False)}  # noqa: SLF001
+    antwort = await hass.services.async_call(
+        DOMAIN, "zimmer_einstellen", {"werte": {"led_blau_automatik": "aus", "led_gruen_automatik": "blinkt", "lang_s": 0.8}},
+        blocking=True, return_response=True,
+    )
+    assert antwort["einstellungen"]["led_blau_automatik"] == "aus" and antwort["einstellungen"]["lang_s"] == 0.8
+    await hass.async_block_till_done()
+    assert zimmer._led_soll() == {"start": (True, 1000, False), "nothalt": (False, 0, False)}  # noqa: SLF001
+    assert _led_befehle(aioclient_mock)[-2:] == ["/api/led/start?an=1&blinken=1000", "/api/led/nothalt?an=0"]
+    with pytest.raises(Exception):
+        await hass.services.async_call(DOMAIN, "zimmer_einstellen", {"werte": {"lang_s": 99}}, blocking=True)
+    with pytest.raises(Exception):
+        await hass.services.async_call(DOMAIN, "zimmer_einstellen", {"werte": {"gibt_es_nicht": 1}}, blocking=True)
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    with patch_box_events():
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert hass.data[DOMAIN][entry.entry_id].zimmer.cfg["led_blau_automatik"] == "aus"

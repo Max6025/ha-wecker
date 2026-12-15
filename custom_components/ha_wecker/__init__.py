@@ -54,7 +54,7 @@ from .ablauf import Weckablauf
 from .ampel import Ampelmodus
 from .drucker import Druckermodus
 from .box import BoxCoordinator
-from .zimmer import CONF_ZIMMER, Zimmer
+from .zimmer import CONF_ZIMMER, Zimmer, zimmer_dienste
 from .quittung import Quittierung, dienste_einrichten
 from .garage import GarageCoordinator
 from .kalender import KalenderCoordinator, kalender_dienste
@@ -297,6 +297,7 @@ async def _setup_box(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if isinstance(entry.options.get(CONF_ZIMMER), dict) and entry.options[CONF_ZIMMER]:
         coordinator.zimmer = Zimmer(hass, coordinator, entry.options[CONF_ZIMMER])
         await coordinator.zimmer.async_start()
+        zimmer_dienste(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_BOX)
     coordinator.async_start_events()
     # zweiter Weg: das Display meldet den Stand der Box ueber die Adern (box.py)
