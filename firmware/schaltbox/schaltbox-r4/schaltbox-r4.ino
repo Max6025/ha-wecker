@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.15.0";
+static const char* VERSION  = "1.15.1";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -166,7 +166,7 @@ static bool nachtRuhe = false;
 static uint8_t farbeLesen(const String& name) {
   if (name == "bunt") return FARBE_BUNT;
   if (name == "pink") return 0b101;
-  for (uint8_t k = 1; k < 7; k++) if (name == FARBEN[k]) return k;   // Weiss gibt es nicht (Max, 16.12.2026)
+  for (uint8_t k = 1; k < 8; k++) if (name == FARBEN[k]) return k;   // seit 1.15.1 wieder mit Weiss (alle drei an)
   return 0;
 }
 static void farbeSetzen(uint8_t f) {
