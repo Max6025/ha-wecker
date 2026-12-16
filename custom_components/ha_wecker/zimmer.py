@@ -517,7 +517,30 @@ class Zimmer:
         q = getattr(self.box, "quittung", None)
         if q is not None and not q.anzahl and self._led_gesendet.get("_quittung"):
             self._led_gesendet.clear()                     # die Quittierung hat die LEDs gestellt: neu senden
+        self._farbe_pruefen()
         self._led_stellen()
+
+    def _farbe_pruefen(self) -> None:
+        """Zeigt die Box eine andere Farbe als bestellt, wird neu gesendet.
+
+        Ein LED-Befehl, der bei schwachem WLAN ueber das Kabel des Displays ging, traegt keine Farbe: die LED
+        schaltet, behaelt aber die alte (Max am 16.12.2026: Automatik an, die LED atmete tuerkis wie bei
+        "Licht aus, PC laeuft"). Geprueft wird nur, wenn die Box selbst per WLAN gemeldet hat."""
+        if getattr(self.box, "_box_weg", False):
+            return
+        for led in (LED_NOTHALT, LED_ALLE):
+            stand = self._led_gesendet.get(led)
+            if not stand or len(stand) < 4 or not stand[0] or not stand[3]:
+                continue
+            ist = next((x for x in (self.box.data or {}).get("leds", []) if isinstance(x, dict) and x.get("key") == LED_NOTHALT), None)
+            if not ist or "farbe" not in ist:
+                continue
+            teile = stand[3][0].split(":")
+            effekt = teile[1] if len(teile) > 1 else None
+            if ist.get("farbe") != teile[0] or (effekt and ist.get("effekt") != effekt) or (
+                    not effekt and ist.get("effekt") in ("atmen", "verlauf")) or ist.get("hell", stand[3][1]) != stand[3][1]:
+                self._notiz(f"LED zeigt {ist.get('farbe')}/{ist.get('effekt')} statt {stand[3][0]}: neu senden")
+                self._led_gesendet.pop(led, None)
 
     def _notaus_gewechselt(self, gedrueckt: bool) -> None:
         if gedrueckt:
