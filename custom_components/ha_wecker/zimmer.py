@@ -132,7 +132,8 @@ WECKER_LOESEN = "loesen"
 
 # Was ueber einen Neustart von Home Assistant hinweg gilt
 MERKER = ("aktiv", "uebernommen", "einstellungen", "sperre", "wecker", "hoch", "handy", "nach_wecker", "nacht_szene", "bett_taster",
-          "bett_stand", "ausgleich", "anteil", "auto_hell")
+          "bett_stand", "ausgleich", "anteil", "auto_hell", "wand_weg")
+WAND_FRIST_S = 4.0          # so kurz nach dem Druck am Wandtaster muss das Licht ausgehen, damit es als "alles aus" gilt
 
 
 def _jetzt() -> float:
@@ -173,6 +174,7 @@ class Zimmer:
         self.ausgleich = 0               # um so viel Prozent steht das Hauptlicht hoeher, weil die Bettlampe fehlt
         self.anteil = 20                 # Anteil der Bettlampe am Raumlicht (Prozent ihrer Helligkeit)
         self.auto_hell = 50              # Mindesthelligkeit der Bettlampe bei Helligkeits-Automatik
+        self.wand_weg: list[str] | None = None   # am Wandtaster ausgeschaltet: diese Dosen waren an (None = nicht aktiv)
         # --- fluechtig ---
         self._lage: dict[str, tuple[bool, int]] = {}      # letzte bekannte Stellung der Box-Eingaenge
         self._box_war_da = False
@@ -196,6 +198,7 @@ class Zimmer:
         self._led_nochmal = False
         self._led_timer: CALLBACK_TYPE | None = None
         self._licht_aus_um: float | None = None
+        self._wand_um = 0.0                     # letzter einfacher Druck am Wandtaster
         self._haupt_aus_um: float | None = None
         self._sperre_aus_um: float | None = None
         self._bett_hell = 0
@@ -232,6 +235,9 @@ class Zimmer:
                                       "handy_stecker", "handy_akku", "garage") if self.cfg.get(k)] + ["sun.sun"]
         if rest:
             self._ab.append(async_track_state_change_event(self.hass, rest, self._lage_gemeldet))
+        wand = [e for e in (self.cfg.get("wandtaster") or []) if isinstance(e, str)]
+        if wand:
+            self._ab.append(async_track_state_change_event(self.hass, wand, self._wand_gemeldet))
         if st := self._st("bettlampe"):
             self._bett_hell = _pct(st)
 
@@ -899,10 +905,50 @@ class Zimmer:
 
     # --- Licht, Automatik, Wecker
 
+    # --- der Wandtaster (Max am 16.12.2026): "Wenn Licht an und ich den Taster an der Wand betaetige, geht
+    # Schreibtisch, Bettlampe, Signalsaeule, Hauptlicht aus, bei erneutem Betaetigen wieder zurueck."
+    # Das Hauptlicht schaltet der Dimmer selbst. Geht es kurz nach einem einfachen Druck aus, gehen die Dosen aus
+    # "wand_geraete" und die Bettlampe mit; welche an waren, wird gemerkt. Geht das Licht wieder an, kommen sie zurueck.
+
+    @callback
+    def _wand_gemeldet(self, event: Event) -> None:
+        neu = event.data.get("new_state")
+        if neu is None or neu.state in ("unknown", "unavailable") or neu.attributes.get("event_type") != "single_push":
+            return
+        self._wand_um = _jetzt()
+        um = self._licht_aus_um
+        if um is not None and _jetzt() - um < WAND_FRIST_S and not self.licht_an:
+            self._wand_aus()                         # das Licht war schneller gemeldet als der Druck
+
+    def _wand_aus(self) -> None:
+        if not self._tut_was() or self.wand_weg is not None:
+            return
+        dosen = [e for e in (self.cfg.get("wand_geraete") or []) if isinstance(e, str)]
+        an = [e for e in dosen if (st := self.hass.states.get(e)) is not None and st.state == "on"]
+        self.wand_weg = [] if self.demo else an
+        self._wand_um = 0.0
+        self._merken()
+        self._notiz("Wandtaster: alles aus" + (" (Demo: Dosen bleiben)" if self.demo else ""))
+        if self.wand_weg:
+            self._ruf("switch", "turn_off", {"entity_id": self.wand_weg})
+        self._neu()
+
+    def _wand_zurueck(self) -> None:
+        dosen, self.wand_weg = self.wand_weg or [], None
+        self._merken()
+        self._notiz("Wandtaster: wieder zurueck")
+        if dosen and not self.demo:
+            self._ruf("switch", "turn_on", {"entity_id": dosen})
+
     @callback
     def _licht_gemeldet(self, event: Event) -> None:
         alt, neu = event.data.get("old_state"), event.data.get("new_state")
         war_an, ist_an = alt is not None and alt.state == "on", neu is not None and neu.state == "on"
+        if ist_an and not war_an and self.wand_weg is not None:
+            self._wand_zurueck()
+        elif war_an and not ist_an and neu is not None and neu.state == "off" and _jetzt() - self._wand_um < WAND_FRIST_S:
+            self._licht_aus_um = _jetzt()
+            self._wand_aus()
         if ist_an and not war_an:
             self._licht_aus_um = None
             if self._overlay and self._overlay[0] in ("einschalten", "nachleuchten"):
@@ -1135,6 +1181,8 @@ class Zimmer:
         haupt = self.haupt and not self.sperre
         if self._ist("klingelt"):
             return "wecker"
+        if self.wand_weg is not None and not self.licht_an:
+            return "aus"                             # am Wandtaster ausgeschaltet: auch die Bettlampe
         if self.wecker == WECKER_LOESEN:
             return "wecker_notaus"
         if self.nach_wecker:

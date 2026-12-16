@@ -4619,6 +4619,39 @@ async def test_zimmer_demo_laesst_pc_und_schreibtisch(hass: HomeAssistant, aiocl
     assert zimmer._led_soll()["nothalt"] == (True, 500, False, "rot")  # noqa: SLF001
 
 
+async def test_zimmer_wandtaster_alles_aus_und_zurueck(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Licht an, Druck am Wandtaster: Dosen und Bettlampe gehen mit aus; beim Wiedereinschalten kommen sie zurueck."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    monkeypatch.setitem(ZIMMER_CFG, "wandtaster", ["event.wand"])
+    monkeypatch.setitem(ZIMMER_CFG, "wand_geraete", ["switch.tisch", "switch.saeule"])
+    hass.states.async_set("switch.tisch", "on")
+    hass.states.async_set("switch.saeule", "off")
+    hass.states.async_set("event.wand", "unknown")
+    for d in ("turn_on", "turn_off"):
+        async_mock_service(hass, "switch", d)
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    # das Licht geht ohne Taster aus: nichts
+    hass.states.async_set("light.haupt", "off")
+    await hass.async_block_till_done()
+    assert zimmer.wand_weg is None
+    hass.states.async_set("light.haupt", "on", {"brightness": 128})
+    await hass.async_block_till_done()
+    rufe.clear()
+    # Druck, dann geht das Licht aus
+    hass.states.async_set("event.wand", "2026-12-16T18:00:00.000+00:00", {"event_type": "single_push"})
+    hass.states.async_set("light.haupt", "off")
+    await hass.async_block_till_done()
+    assert zimmer.wand_weg == ["switch.tisch"]
+    assert _nur(rufe, "switch.turn_off") == [{"entity_id": ["switch.tisch"]}]
+    assert zimmer._bett_modus() == "aus"  # noqa: SLF001
+    rufe.clear()
+    hass.states.async_set("light.haupt", "on", {"brightness": 128})
+    await hass.async_block_till_done()
+    assert zimmer.wand_weg is None
+    assert _nur(rufe, "switch.turn_on") == [{"entity_id": ["switch.tisch"]}]
+
+
 async def test_zimmer_hauptschalter_und_not_aus(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
     hass.states.async_set("switch.automatik", "on")
