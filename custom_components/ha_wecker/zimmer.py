@@ -1063,6 +1063,8 @@ class Zimmer:
                 self._overlay_setzen("automatik_an", 80, 1.5)     # schnelles Flackern
         elif self.cfg["led_bestaetigung"] and (self.licht_an or _jetzt() - self._doppel_um < 3):
             self._overlay_setzen("automatik_aus", 400, 1.6)       # zweimal langsam
+        if neu.state == "off":
+            self._abend_ende("Automatik aus")
         self._neu()
 
     @callback
@@ -1154,14 +1156,17 @@ class Zimmer:
             return {LED_ALLE: (True, 500, False, c["farbe_wecker"])}     # es klingelt: beide blinken, bunt
         if self.handy:
             return {LED_ALLE: (True, 400, True, c["farbe_handy"])}     # Handy nicht am Ladegeraet: im Wechsel
-        auto = self.licht_an and self.automatik                   # die Helligkeits-Automatik regelt gerade
+        # Im Abendmodus ist das Hauptlicht aus, aber "Licht" ist an (Max am 16.12.2026: "der gruene Taster muss
+        # weiterhin an sein, weil Licht ist ja eigentlich an") - die LEDs zeigen dasselbe wie mit Licht.
+        licht_an = self.licht_an or self.abend
+        auto = licht_an and self.automatik                        # die Helligkeits-Automatik regelt gerade
         bild = {"an": (True, 0, False), "aus": (False, 0, False), "blinkt": (True, LED_BLINKT_MS, False)}
         if self._overlay:
             start = (True, self._overlay[1], False)
         elif auto:
             start = bild[c["led_gruen_automatik"]]
         else:
-            start = (self.licht_an and bool(c["led_gruen_licht"]), 0, False)
+            start = (licht_an and bool(c["led_gruen_licht"]), 0, False)
         if self.wecker == WECKER_LOESEN:
             nothalt = (True, 150, False, c["farbe_wichtig"])      # Not-Aus hat den Wecker beendet und steckt noch
         elif self.sperre and self.notaus:

@@ -4683,6 +4683,8 @@ async def test_zimmer_abend(hass: HomeAssistant, aioclient_mock, monkeypatch) ->
     hass.states.async_set("switch.saeule", "off")
     await hass.async_block_till_done()
     assert zimmer._bett_modus() == "abend"  # noqa: SLF001
+    led = zimmer._led_soll()  # noqa: SLF001
+    assert led["start"][0] is True and led["nothalt"][0] is True and "verlauf" in led["nothalt"][3]
     assert {"entity_id": "light.bett", "brightness_pct": 70, "effect": "Dreamland"} in _nur(rufe, "light.turn_on")
     # von Hand Licht an (kein Wandtaster): der Abendmodus endet, das Licht bleibt
     rufe.clear()
