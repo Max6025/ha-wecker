@@ -766,6 +766,12 @@ class Zimmer:
         elif (not self.haupt or self.sperre) and not self.licht_an and self.nacht:
             self.nacht_szene = not self.nacht_szene
             self._notiz("Start kurz: Bettlampe " + ("ein" if self.nacht_szene else "aus"))
+        elif self.abend and not self.licht_an:
+            self._notiz("Start kurz: Abendlicht aus")
+            self._abend_ende("Start-Taster")
+        elif not self.licht_an and self._abend_gilt():
+            self._notiz("Start kurz: Abendlicht an")
+            self._abend_beginnen("Start-Taster")              # ohne das Hauptlicht erst einzuschalten
         elif self.licht_an:
             self._notiz("Start kurz: Licht aus")
             self.bett_taster = True
@@ -971,9 +977,12 @@ class Zimmer:
     # --- der Abend
 
     def _abend_gilt(self) -> bool:
-        """Jetzt waere Abendmodus: Uhrzeit, alles eingeschaltet, Automatik in der gemuetlichen Stufe."""
+        """Jetzt waere Abendmodus: Uhrzeit, alles eingeschaltet, Automatik an.
+
+        Ob gerade am PC gearbeitet wird, zaehlt nicht (Max am 16.12.2026: "Abendmodus wird dann gestartet, egal ob
+        man am PC ist oder nicht") - am Abend ersetzt er das Hauptlicht, wann immer es mit Automatik anginge."""
         return (self._tut_was() and self.abend_zeit and self.haupt and not self.sperre and self.automatik
-                and not self._ist("arbeitslicht") and not self._ist("klingelt") and self.wand_weg is None)
+                and not self._ist("klingelt") and self.wand_weg is None)
 
     def _abend_beginnen(self, anlass: str) -> None:
         if not self._abend_gilt():
@@ -999,7 +1008,9 @@ class Zimmer:
     @callback
     def _abend_minute(self, _zeit=None) -> None:
         zeit = self.abend_zeit
-        if zeit and not self._abend_zeit_war:
+        # Nur wenn das Licht an ist: sonst ginge die Bettlampe von selbst an. Jede Minute, nicht nur um 21 Uhr -
+        # so greift es auch nach einem Neustart von Home Assistant.
+        if zeit and self.licht_an and not self.abend and not self._dimmt:
             self._abend_beginnen("es ist so weit")
         elif not zeit and self._abend_zeit_war and self.abend:
             self._abend_ende("Uhrzeit")
@@ -1007,7 +1018,7 @@ class Zimmer:
         self._abend_zeit_war = zeit
 
     def _abend_licht_an(self) -> None:
-        """Im Abendmodus ging das Hauptlicht an: am Wandtaster heisst das "alles aus", sonst will Max Licht."""
+        """Im Abendmodus ging das Hauptlicht an: am Wandtaster heisst das "alles aus", sonst bleibt es beim Abend."""
         if not self.abend:
             return
         if _jetzt() - self._wand_um < WAND_FRIST_S:
@@ -1015,9 +1026,16 @@ class Zimmer:
             if self.licht_an and (licht := self.cfg.get("licht")):
                 self._ruf("light", "turn_off", {"entity_id": licht})
             self._wand_aus()
+        elif self._abend_gilt():
+            self._abend_beginnen("Licht eingeschaltet")       # mit Automatik gibt es am Abend kein Hauptlicht
         else:
-            self._abend_ende("Licht von Hand eingeschaltet")
+            self._abend_ende("Licht eingeschaltet")
         self._neu()
+
+    def _abend_einschalten(self) -> None:
+        """Das Licht ging am Abend mit Automatik an, ohne dass der Abendmodus lief: er ersetzt es."""
+        if self.licht_an and not self.abend and self.wand_weg is None:
+            self._abend_beginnen("Licht eingeschaltet")
 
     @callback
     def _licht_gemeldet(self, event: Event) -> None:
@@ -1027,6 +1045,8 @@ class Zimmer:
             self._wand_zurueck()
         elif ist_an and not war_an and self.abend:
             self._spaeter("abendlicht", 1.0, self._abend_licht_an)     # der Druck am Wandtaster kann spaeter gemeldet werden
+        elif ist_an and not war_an and self._abend_gilt():
+            self._spaeter("abendlicht", 1.0, self._abend_einschalten)
         elif (war_an and not ist_an and neu is not None and neu.state == "off" and not self.abend
               and _jetzt() - self._wand_um < WAND_FRIST_S):
             self._licht_aus_um = _jetzt()
@@ -1065,6 +1085,8 @@ class Zimmer:
             self._overlay_setzen("automatik_aus", 400, 1.6)       # zweimal langsam
         if neu.state == "off":
             self._abend_ende("Automatik aus")
+        elif self.licht_an:
+            self._abend_beginnen("Automatik eingeschaltet")
         self._neu()
 
     @callback
@@ -1106,10 +1128,6 @@ class Zimmer:
     def _lage_gemeldet(self, event: Event) -> None:
         if self.handy and not self._handy_leer():
             self._handy_ende()
-        arbeit = self._ist("arbeitslicht")
-        if self._arbeit_war and not arbeit:
-            self._abend_beginnen("nicht mehr am PC")
-        self._arbeit_war = arbeit
         self._neu()
 
     # ------------------------------------------------------------------ LEDs
