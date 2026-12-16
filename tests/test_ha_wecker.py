@@ -4674,10 +4674,11 @@ async def test_zimmer_bettlampe_folgt_der_lage(hass: HomeAssistant, aioclient_mo
     assert zimmer.bett_stand == "lava:50" and not _nur(rufe, "light.turn_on")
     hass.states.async_set("light.haupt", "on", {"brightness": 26})
     await hass.async_block_till_done()
-    # am PC mit Automatik: aus
+    # am PC mit Automatik: sie leuchtet als Licht mit, weiss und so hell wie das Hauptlicht (in Fuenferschritten)
     hass.states.async_set("input_boolean.arbeitslicht", "on")
     await hass.async_block_till_done()
-    assert _nur(rufe, "light.turn_off")[-1] == {"entity_id": "light.bett"} and zimmer.bett_stand == "aus"
+    assert _nur(rufe, "light.turn_on")[-1] == {"entity_id": "light.bett", "color_temp_kelvin": 4000, "brightness_pct": 10}
+    assert zimmer.bett_stand == "licht:10" and not _nur(rufe, "light.turn_off")
     hass.states.async_set("light.bett", "off")
     hass.states.async_set("input_boolean.arbeitslicht", "off")
     await hass.async_block_till_done()

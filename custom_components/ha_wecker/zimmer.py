@@ -64,6 +64,8 @@ VORGABE: dict[str, Any] = {
     # Bettlampe
     "szene_lava": "ZDP Trio", "szene_abfahrt": "Uranus", "szene_wolken": "Sky", "szene_nacht": "Starry Sky",
     "warmweiss_k": 2700, "wecker_hell": 80, "nach_wecker_hell": 50, "start_hell": 10, "wolken_hell": 1,
+    "licht_k": 4000,            # Farbtemperatur, wenn sie als Licht mitleuchtet (beim Arbeiten, am Tag)
+    "bett_tag_licht": True,     # am Tag (Sonne ueber dem Horizont) Licht statt Szene
     "nacht_hell": 30, "rote_reihen": [9, 10, 11], "nachlauf_s": 120,
     # Nacht (fuer Bettlampe am Taster und die Lade-Erinnerung)
     "nacht_von": 20, "nacht_bis": 6, "handy_schwelle": 30, "handy_max_s": 600,
@@ -105,6 +107,7 @@ EINSTELLBAR: dict[str, Any] = {
     "nachlauf_s": (int, 0, 1800), "nacht_von": (int, 0, 23), "nacht_bis": (int, 0, 23),
     "handy_schwelle": (int, 0, 100), "handy_max_s": (int, 30, 3600),
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
+    "licht_k": (int, 2000, 6500), "bett_tag_licht": bool,
     "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
     "farbe_automatik2": FARBE, "farbe_arbeit": FARBE, "farbe_erinnerung": FARBE, "farbe_wecker": FARBE_WECKER,
@@ -222,7 +225,7 @@ class Zimmer:
                 self._ab.append(async_track_state_change_event(self.hass, [eid], ruf))
         # alles, was nur die Lage aendert: neu rechnen
         rest = [self.cfg[k] for k in ("pc", "pc_status", "arbeitslicht", "fenster", "skript_aus",
-                                      "handy_stecker", "handy_akku", "garage") if self.cfg.get(k)]
+                                      "handy_stecker", "handy_akku", "garage") if self.cfg.get(k)] + ["sun.sun"]
         if rest:
             self._ab.append(async_track_state_change_event(self.hass, rest, self._lage_gemeldet))
         if st := self._st("bettlampe"):
@@ -368,6 +371,11 @@ class Zimmer:
     def nacht(self) -> bool:
         h = dt_util.now().hour
         return h >= self.cfg["nacht_von"] or h < self.cfg["nacht_bis"]
+
+    @property
+    def tag(self) -> bool:
+        st = self.hass.states.get("sun.sun")
+        return st is not None and st.state == "above_horizon"
 
     @property
     def aus_laeuft(self) -> bool:
@@ -1108,9 +1116,13 @@ class Zimmer:
         st = self._st("pc_status")
         if st is not None and st.state not in ("an", "angemeldet"):
             return "start"
-        if self.automatik and self._ist("arbeitslicht"):
-            return "aus"
-        return "abfahrt" if self._ist("fenster") else "lava"
+        if self._ist("fenster"):
+            return "abfahrt"
+        # Beim Arbeiten und am Tag ist sie Licht: weiss, so hell wie das Hauptlicht (Max am 16.12.2026: "tagsueber
+        # soll sie einfach mit dem Hauptlicht die Helligkeit bringen und nicht ausgehen"). Die Szene gibt es abends.
+        if (self.automatik and self._ist("arbeitslicht")) or (self.cfg["bett_tag_licht"] and self.tag):
+            return "licht"
+        return "lava"
 
     def _szene_pct(self) -> int:
         """Die Helligkeit der Szene: wie das Hauptlicht - mit Automatik ihre eigene, feste Stufe.
@@ -1135,7 +1147,8 @@ class Zimmer:
         if modus == "halten":
             return
         stand = self.bett_stand
-        stand_neu = modus + (f":{self._szene_pct()}" if modus in ("lava", "abfahrt") else "")
+        licht_pct = max(5, 5 * round(self.licht_pct / 5))    # als Licht: wie das Hauptlicht, in Fuenferschritten
+        stand_neu = modus + (f":{self._szene_pct()}" if modus in ("lava", "abfahrt") else f":{licht_pct}" if modus == "licht" else "")
         von_hand_aus = stand.startswith("hand:") and stand[5:] == modus
         if modus in ("lava", "abfahrt") and stand.startswith(modus + ":") and _jetzt() < self._bett_ruhe_bis:
             return                                   # eben gedimmt: der Wert steht schon
@@ -1153,6 +1166,10 @@ class Zimmer:
                                            "brightness_pct": c[f"{modus}_hell"]})
         elif modus == "wecker_notaus":
             self._los_damit(self._bett_blinkmuster(lampe))
+        elif modus == "licht" and stand.startswith("licht:") and not neu:
+            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": licht_pct})
+        elif modus == "licht":
+            self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["licht_k"], "brightness_pct": licht_pct})
         elif modus in ("lava", "abfahrt") and stand.startswith(modus + ":") and not neu:
             # die Szene laeuft schon, nur das Hauptlicht ist heller oder dunkler geworden
             self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": self._szene_pct()})
