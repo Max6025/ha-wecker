@@ -11,7 +11,11 @@
 
   (Max' Belegung, 6.12.2026; die beiden LEDs am 7.12. getauscht)
 
-    D1   LED im Not-Aus       Ausgang, HIGH (5 V) = an
+    D9/D10/D8  RGB-LED im Not-Aus (Rot/Gruen/Blau), gemeinsame Anode an 5 V: LOW = an.
+               Seit 1.13.0 (Max am 16.12.2026) statt der einfachen LED an D1 - D1 ist frei.
+               Farbe: &farbe=rot|gruen|blau|gelb|magenta|cyan|weiss an /api/led/nothalt und /api/led/alle;
+               ohne Angabe bleibt die letzte (nach dem Start Blau). Nur an/aus je Farbe, kein Dimmen
+               (gestellt wird im Zeitgeber; D8 koennte am R4 ohnehin kein PWM).
     D2   Starttaster          Eingang, Schliesser nach GND
     D3   Hauptschalter        Eingang, Schliesser nach GND
     D4   Not-Aus              Eingang, Schliesser nach GND
@@ -81,7 +85,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.12.1";
+static const char* VERSION  = "1.13.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -128,9 +132,31 @@ static const uint8_t EINGANG_ANZAHL = sizeof(EINGAENGE) / sizeof(EINGAENGE[0]);
 
 static Leuchte LEUCHTEN[] = {
   {"start",   "LED Starttaster", 7, false, 0, 0, false},
-  {"nothalt", "LED Not-Aus",     1, false, 0, 0, false},
+  {"nothalt", "LED Not-Aus",     9, false, 0, 0, false},   // RGB: der Pin hier ist Rot, siehe RGB_PINS
 };
 static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
+
+// Die LED im Not-Aus ist eine RGB-LED mit gemeinsamer Anode (LOW = an). Bit 0 Rot, Bit 1 Gruen, Bit 2 Blau.
+static const uint8_t IDX_RGB = 1;
+static const uint8_t RGB_PINS[3] = {9, 10, 8};
+static volatile uint8_t rgbFarbe = 0b100;          // Blau, wie die LED, die vorher dort sass
+static volatile uint8_t rgbSteht = 0xFF;           // was zuletzt an den Pins stand (0xFF = noch nichts)
+static const char* const FARBEN[8] = {"aus", "rot", "gruen", "gelb", "blau", "magenta", "cyan", "weiss"};
+
+// Stellt die Pins einer Leuchte. Laeuft im Zeitgeber: nur digitalWrite.
+static inline void leuchtePins(uint8_t i, bool an) {
+  if (i != IDX_RGB) { digitalWrite(LEUCHTEN[i].pin, an ? HIGH : LOW); return; }
+  const uint8_t maske = an ? rgbFarbe : 0;
+  if (maske == rgbSteht) return;
+  rgbSteht = maske;
+  for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB_PINS[k], (maske >> k) & 1 ? LOW : HIGH);
+}
+
+// Liest &farbe=...; 0 = keine (gueltige) Angabe
+static uint8_t farbeLesen(const String& name) {
+  for (uint8_t k = 1; k < 8; k++) if (name == FARBEN[k]) return k;
+  return 0;
+}
 
 // ------------------------------------------------------------------ Anlauf
 //
@@ -307,10 +333,10 @@ static void taktISR(timer_callback_args_t*) {
       geaendert = true;
     }
     const bool soll = l.an && imTakt(l.takt, l.ab, l.versatz);
-    if (soll != l.live) {
+    if (soll != l.live || (i == IDX_RGB && soll && rgbFarbe != rgbSteht)) {
       l.live = soll;
 #ifndef TEST_TISCH
-      digitalWrite(l.pin, soll ? HIGH : LOW);
+      leuchtePins(i, soll);
 #endif
     }
   }
@@ -905,6 +931,7 @@ static String stateJson() {
     s += ",\"an\":" + String(l.an ? "true" : "false");
     s += ",\"live\":" + String(l.live ? "true" : "false");
     s += ",\"takt_ms\":" + String(l.an ? l.takt : 0);
+    if (i == IDX_RGB) s += ",\"farbe\":\"" + String(FARBEN[rgbFarbe & 7]) + "\"";
     s += ",\"befristet\":" + String(l.an && l.befristet ? "true" : "false") + "}";
   }
   s += "]}";
@@ -1200,7 +1227,7 @@ static String seite() {
          + "</td><td><b>" + String(EINGAENGE[i].an ? "AN" : "aus") + "</b></td></tr>";
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     const String k = LEUCHTEN[i].key;
-    h += "<tr><td>" + String(LEUCHTEN[i].name) + "</td><td>D" + String(LEUCHTEN[i].pin) + "</td><td>"
+    h += "<tr><td>" + String(LEUCHTEN[i].name) + "</td><td>" + String(i == IDX_RGB ? "D9/D10/D8" : "D7") + "</td><td>"
          + String(LEUCHTEN[i].an ? (LEUCHTEN[i].takt ? "blinkt" : "an") : "aus")
          + " <button onclick=\"f('/api/led/" + k + "?an=1')\">an</button>"
            "<button onclick=\"f('/api/led/" + k + "?an=1&blinken=600')\">blinken</button>"
@@ -1428,6 +1455,7 @@ static void httpBedienen() {
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
       const bool wechsel = wahr(argWert(ziel, "wechsel"));
+      if (const uint8_t f = farbeLesen(argWert(ziel, "farbe"))) rgbFarbe = f;
       if (anlaufPhase != A_FREI) {
         for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
           ledWunsch[i] = LedWunsch{true, an, p, d, (uint16_t)((wechsel && (i & 1) && p > 1) ? p / 2 : 0)};
@@ -1446,6 +1474,7 @@ static void httpBedienen() {
       const bool an = wahr(argWert(ziel, "an"));
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
+      if (treffer == IDX_RGB) { if (const uint8_t f = farbeLesen(argWert(ziel, "farbe"))) rgbFarbe = f; }
       if (anlaufPhase != A_FREI) ledWunsch[treffer] = LedWunsch{true, an, p, d, 0};
       else {
         noInterrupts();
@@ -1642,11 +1671,15 @@ static void adressePruefen() {
 void setup() {
 #ifndef TEST_TISCH
   // Anlauf: beide LEDs leuchten vom ersten Augenblick an, bis die Box freigibt
-  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
-    digitalWrite(LEUCHTEN[i].pin, HIGH);
-    pinMode(LEUCHTEN[i].pin, OUTPUT);
-    digitalWrite(LEUCHTEN[i].pin, HIGH);
+  for (uint8_t k = 0; k < 3; k++) {              // RGB-LED: erst aus (HIGH), dann Ausgang - kein Aufblitzen
+    digitalWrite(RGB_PINS[k], HIGH);
+    pinMode(RGB_PINS[k], OUTPUT);
+    digitalWrite(RGB_PINS[k], HIGH);
   }
+  digitalWrite(LEUCHTEN[0].pin, HIGH);
+  pinMode(LEUCHTEN[0].pin, OUTPUT);
+  digitalWrite(LEUCHTEN[0].pin, HIGH);
+  leuchtePins(IDX_RGB, true);
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
 #endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = true; LEUCHTEN[i].live = true; }
