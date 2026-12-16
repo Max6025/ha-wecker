@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.17.0";
+static const char* VERSION  = "1.17.1";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -208,12 +208,18 @@ static void rgbRechnen(bool soll, uint32_t jetzt, uint32_t ab, uint16_t takt, ui
         for (uint8_t k = 0; k < 3; k++) c[k] = rgb.c1[k];
     }
   }
+  // Bis 1.17.0 wurde Farbe mal Helligkeit quadriert und jeder Kanal auf mindestens eine Stufe gehoben: bei 15 %
+  // (nachts) blieben nur zwei Stufen, Orange wurde Gelb, der Verlauf Weiss und Pink (Max am 16.12.2026: "die vom
+  // Not-Aus sagt weiss ... kurz gelb"). Jetzt: die Farbe quadratisch (das Auge), die Helligkeit gerade dazu -
+  // das Mischverhaeltnis bleibt beim Dimmen gleich. Nur der hellste Kanal wird auf eine Stufe gehoben.
+  uint8_t hellster = 0, stufen[3];
   for (uint8_t k = 0; k < 3; k++) {
-    const uint32_t v = (uint32_t)c[k] * rgb.hell / 100u;                  // 0..255
-    uint8_t st = (uint8_t)((v * v * PWM_STUFEN + 32512u) / 65025u);       // das Auge: quadratisch
-    if (v && !st) st = 1;
-    pwmStufe[k] = st;
+    const uint32_t v = c[k];
+    stufen[k] = (uint8_t)((v * v * PWM_STUFEN / 65025u * rgb.hell + 50u) / 100u);
+    if (c[k] > c[hellster]) hellster = k;
   }
+  if (c[hellster] && rgb.hell && !stufen[hellster]) stufen[hellster] = 1;
+  for (uint8_t k = 0; k < 3; k++) pwmStufe[k] = stufen[k];
 }
 
 static int8_t hexZiffer(char z) {
