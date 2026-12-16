@@ -4601,6 +4601,24 @@ async def test_zimmer_dimmen_nimmt_die_bettlampe_mit(hass: HomeAssistant, aiocli
     assert zimmer.bett_stand == "lava:40"
 
 
+async def test_zimmer_demo_laesst_pc_und_schreibtisch(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Demo-Modus: die Box reagiert wie immer, nur die Skripte fuer PC und Schreibtisch laufen nicht."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    hass.states.async_set("input_boolean.demo", "on")
+    await hass.async_block_till_done()
+    rufe.clear()
+    schalter = _Schalter(hass)
+    await schalter(haupt=False)
+    assert not _nur(rufe, "script.turn_on") and not _nur(rufe, "script.turn_off")
+    assert _nur(rufe, "light.turn_off") == [{"entity_id": "light.haupt"}]      # das Licht geht trotzdem aus
+    rufe.clear()
+    await schalter(haupt=True)
+    assert not _nur(rufe, "script.turn_on") and {"entity_id": "light.haupt"} in _nur(rufe, "light.turn_on")
+    await schalter(nothalt=True)
+    assert zimmer.sperre and not _nur(rufe, "script.turn_on")
+    assert zimmer._led_soll()["nothalt"] == (True, 500, False, "rot")  # noqa: SLF001
+
+
 async def test_zimmer_hauptschalter_und_not_aus(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
     hass.states.async_set("switch.automatik", "on")

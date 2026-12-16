@@ -434,7 +434,8 @@ class Zimmer:
     # ------------------------------------------------------------------ Anlaesse
 
     def _tut_was(self) -> bool:
-        return self.aktiv and not self.demo
+        # Auch im Demo-Modus: alles reagiert wie immer, nur PC und Schreibtisch bleiben (siehe _skript)
+        return self.aktiv
 
     @callback
     def _neu(self, bett_neu: bool = False) -> None:
@@ -621,6 +622,17 @@ class Zimmer:
             self._ruf("switch", "turn_off", {"entity_id": eid})
 
     def _skript(self, key: str, an: bool, **variablen: Any) -> None:
+        if self.demo:
+            # Demo-Modus (Max am 16.12.2026): die Box reagiert wie immer, aber die Skripte "Arbeitsplatz an/aus"
+            # laufen nicht - PC und Schreibtisch werden nicht angefasst. Nur das Licht, das sie sonst mitschalten.
+            if an:
+                self._notiz(f"Demo: {key} laeuft nicht, PC und Schreibtisch bleiben")
+                if licht := self.cfg.get("licht"):
+                    if key == "skript_aus":
+                        self._ruf("light", "turn_off", {"entity_id": licht})
+                    elif variablen.get("licht", True):
+                        self._ruf("light", "turn_on", {"entity_id": licht})
+            return
         if eid := self.cfg.get(key):
             daten: dict[str, Any] = {"entity_id": eid}
             if an and variablen:
@@ -1039,7 +1051,7 @@ class Zimmer:
 
     @callback
     def _led_stellen(self) -> None:
-        if not self.aktiv or (self.demo and not self.klingelt):
+        if not self.aktiv:
             return
         if self._led_laeuft:
             self._led_nochmal = True
@@ -1156,8 +1168,6 @@ class Zimmer:
     def _bett(self, neu: bool = False) -> None:
         lampe = self.cfg.get("bettlampe")
         if not lampe or not self.aktiv or self._dimmt:
-            return
-        if self.demo and not self._ist("klingelt"):
             return
         if self._vorschau and not self._ist("klingelt"):
             return                                   # die Vorschau endet von selbst und stellt dann neu
