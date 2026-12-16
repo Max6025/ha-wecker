@@ -71,8 +71,9 @@ VORGABE: dict[str, Any] = {
     "doppeldruck": "automatik",      # was ein Doppeldruck tut: "automatik" umschalten oder "nichts"
     # Farben der RGB-LED im Not-Aus (Box ab 1.15.0; Max am 16.12.2026): Rot = wichtig, Gelb = mittel,
     # Pink zeigt die Box selbst im Anlauf. Weiss gibt es nicht.
-    "farbe_automatik": "blau",       # die Helligkeits-Automatik regelt
-    "farbe_erinnerung": "cyan",      # Licht aus, aber der PC laeuft noch
+    "farbe_automatik": "blau",       # die Helligkeits-Automatik regelt, gemuetliche Stufe
+    "farbe_arbeit": "cyan",          # die Automatik regelt und das Arbeitslicht ist verlangt (am PC, Druckertuer)
+    "farbe_erinnerung": "gruen",     # Licht aus, aber der PC laeuft noch
     "farbe_hinweis": "gelb",         # mittel: Garagentor offen, Handy nicht am Ladegeraet
     "farbe_wichtig": "rot",          # wichtig: Not-Aus
     "farbe_wecker": "bunt",          # es klingelt: kraeftige Farben der Reihe nach
@@ -92,7 +93,7 @@ EINSTELLBAR: dict[str, Any] = {
     "handy_schwelle": (int, 0, 100), "handy_max_s": (int, 30, 3600),
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
     "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
-    "farbe_automatik": FARBEN, "farbe_erinnerung": FARBEN, "farbe_hinweis": FARBEN, "farbe_wichtig": FARBEN,
+    "farbe_automatik": FARBEN, "farbe_arbeit": FARBEN, "farbe_erinnerung": FARBEN, "farbe_hinweis": FARBEN, "farbe_wichtig": FARBEN,
     "farbe_wecker": FARBEN + ("bunt",),
     "doppeldruck": ("automatik", "nichts"),
     "anteil": (int, 0, 100), "auto_hell": (int, 1, 100),
@@ -949,7 +950,7 @@ class Zimmer:
         elif self.garage_offen:
             nothalt = (True, 0, False, c["farbe_hinweis"])        # Garagentor offen: gelb
         elif auto:
-            nothalt = (*bild[c["led_blau_automatik"]], c["farbe_automatik"])
+            nothalt = (*bild[c["led_blau_automatik"]], c["farbe_arbeit" if self._ist("arbeitslicht") else "farbe_automatik"])
         else:
             nothalt = (self.erinnerung, 0, False, c["farbe_erinnerung"])
         return {LED_START: start, LED_NOTHALT: nothalt}
