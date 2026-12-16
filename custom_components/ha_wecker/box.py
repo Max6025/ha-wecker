@@ -423,6 +423,26 @@ class BoxCoordinator(GarageCoordinator):
             if not (self.kopplung_frisch and await self._led_ueber_display(pfad, params)):
                 raise
 
+    async def async_neustart(self) -> None:
+        """Die ganze Box neu starten: Display und Arduino (Max am 16.12.2026).
+
+        Das Display zeigt „WIRD NEU GESTARTET“, sagt es der Box ueber die Adern und startet dann selbst neu. Die Box
+        bekommt den Befehl zusaetzlich ueber ihr WLAN. In ihrem Anlauf sperrt sie alles, bis die Schalter passen.
+        """
+        display = False
+        if self.kopplung_von:
+            session = async_get_clientsession(self.hass)
+            try:
+                async with session.get(f"{host_zu_url(self.kopplung_von)}/neustart", timeout=ZEIT_DISPLAY) as resp:
+                    display = resp.status == 200
+            except (aiohttp.ClientError, TimeoutError):
+                display = False
+        try:
+            await super().async_neustart()
+        except Exception:  # noqa: BLE001
+            if not display:
+                raise
+
     async def _led_ueber_display(self, pfad: str, params: dict[str, Any]) -> bool:
         key = pfad.rsplit("/", 1)[-1]
         if not self.kopplung_von or (key != KEY_ALLE and key not in KOPPLUNG_LED_BITS):
