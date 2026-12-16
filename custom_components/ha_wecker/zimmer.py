@@ -90,6 +90,8 @@ VORGABE: dict[str, Any] = {
     # Wie sie dabei leuchtet: "fest", "blinkt", "atmet" - bei der gemuetlichen Stufe auch "verlauf"
     "bild_arbeit": "fest", "bild_automatik": "verlauf", "bild_erinnerung": "atmet", "bild_hinweis": "atmet",
     "bild_wichtig": "atmet",         # Not-Aus heraus, aber noch gesperrt (solange er steckt, blinkt sie immer)
+    "led_licht": True,               # Licht an ohne Automatik: sie leuchtet in dieser Farbe, so hell wie das Licht
+    "farbe_licht": "warmweiss",      # (nie ganz dunkel: 1 % Licht sind noch 20 % an der LED)
     "led_hell_tag": 100,             # Helligkeit der RGB-LED am Tag ...
     "led_hell_nacht": 15,            # ... und in der Nacht (nacht_von bis nacht_bis)
     "led_garage": True,              # gelb, solange das Garagentor offen ist
@@ -112,7 +114,7 @@ EINSTELLBAR: dict[str, Any] = {
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
     "farbe_automatik2": FARBE, "farbe_arbeit": FARBE, "farbe_erinnerung": FARBE, "farbe_wecker": FARBE_WECKER,
     "bild_arbeit": BILDER, "bild_automatik": BILDER + ("verlauf",), "bild_erinnerung": BILDER, "bild_hinweis": BILDER,
-    "bild_wichtig": BILDER,
+    "bild_wichtig": BILDER, "led_licht": bool, "farbe_licht": FARBE,
     "led_hell_tag": (int, 1, 100), "led_hell_nacht": (int, 1, 100),
     "doppeldruck": ("automatik", "nichts"),
     "anteil": (int, 0, 100), "auto_hell": (int, 1, 100),
@@ -182,6 +184,7 @@ class Zimmer:
         self._doppel_um = 0.0
         self._los: asyncio.Event | None = None
         self._los_um = 0.0
+        self._dimm_live: int | None = None   # beim Dimmen: wo das Licht gerade ist (fuer die RGB-LED)
         self._dimmt = False
         self._dimmwert: asyncio.Future | None = None
         self._meldung_bis = 0.0
@@ -776,6 +779,10 @@ class Zimmer:
         """Die Bettlampe brennt in der Szene, die dem Hauptlicht folgt - und keine Automatik regelt."""
         return self._ist("bettlampe") and not self.automatik and self.bett_stand.split(":")[0] in ("lava", "abfahrt")
 
+    def _dimm_live_weg(self) -> None:
+        self._dimm_live = None
+        self._led_stellen()
+
     async def _dimmen(self) -> None:
         """Solange gehalten wird, faehrt das Licht gleichmaessig - beim Loslassen bleibt es genau dort.
 
@@ -803,15 +810,19 @@ class Zimmer:
         except Exception as err:  # noqa: BLE001
             self._notiz(f"dimmen gescheitert: {err}")
             return
-        lampe, zuletzt = self.cfg.get("bettlampe"), None
+        lampe, zuletzt, led_um = self.cfg.get("bettlampe"), None, ab
         while not los.is_set():
             rest = dauer - (_jetzt() - ab)
             if rest <= 0:
                 break
             try:
-                await asyncio.wait_for(los.wait(), min(rest, float(self.cfg["bett_takt_s"])) if bett else rest)
+                await asyncio.wait_for(los.wait(), min(rest, float(self.cfg["bett_takt_s"]) if bett else 0.5))
             except asyncio.TimeoutError:
                 pass
+            if not los.is_set() and _jetzt() - led_um >= 0.5:
+                led_um = _jetzt()
+                self._dimm_live = wert_um(led_um)    # die RGB-LED im Not-Aus dimmt sichtbar mit
+                self._led_stellen()
             if bett and not los.is_set() and (w := wert_um(_jetzt())) != zuletzt:
                 zuletzt = w
                 self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": w})
@@ -844,6 +855,9 @@ class Zimmer:
                 pass
             await asyncio.sleep(max(0.0, 1 - (_jetzt() - um)))
             self._overlay_weg()
+        self._dimm_live = wert                       # gilt, bis das Licht selbst seinen neuen Wert meldet
+        self._led_stellen()
+        self._spaeter("dimm_live", 4, self._dimm_live_weg)
         self._notiz(f"dimmen fertig bei {wert} %")
         if bett and lampe:
             # Die Bettlampe bekommt den Endwert gleich mit; ihr Stand steht damit schon richtig
@@ -1015,6 +1029,10 @@ class Zimmer:
                 nothalt = self._rgb_bild(name, 4000)
             else:
                 nothalt = (*bild[c["led_blau_automatik"]], c["farbe_" + name])
+        elif self.licht_an and c["led_licht"]:
+            # ohne Automatik: so hell wie das Licht, damit man beim Dimmen sieht, dass sich etwas tut
+            pct = self._dimm_live if self._dimm_live is not None else self.licht_pct
+            nothalt = (True, 0, False, c["farbe_licht"], 5 * round((20 + 0.8 * max(1, min(100, pct))) / 5))
         else:
             nothalt = (self.erinnerung, *self._rgb_bild("erinnerung", 5000)[1:])
         return {LED_START: start, LED_NOTHALT: nothalt}
@@ -1048,6 +1066,8 @@ class Zimmer:
                     an, takt, wechsel = bild[:3]
                     farbe = bild[3] if len(bild) > 3 else None
                     hell = int(self.cfg["led_hell_nacht" if nacht else "led_hell_tag"])
+                    if len(bild) > 4:
+                        hell = max(2, round(hell * bild[4] / 100))
                     stand = (an, takt, wechsel, (farbe, hell) if an else None, nacht if led != LED_START else None)
                     if self._led_gesendet.get(led) == stand:
                         continue
