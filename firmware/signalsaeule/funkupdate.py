@@ -33,6 +33,7 @@ import pathlib
 import re
 import socket
 import subprocess
+import os
 import sys
 import threading
 import time
@@ -57,7 +58,8 @@ if "--schaltbox" in sys.argv:
     HA_DATEI = "schaltbox-r4.ota"
     NAME = "Schaltbox"
     TYP = "box"
-    HOST = "192.168.1.81"
+    # BOX_HOST=<Adresse> davor, wenn die Box per DHCP eine andere bekommen hat (16.12.2026: .77 statt .81)
+    HOST = os.environ.get("BOX_HOST", "192.168.1.81")
 FQBN = "arduino:renesas_uno:unor4wifi"
 MAGIC_UNOR4WIFI = 0x23411002          # USB-Kennung 2341:1002, prueft der WLAN-Prozessor
 

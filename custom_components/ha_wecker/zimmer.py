@@ -40,6 +40,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .box import KABEL_FARBEN
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -549,6 +550,8 @@ class Zimmer:
                 continue
             teile = stand[3][0].split(":")
             effekt = teile[1] if len(teile) > 1 else None
+            if ist.get("farbe") == KABEL_FARBEN.get(teile[0]):
+                continue                             # ueber das Kabel gestellt: dort heisst die Farbe wie ihr Wert
             if ist.get("farbe") != teile[0] or (effekt and ist.get("effekt") != effekt) or (
                     not effekt and ist.get("effekt") in ("atmen", "verlauf")) or ist.get("hell", stand[3][1]) != stand[3][1]:
                 self._notiz(f"LED zeigt {ist.get('farbe')}/{ist.get('effekt')} statt {stand[3][0]}: neu senden")

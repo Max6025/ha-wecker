@@ -115,6 +115,27 @@ async def box_abfragen(hass: HomeAssistant, host: str) -> dict[str, Any]:
 # "alle" ist kein eigener Ausgang, sondern der Befehl fuer alle LEDs zusammen
 KEY_ALLE = "alle"
 
+# Die Farben der RGB-LED im Not-Aus, wie die Box sie kennt (schaltbox-r4.ino, FARBEN) - fuer den Weg ueber das Kabel
+# des Displays, der keine Namen traegt (Display ab 2.30.0, Box ab 1.17.0).
+KABEL_FARBEN = {
+    "rot": "ff0000", "orange": "ff4600", "gelb": "ffaa00", "gruen": "00ff00", "tuerkis": "00ff6e", "cyan": "00ffff",
+    "blau": "0000ff", "violett": "8200ff", "pink": "ff008c", "magenta": "ff00ff", "weiss": "ffffff", "warmweiss": "ff962d",
+}
+KABEL_EFFEKTE = {"fest": 0, "atmen": 1, "verlauf": 2, "regenbogen": 3, "bunt": 4}
+
+
+def _farbe_fuers_kabel(params: dict[str, Any]) -> dict[str, Any]:
+    """farbe/farbe2/effekt/hell/periode eines LED-Befehls als Zahlen fuer /box/led am Display; leer = keine Farbe."""
+    farbe = str(params.get("farbe") or "")
+    if not farbe:
+        return {}
+    effekt = KABEL_EFFEKTE.get(farbe, KABEL_EFFEKTE.get(str(params.get("effekt") or "fest"), 0))
+    rgb = KABEL_FARBEN.get(farbe, farbe if len(farbe) == 6 else "000000")
+    zwei = str(params.get("farbe2") or "")
+    return {"rgb": rgb, "rgb2": KABEL_FARBEN.get(zwei, zwei if len(zwei) == 6 else "000000"), "effekt": effekt,
+            "hell": int(params.get("hell") or 100), "periode": int(params.get("periode") or 0)}
+
+
 class BoxCoordinator(GarageCoordinator):
     """Fragt die Schaltbox ab und schaltet ihre LEDs."""
 
@@ -389,7 +410,7 @@ class BoxCoordinator(GarageCoordinator):
         neu["leds"] = leds
         return neu
 
-    async def _post(self, pfad: str, params: dict[str, Any]) -> None:
+    async def _post(self, pfad: str, params: dict[str, Any]) -> None:  # noqa: D401
         """LED-Befehle nehmen den Weg ueber das Display, wenn das WLAN der Box weg ist."""
         if not pfad.startswith("/api/led/"):
             await super()._post(pfad, params)
@@ -411,6 +432,7 @@ class BoxCoordinator(GarageCoordinator):
         dauer = int(params.get("dauer") or 0) if an else 0
         frage = {"ziel": key, "an": 1 if an else 0, "blinken": takt, "dauer": dauer,
                  "wechsel": 1 if str(params.get("wechsel", "0")) not in ("0", "false", "False", "") else 0}
+        frage.update(_farbe_fuers_kabel(params))
         session = async_get_clientsession(self.hass)
         try:
             async with session.get(

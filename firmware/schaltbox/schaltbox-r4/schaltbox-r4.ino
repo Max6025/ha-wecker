@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.16.0";
+static const char* VERSION  = "1.17.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -863,7 +863,7 @@ static void koppelAnfrage() {                        // der ESP will lesen (Unte
 }
 
 static void koppelEmpfang(int n) {                   // der ESP hat geschrieben (Unterbrechung)
-  uint8_t d[12];
+  uint8_t d[13];
   uint8_t i = 0;
   while (Wire.available()) {
     const uint8_t b = (uint8_t)Wire.read();
@@ -899,6 +899,31 @@ static void koppelEmpfang(int n) {                   // der ESP hat geschrieben 
     koppelEmpfangen = koppelEmpfangen + 1;
     koppelZuletzt = millis();
     geaendert = true;
+    return;
+  }
+  if (i == 12 && d[0] == 0xB5) {                     // Farbe der RGB-LED (seit 1.17.0), kommt vor dem LED-Befehl
+    uint8_t x = 0x5A;
+    for (uint8_t k = 0; k < 11; k++) x ^= d[k];
+    if (x != d[11] || d[7] > E_BUNT) { koppelFehler = koppelFehler + 1; return; }
+    const bool anlauf = anlaufPhase != A_FREI;
+    RgbBild b = anlauf ? (rgbWunschDa ? rgbWunsch : RGB_BLAU) : rgb;
+    memcpy(b.c1, d + 1, 3);
+    memcpy(b.c2, d + 4, 3);
+    b.effekt = d[7];
+    if (d[8] >= 1 && d[8] <= 100) b.hell = d[8];
+    const uint16_t per = ((uint16_t)d[9] << 8) | d[10];
+    if (per >= 200) b.periode = per;
+    static const char HEXZ[] = "0123456789abcdef";       // der Name ist hier die Farbe selbst
+    for (uint8_t k = 0; k < 3; k++) { b.name[2 * k] = HEXZ[d[1 + k] >> 4]; b.name[2 * k + 1] = HEXZ[d[1 + k] & 15]; }
+    b.name[6] = 0;
+    if (b.effekt == E_BUNT) strcpy(b.name, "bunt");
+    else if (b.effekt == E_REGENBOGEN) strcpy(b.name, "regenbogen");
+    const uint32_t maske = __get_PRIMASK();
+    __disable_irq();
+    if (anlauf) { rgbWunsch = b; rgbWunschDa = true; } else rgb = b;
+    if (!maske) __enable_irq();
+    koppelEmpfangen = koppelEmpfangen + 1;
+    koppelZuletzt = millis();
     return;
   }
   if (i == 4 && d[0] == 0xB3) {                      // Stand von Home Assistant fuer den Anlauf
