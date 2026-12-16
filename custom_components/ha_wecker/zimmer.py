@@ -68,6 +68,10 @@ VORGABE: dict[str, Any] = {
     "licht_k": 4000,            # Farbtemperatur, wenn sie als Licht mitleuchtet (beim Arbeiten, am Tag)
     "bett_tag_licht": True,     # am Tag (Sonne ueber dem Horizont) Licht statt Szene
     "nacht_hell": 30, "rote_reihen": [9, 10, 11], "nachlauf_s": 120,
+    # Abend (Max am 16.12.2026): ab dieser Uhrzeit geht in der gemuetlichen Stufe (Automatik an, nicht am PC) das
+    # Hauptlicht ganz aus, die Bettlampe zeigt eine eigene Szene etwas heller, die Dosen aus "abend_aus"
+    # (Signalsaeule) gehen aus. Gilt bis "abend_bis" Uhr frueh.
+    "abend": True, "abend_ab": 21, "abend_bis": 4, "szene_abend": "Dreamland", "abend_hell": 70,
     # Nacht (fuer Bettlampe am Taster und die Lade-Erinnerung)
     "nacht_von": 20, "nacht_bis": 6, "handy_schwelle": 30, "handy_max_s": 600,
     # LEDs im Taster: was sie bei eingeschalteter Helligkeits-Automatik zeigen ("an", "aus", "blinkt")
@@ -105,6 +109,7 @@ VORGABE: dict[str, Any] = {
 EINSTELLBAR: dict[str, Any] = {
     "lang_s": (float, 0.3, 2.0), "doppel_s": (float, 0.2, 1.0), "dimm_rate": (float, 3.0, 40.0),
     "szene_lava": str, "szene_abfahrt": str, "szene_wolken": str, "szene_nacht": str,
+    "abend": bool, "abend_ab": (int, 0, 23), "abend_bis": (int, 0, 23), "szene_abend": str, "abend_hell": (int, 1, 100),
     "warmweiss_k": (int, 2000, 6500), "wecker_hell": (int, 1, 100), "nach_wecker_hell": (int, 1, 100),
     "start_hell": (int, 1, 100), "wolken_hell": (int, 1, 100), "nacht_hell": (int, 1, 100),
     "nachlauf_s": (int, 0, 1800), "nacht_von": (int, 0, 23), "nacht_bis": (int, 0, 23),
@@ -132,8 +137,14 @@ WECKER_LOESEN = "loesen"
 
 # Was ueber einen Neustart von Home Assistant hinweg gilt
 MERKER = ("aktiv", "uebernommen", "einstellungen", "sperre", "wecker", "hoch", "handy", "nach_wecker", "nacht_szene", "bett_taster",
-          "bett_stand", "ausgleich", "anteil", "auto_hell", "wand_weg")
+          "bett_stand", "ausgleich", "anteil", "auto_hell", "wand_weg", "abend")
 WAND_FRIST_S = 4.0          # so kurz nach dem Druck am Wandtaster muss das Licht ausgehen, damit es als "alles aus" gilt
+
+
+def _stunde() -> float:
+    """Die Uhrzeit als Stunde mit Bruchteil (eigene Funktion, damit Tests sie stellen koennen)."""
+    t = dt_util.now()
+    return t.hour + t.minute / 60
 
 
 def _jetzt() -> float:
@@ -174,6 +185,7 @@ class Zimmer:
         self.ausgleich = 0               # um so viel Prozent steht das Hauptlicht hoeher, weil die Bettlampe fehlt
         self.anteil = 20                 # Anteil der Bettlampe am Raumlicht (Prozent ihrer Helligkeit)
         self.auto_hell = 50              # Mindesthelligkeit der Bettlampe bei Helligkeits-Automatik
+        self.abend = False               # Abendmodus laeuft: Hauptlicht aus, Bettlampe in der Abendszene
         self.wand_weg: list[str] | None = None   # am Wandtaster ausgeschaltet: diese Dosen waren an (None = nicht aktiv)
         # --- fluechtig ---
         self._lage: dict[str, tuple[bool, int]] = {}      # letzte bekannte Stellung der Box-Eingaenge
@@ -199,6 +211,8 @@ class Zimmer:
         self._led_timer: CALLBACK_TYPE | None = None
         self._licht_aus_um: float | None = None
         self._wand_um = 0.0                     # letzter einfacher Druck am Wandtaster
+        self._abend_zeit_war = False            # war beim letzten Blick schon Abend? (fuer den Uebergang um 21 Uhr)
+        self._arbeit_war = False
         self._haupt_aus_um: float | None = None
         self._sperre_aus_um: float | None = None
         self._bett_hell = 0
@@ -242,10 +256,13 @@ class Zimmer:
             self._bett_hell = _pct(st)
 
         @callback
-        def _stunde(_jetzt) -> None:
+        def _zur_stunde(_jetzt) -> None:
             self._led_stellen()                      # Tag/Nacht wechselt: die Box erfaehrt es mit dem LED-Befehl
 
-        self._ab.append(async_track_time_change(self.hass, _stunde, minute=0, second=5))
+        self._ab.append(async_track_time_change(self.hass, _zur_stunde, minute=0, second=5))
+        self._abend_zeit_war = self.abend_zeit
+        self._arbeit_war = self._ist("arbeitslicht")
+        self._ab.append(async_track_time_change(self.hass, self._abend_minute, second=20))
         self._aufraeumen_nach_start()
         self._neu(bett_neu=True)
 
@@ -381,6 +398,13 @@ class Zimmer:
     def nacht(self) -> bool:
         h = dt_util.now().hour
         return h >= self.cfg["nacht_von"] or h < self.cfg["nacht_bis"]
+
+    @property
+    def abend_zeit(self) -> bool:
+        if not self.cfg["abend"]:
+            return False
+        h, ab, bis = _stunde(), self.cfg["abend_ab"], self.cfg["abend_bis"]
+        return (ab <= h or h < bis) if ab > bis else ab <= h < bis
 
     @property
     def tag(self) -> bool:
@@ -590,6 +614,7 @@ class Zimmer:
 
     def _haupt_gewechselt(self, ein: bool) -> None:
         if not ein:
+            self._abend_ende("Hauptschalter aus")
             self._haupt_aus_um = _jetzt()
             self._spaeter("bett_nachlauf_h", self.cfg["nachlauf_s"] + 1, self._neu)
         if self.sperre:
@@ -917,7 +942,7 @@ class Zimmer:
             return
         self._wand_um = _jetzt()
         um = self._licht_aus_um
-        if um is not None and _jetzt() - um < WAND_FRIST_S and not self.licht_an:
+        if um is not None and _jetzt() - um < WAND_FRIST_S and not self.licht_an and not self.abend:
             self._wand_aus()                         # das Licht war schneller gemeldet als der Druck
 
     def _wand_aus(self) -> None:
@@ -935,10 +960,64 @@ class Zimmer:
 
     def _wand_zurueck(self) -> None:
         dosen, self.wand_weg = self.wand_weg or [], None
+        if self._abend_gilt():
+            dosen = [e for e in dosen if e not in (self.cfg.get("abend_aus") or [])]   # die bleiben am Abend aus
         self._merken()
         self._notiz("Wandtaster: wieder zurueck")
         if dosen and not self.demo:
             self._ruf("switch", "turn_on", {"entity_id": dosen})
+        self._abend_beginnen("nach dem Wandtaster")
+
+    # --- der Abend
+
+    def _abend_gilt(self) -> bool:
+        """Jetzt waere Abendmodus: Uhrzeit, alles eingeschaltet, Automatik in der gemuetlichen Stufe."""
+        return (self._tut_was() and self.abend_zeit and self.haupt and not self.sperre and self.automatik
+                and not self._ist("arbeitslicht") and not self._ist("klingelt") and self.wand_weg is None)
+
+    def _abend_beginnen(self, anlass: str) -> None:
+        if not self._abend_gilt():
+            return
+        self.abend = True
+        self._merken()
+        self._notiz(f"Abend ({anlass}): Hauptlicht aus, Bettlampe in der Abendszene")
+        if self.licht_an and (licht := self.cfg.get("licht")):
+            self._ruf("light", "turn_off", {"entity_id": licht})
+        aus = [e for e in (self.cfg.get("abend_aus") or [])
+               if isinstance(e, str) and (st := self.hass.states.get(e)) is not None and st.state == "on"]
+        if aus:
+            self._ruf("switch", "turn_off", {"entity_id": aus})
+        self._neu()
+
+    def _abend_ende(self, anlass: str) -> None:
+        if not self.abend:
+            return
+        self.abend = False
+        self._merken()
+        self._notiz(f"Abend vorbei ({anlass})")
+
+    @callback
+    def _abend_minute(self, _zeit=None) -> None:
+        zeit = self.abend_zeit
+        if zeit and not self._abend_zeit_war:
+            self._abend_beginnen("es ist so weit")
+        elif not zeit and self._abend_zeit_war and self.abend:
+            self._abend_ende("Uhrzeit")
+            self._neu()
+        self._abend_zeit_war = zeit
+
+    def _abend_licht_an(self) -> None:
+        """Im Abendmodus ging das Hauptlicht an: am Wandtaster heisst das "alles aus", sonst will Max Licht."""
+        if not self.abend:
+            return
+        if _jetzt() - self._wand_um < WAND_FRIST_S:
+            self._abend_ende("Wandtaster")
+            if self.licht_an and (licht := self.cfg.get("licht")):
+                self._ruf("light", "turn_off", {"entity_id": licht})
+            self._wand_aus()
+        else:
+            self._abend_ende("Licht von Hand eingeschaltet")
+        self._neu()
 
     @callback
     def _licht_gemeldet(self, event: Event) -> None:
@@ -946,7 +1025,10 @@ class Zimmer:
         war_an, ist_an = alt is not None and alt.state == "on", neu is not None and neu.state == "on"
         if ist_an and not war_an and self.wand_weg is not None:
             self._wand_zurueck()
-        elif war_an and not ist_an and neu is not None and neu.state == "off" and _jetzt() - self._wand_um < WAND_FRIST_S:
+        elif ist_an and not war_an and self.abend:
+            self._spaeter("abendlicht", 1.0, self._abend_licht_an)     # der Druck am Wandtaster kann spaeter gemeldet werden
+        elif (war_an and not ist_an and neu is not None and neu.state == "off" and not self.abend
+              and _jetzt() - self._wand_um < WAND_FRIST_S):
             self._licht_aus_um = _jetzt()
             self._wand_aus()
         if ist_an and not war_an:
@@ -1022,6 +1104,10 @@ class Zimmer:
     def _lage_gemeldet(self, event: Event) -> None:
         if self.handy and not self._handy_leer():
             self._handy_ende()
+        arbeit = self._ist("arbeitslicht")
+        if self._arbeit_war and not arbeit:
+            self._abend_beginnen("nicht mehr am PC")
+        self._arbeit_war = arbeit
         self._neu()
 
     # ------------------------------------------------------------------ LEDs
@@ -1194,6 +1280,8 @@ class Zimmer:
             jetzt, frist = _jetzt(), self.cfg["nachlauf_s"]
             nachlauf = any(um is not None and jetzt - um < frist for um in (self._haupt_aus_um, self._sperre_aus_um))
             return "halten" if (self.sperre or nachlauf) and self.bett_stand != "nacht" else "aus"
+        if not self.licht_an and self.abend:
+            return "abend"
         if not self.licht_an:
             return "wolken" if self.bett_taster else "aus"
         st = self._st("pc_status")
@@ -1256,7 +1344,7 @@ class Zimmer:
             self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": self._szene_pct()})
         else:
             hell = {"lava": self._szene_pct(), "abfahrt": self._szene_pct(),
-                    "wolken": c["wolken_hell"], "nacht": c["nacht_hell"]}[modus]
+                    "wolken": c["wolken_hell"], "nacht": c["nacht_hell"], "abend": c["abend_hell"]}[modus]
             self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": hell, "effect": c[f"szene_{modus}"]})
 
     async def _bett_blinkmuster(self, lampe: str) -> None:
