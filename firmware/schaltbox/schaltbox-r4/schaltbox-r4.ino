@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.15.1";
+static const char* VERSION  = "1.16.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -137,48 +137,125 @@ static Leuchte LEUCHTEN[] = {
 };
 static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 
-// Die LED im Not-Aus ist eine RGB-LED mit gemeinsamer Anode (LOW = an). Bit 0 Rot, Bit 1 Gruen, Bit 2 Blau.
+// Die LED im Not-Aus ist eine RGB-LED mit gemeinsamer Anode (LOW = an) an D9 (Rot), D10 (Gruen), D8 (Blau).
+// Seit 1.16.0 (Max am 16.12.2026: "sie kann dimmen, Farbverlaeufe, etc") mischt die Box jede Farbe: ein
+// eigener Zeitgeber taktet die drei Pins (Software-PWM, 100 Stufen bei 100 Hz - D8 hat am R4 kein PWM).
+//   &farbe=<Name>|<rrggbb>   rot orange gelb gruen tuerkis cyan blau violett pink magenta weiss warmweiss,
+//                            dazu bunt (kraeftige Farben der Reihe nach, eine je Blinktakt) und regenbogen
+//   &hell=<1..100>           Helligkeit
+//   &effekt=fest|atmen|verlauf   atmen: schwillt an und ab; verlauf: gleitet zwischen farbe und &farbe2=
+//   &periode=<ms>            Dauer eines Durchgangs von atmen, verlauf und regenbogen
+// Ein Befehl mit &farbe= ohne &effekt= steht fest. Blinken (&blinken=) geht mit allem zusammen.
 static const uint8_t IDX_RGB = 1;
 static const uint8_t RGB_PINS[3] = {9, 10, 8};
-static volatile uint8_t rgbFarbe = 0b100;          // Blau, wie die LED, die vorher dort sass
-static volatile uint8_t rgbSteht = 0xFF;           // was zuletzt an den Pins stand (0xFF = noch nichts)
-static const char* const FARBEN[8] = {"aus", "rot", "gruen", "gelb", "blau", "magenta", "cyan", "weiss"};
+enum : uint8_t { E_FEST, E_ATMEN, E_VERLAUF, E_REGENBOGEN, E_BUNT };
+static const char* const EFFEKTE[5] = {"fest", "atmen", "verlauf", "regenbogen", "bunt"};
+struct RgbBild { uint8_t c1[3]; uint8_t c2[3]; uint8_t effekt; uint16_t periode; uint8_t hell; char name[12]; };
+static const RgbBild RGB_PINK = {{255, 0, 140}, {0, 0, 0}, E_FEST, 3000, 100, "pink"};
+static const RgbBild RGB_BLAU = {{0, 0, 255}, {0, 0, 0}, E_FEST, 3000, 100, "blau"};
+static RgbBild rgb = RGB_PINK;                     // gilt jetzt (geschrieben nur bei gesperrten Unterbrechungen)
+static RgbBild rgbWunsch;                          // im Anlauf bestellt, gilt ab der Freigabe
+static bool rgbWunschDa = false;
+static const uint8_t PWM_STUFEN = 100;
+static volatile uint8_t pwmStufe[3] = {0, 0, 0};   // 0 = aus ... PWM_STUFEN = voll an
+static const uint8_t BUNT[6] = {0b001, 0b010, 0b100, 0b011, 0b101, 0b110};
+struct FarbName { const char* name; uint8_t c[3]; };
+static const FarbName FARBEN[] = {
+  {"rot", {255, 0, 0}}, {"orange", {255, 70, 0}}, {"gelb", {255, 170, 0}}, {"gruen", {0, 255, 0}},
+  {"tuerkis", {0, 255, 110}}, {"cyan", {0, 255, 255}}, {"blau", {0, 0, 255}}, {"violett", {130, 0, 255}},
+  {"pink", {255, 0, 140}}, {"magenta", {255, 0, 255}}, {"weiss", {255, 255, 255}}, {"warmweiss", {255, 150, 45}},
+};
 
-// Stellt die Pins einer Leuchte. Laeuft im Zeitgeber: nur digitalWrite.
-static inline void leuchtePins(uint8_t i, bool an) {
-  if (i != IDX_RGB) { digitalWrite(LEUCHTEN[i].pin, an ? HIGH : LOW); return; }
-  const uint8_t maske = an ? rgbFarbe : 0;
-  if (maske == rgbSteht) return;
-  rgbSteht = maske;
-  for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB_PINS[k], (maske >> k) & 1 ? LOW : HIGH);
+// Der schnelle Zeitgeber (10 kHz): taktet die drei Pins. Nur digitalWrite.
+static void pwmISR(timer_callback_args_t*) {
+  static uint8_t z = 0, steht[3] = {0, 0, 0};
+  if (z == 0) {
+    for (uint8_t k = 0; k < 3; k++) { steht[k] = pwmStufe[k]; digitalWrite(RGB_PINS[k], steht[k] ? LOW : HIGH); }
+  } else {
+    for (uint8_t k = 0; k < 3; k++) if (z == steht[k]) digitalWrite(RGB_PINS[k], HIGH);
+  }
+  if (++z >= PWM_STUFEN) z = 0;
 }
 
-// "bunt" (seit 1.15.0): die kraeftigen Farben der Reihe nach, eine je Blinktakt (ohne Takt alle 600 ms)
-static const uint8_t FARBE_BUNT = 8;
-static const uint8_t BUNT[6] = {0b001, 0b010, 0b100, 0b011, 0b101, 0b110};
-static volatile bool rgbBunt = false;
-static uint8_t farbeWunsch = 0xFF;                 // im Anlauf bestellt, gilt ab der Freigabe (0xFF = nichts)
+// Laeuft im 100-Hz-Zeitgeber: was die RGB-LED in diesem Augenblick zeigt.
+static void rgbRechnen(bool soll, uint32_t jetzt, uint32_t ab, uint16_t takt, uint16_t versatz) {
+  uint8_t c[3] = {0, 0, 0};
+  if (soll) {
+    const uint32_t per = rgb.periode >= 200 ? rgb.periode : 3000;
+    const uint32_t t = (jetzt - ab) % per;
+    uint32_t tri = t * 510u / per;                 // 0..255..0
+    if (tri > 255) tri = 510 - tri;
+    switch (rgb.effekt) {
+      case E_ATMEN:
+        for (uint8_t k = 0; k < 3; k++) c[k] = (uint8_t)((uint32_t)rgb.c1[k] * (25u + tri * 230u / 255u) / 255u);
+        break;
+      case E_VERLAUF:
+        for (uint8_t k = 0; k < 3; k++) c[k] = (uint8_t)((int)rgb.c1[k] + ((int)rgb.c2[k] - (int)rgb.c1[k]) * (int)tri / 255);
+        break;
+      case E_REGENBOGEN: {
+        const uint16_t h = (uint16_t)(t * 1530u / per);        // sechs Abschnitte zu je 255
+        const uint8_t a = h / 255, f = h % 255;
+        const uint8_t tab[6][3] = {{255, f, 0}, {(uint8_t)(255 - f), 255, 0}, {0, 255, f}, {0, (uint8_t)(255 - f), 255}, {f, 0, 255}, {255, 0, (uint8_t)(255 - f)}};
+        for (uint8_t k = 0; k < 3; k++) c[k] = tab[a % 6][k];
+        break;
+      }
+      case E_BUNT: {
+        const uint8_t m = BUNT[((jetzt - ab + versatz) / (takt ? takt : 600)) % 6];
+        for (uint8_t k = 0; k < 3; k++) c[k] = (m >> k) & 1 ? 255 : 0;
+        break;
+      }
+      default:
+        for (uint8_t k = 0; k < 3; k++) c[k] = rgb.c1[k];
+    }
+  }
+  for (uint8_t k = 0; k < 3; k++) {
+    const uint32_t v = (uint32_t)c[k] * rgb.hell / 100u;                  // 0..255
+    uint8_t st = (uint8_t)((v * v * PWM_STUFEN + 32512u) / 65025u);       // das Auge: quadratisch
+    if (v && !st) st = 1;
+    pwmStufe[k] = st;
+  }
+}
+
+static int8_t hexZiffer(char z) {
+  if (z >= '0' && z <= '9') return z - '0';
+  if (z >= 'a' && z <= 'f') return z - 'a' + 10;
+  if (z >= 'A' && z <= 'F') return z - 'A' + 10;
+  return -1;
+}
+// Name oder rrggbb -> Farbe; false = kenne ich nicht
+static bool farbeLesen(const String& name, uint8_t c[3]) {
+  for (const FarbName& f : FARBEN) if (name == f.name) { memcpy(c, f.c, 3); return true; }
+  if (name.length() != 6) return false;
+  for (uint8_t k = 0; k < 3; k++) {
+    const int8_t h = hexZiffer(name[2 * k]), l = hexZiffer(name[2 * k + 1]);
+    if (h < 0 || l < 0) return false;
+    c[k] = (uint8_t)(h * 16 + l);
+  }
+  return true;
+}
+// Liest farbe, farbe2, effekt, hell, periode aus einem Befehl in ein Bild (was fehlt, bleibt)
+static void rgbLesen(RgbBild& b, const String& farbe, const String& farbe2, const String& effekt, long hell, long periode) {
+  if (farbe == "bunt") { b.effekt = E_BUNT; strcpy(b.name, "bunt"); }
+  else if (farbe == "regenbogen") { b.effekt = E_REGENBOGEN; strcpy(b.name, "regenbogen"); }
+  else if (farbe.length() && farbeLesen(farbe, b.c1)) {
+    b.effekt = E_FEST;
+    strncpy(b.name, farbe.c_str(), sizeof(b.name) - 1); b.name[sizeof(b.name) - 1] = 0;
+  }
+  if (farbe2.length()) farbeLesen(farbe2, b.c2);
+  if (effekt == "atmen") b.effekt = E_ATMEN;
+  else if (effekt == "verlauf") b.effekt = E_VERLAUF;
+  else if (effekt == "fest" && b.effekt != E_BUNT && b.effekt != E_REGENBOGEN) b.effekt = E_FEST;
+  if (hell >= 1 && hell <= 100) b.hell = (uint8_t)hell;
+  if (periode >= 200 && periode <= 60000) b.periode = (uint16_t)periode;
+}
+static void rgbSetzen(const RgbBild& b) {
+  noInterrupts();
+  rgb = b;
+  interrupts();
+}
 // Nacht (seit 1.15.0): sagt Home Assistant mit &nacht=1|0 an jedem LED-Befehl. Steht im EEPROM, damit die Box
 // es schon beim Einschalten weiss - nachts bleibt der Anlauf dunkel, am Tag leuchtet er pink.
 static bool nachtRuhe = false;
-
-// Liest &farbe=...; 0 = keine (gueltige) Angabe
-static uint8_t farbeLesen(const String& name) {
-  if (name == "bunt") return FARBE_BUNT;
-  if (name == "pink") return 0b101;
-  for (uint8_t k = 1; k < 8; k++) if (name == FARBEN[k]) return k;   // seit 1.15.1 wieder mit Weiss (alle drei an)
-  return 0;
-}
-static void farbeSetzen(uint8_t f) {
-  if (f == FARBE_BUNT) { rgbBunt = true; return; }
-  rgbBunt = false;
-  rgbFarbe = f & 7;
-}
-static void farbeBestellen(const String& name, bool anlauf) {
-  const uint8_t f = farbeLesen(name);
-  if (!f) return;
-  if (anlauf) farbeWunsch = f; else farbeSetzen(f);
-}
 static void nachtLesen(const String& wert) {
   if (!wert.length()) return;
   const bool n = wert == "1";
@@ -363,21 +440,24 @@ static void taktISR(timer_callback_args_t*) {
       l.befristet = false;
       geaendert = true;
     }
-    if (i == IDX_RGB && rgbBunt && l.an) {
-      const uint16_t t = l.takt ? l.takt : 600;
-      rgbFarbe = BUNT[((jetzt - l.ab + l.versatz) / t) % 6];
-    }
     const bool soll = l.an && imTakt(l.takt, l.ab, l.versatz);
-    if (soll != l.live || (i == IDX_RGB && soll && rgbFarbe != rgbSteht)) {
+    if (i == IDX_RGB) {
       l.live = soll;
 #ifndef TEST_TISCH
-      leuchtePins(i, soll);
+      rgbRechnen(soll, jetzt, l.ab, l.takt, l.versatz);
+#endif
+    } else if (soll != l.live) {
+      l.live = soll;
+#ifndef TEST_TISCH
+      digitalWrite(l.pin, soll ? HIGH : LOW);
 #endif
     }
   }
 }
 
-static bool taktgeberStarten() {
+FspTimer pwmgeber;
+static bool pwmLaeuft = false;
+static bool zeitgeberHolen(FspTimer& t, float hz, void (*isr)(timer_callback_args_t*)) {
   uint8_t typ;
   int8_t kanal = FspTimer::get_available_timer(typ);
   if (kanal < 0) {
@@ -385,11 +465,19 @@ static bool taktgeberStarten() {
     kanal = FspTimer::get_available_timer(typ, true);
   }
   if (kanal < 0) return false;
-  if (!taktgeber.begin(TIMER_MODE_PERIODIC, typ, (uint8_t)kanal, 100.0f, 0.0f, taktISR, nullptr))
-    return false;
-  if (!taktgeber.setup_overflow_irq()) return false;
-  if (!taktgeber.open()) return false;
-  return taktgeber.start();
+  if (!t.begin(TIMER_MODE_PERIODIC, typ, (uint8_t)kanal, hz, 0.0f, isr, nullptr)) return false;
+  if (!t.setup_overflow_irq()) return false;
+  if (!t.open()) return false;
+  return t.start();
+}
+
+static bool taktgeberStarten() {
+  if (!zeitgeberHolen(taktgeber, 100.0f, taktISR)) return false;
+#ifndef TEST_TISCH
+  pwmLaeuft = zeitgeberHolen(pwmgeber, 100.0f * PWM_STUFEN, pwmISR);
+  if (!pwmLaeuft) Serial.println("RGB: kein Zeitgeber frei - die LED bleibt, wie sie steht");
+#endif
+  return true;
 }
 
 // ------------------------------------------------------------------ Matrix
@@ -966,7 +1054,8 @@ static String stateJson() {
     s += ",\"an\":" + String(l.an ? "true" : "false");
     s += ",\"live\":" + String(l.live ? "true" : "false");
     s += ",\"takt_ms\":" + String(l.an ? l.takt : 0);
-    if (i == IDX_RGB) s += ",\"farbe\":\"" + String(rgbBunt ? "bunt" : FARBEN[rgbFarbe & 7]) + "\",\"nacht\":" + String(nachtRuhe ? "true" : "false");
+    if (i == IDX_RGB) s += ",\"farbe\":\"" + String(rgb.name) + "\",\"effekt\":\"" + String(EFFEKTE[rgb.effekt]) + "\",\"hell\":" + String(rgb.hell)
+                           + ",\"pwm\":" + String(pwmLaeuft ? "true" : "false") + ",\"nacht\":" + String(nachtRuhe ? "true" : "false");
     s += ",\"befristet\":" + String(l.an && l.befristet ? "true" : "false") + "}";
   }
   s += "]}";
@@ -1276,6 +1365,16 @@ static bool neustartWunsch = false;
 static uint32_t neustartAb = 0;
 
 // Eine LED stellen. Nur Zuweisungen - gerufen unter gesperrten Unterbrechungen.
+// Farbe, Effekt, Helligkeit und Nacht aus einem LED-Befehl; im Anlauf nur vorgemerkt
+static void rgbBefehl(const String& ziel) {
+  nachtLesen(argWert(ziel, "nacht"));
+  const bool anlauf = anlaufPhase != A_FREI;
+  RgbBild b = anlauf ? (rgbWunschDa ? rgbWunsch : RGB_BLAU) : rgb;
+  rgbLesen(b, argWert(ziel, "farbe"), argWert(ziel, "farbe2"), argWert(ziel, "effekt"),
+           argWert(ziel, "hell").toInt(), argWert(ziel, "periode").toInt());
+  if (anlauf) { rgbWunsch = b; rgbWunschDa = true; }
+  else rgbSetzen(b);
+}
 static void ledStellen(uint8_t i, bool an, long takt, long dauer, uint32_t ab, uint16_t versatz) {
   Leuchte& l = LEUCHTEN[i];
   l.an = an;
@@ -1322,8 +1421,7 @@ static void anlaufBild(uint8_t p) {
   if (p == A_FREI) return;
   const bool schalter = p == A_SCHALTER, hell = !nachtRuhe;
   noInterrupts();
-  rgbBunt = false;
-  rgbFarbe = 0b101;
+  rgb = RGB_PINK;
   const uint32_t ab = millis();
   ledStellen(0, hell && schalter, 0, 0, ab, 0);
   ledStellen(IDX_RGB, hell, schalter ? 500 : 0, 0, ab, 0);
@@ -1343,8 +1441,8 @@ static void anlaufFreigeben(const char* grund) {
   anlaufNurKabel = false;
   strncpy(anlaufGrund, grund, sizeof(anlaufGrund) - 1);
   noInterrupts();
-  farbeSetzen(farbeWunsch != 0xFF ? farbeWunsch : 0b100);   // nichts bestellt: Blau wie bisher
-  farbeWunsch = 0xFF;
+  rgb = rgbWunschDa ? rgbWunsch : RGB_BLAU;                 // nichts bestellt: Blau wie bisher
+  rgbWunschDa = false;
   const uint32_t ab = millis();
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     // i = 0: gruene LED im Starttaster (Licht brennt), i = 1: blaue LED im Not-Aus (Lichtautomatik laeuft)
@@ -1509,8 +1607,7 @@ static void httpBedienen() {
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
       const bool wechsel = wahr(argWert(ziel, "wechsel"));
-      farbeBestellen(argWert(ziel, "farbe"), anlaufPhase != A_FREI);
-      nachtLesen(argWert(ziel, "nacht"));
+      rgbBefehl(ziel);
       if (anlaufPhase != A_FREI) {
         for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
           ledWunsch[i] = LedWunsch{true, an, p, d, (uint16_t)((wechsel && (i & 1) && p > 1) ? p / 2 : 0)};
@@ -1529,7 +1626,7 @@ static void httpBedienen() {
       const bool an = wahr(argWert(ziel, "an"));
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
-      if (treffer == IDX_RGB) { farbeBestellen(argWert(ziel, "farbe"), anlaufPhase != A_FREI); nachtLesen(argWert(ziel, "nacht")); }
+      if (treffer == IDX_RGB) rgbBefehl(ziel);
       if (anlaufPhase != A_FREI) ledWunsch[treffer] = LedWunsch{true, an, p, d, 0};
       else {
         noInterrupts();
@@ -1735,8 +1832,7 @@ void setup() {
   pinMode(LEUCHTEN[0].pin, OUTPUT);
   digitalWrite(LEUCHTEN[0].pin, LOW);
   nachtRuhe = EEPROM.read(0) == 1;
-  rgbFarbe = 0b101;                               // pink: die Box faehrt hoch, die Tasten sind gesperrt
-  leuchtePins(IDX_RGB, !nachtRuhe);
+  if (!nachtRuhe) { digitalWrite(RGB_PINS[0], LOW); digitalWrite(RGB_PINS[2], LOW); }   // pink, bis der Zeitgeber laeuft
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
 #endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = false; LEUCHTEN[i].live = false; }
