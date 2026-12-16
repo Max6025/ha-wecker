@@ -85,7 +85,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.13.0";
+static const char* VERSION  = "1.14.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -162,7 +162,9 @@ static uint8_t farbeLesen(const String& name) {
 //
 // Seit 1.9.0 (Max, 11.12.2026): nach jedem Einschalten ist die Box erst einmal zu. Im Geraet, nicht in
 // Home Assistant:
-//   1. Strom da: beide LEDs leuchten dauerhaft. Kein Tastendruck zaehlt, kein Ereignis geht hinaus.
+//   1. Strom da: kein Tastendruck zaehlt, kein Ereignis geht hinaus. Die LEDs bleiben DUNKEL (seit 1.14.0,
+//      Max am 16.12.2026: die Box startete nachts mehrmals neu und machte jedes Mal beide Taster-LEDs an).
+//      Bis 1.13.0 leuchteten beide, bis die Box freigab.
 //      /api/state nennt die Phase; Home Assistant zeigt die Eingaenge so lange als "nicht verfuegbar"
 //      (Integration ab 2.32.0) und uebernimmt bei der Freigabe ihre Stellung, ohne etwas zu schalten.
 //   2. WLAN steht: die Box fragt Home Assistant, ob das runde Display da ist und wie es JETZT steht:
@@ -1297,7 +1299,8 @@ static void anlaufFreigeben(const char* grund) {
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     // i = 0: gruene LED im Starttaster (Licht brennt), i = 1: blaue LED im Not-Aus (Lichtautomatik laeuft)
     if (ledWunsch[i].da) ledStellen(i, ledWunsch[i].an, ledWunsch[i].takt, ledWunsch[i].dauer, ab, ledWunsch[i].versatz);
-    else ledStellen(i, i == 0 ? anlaufLicht : anlaufAutomatik, 0, 0, ab, 0);
+    else ledStellen(i, false, 0, 0, ab, 0);    // nichts bestellt: dunkel. Die Box raet kein Bild mehr (bis 1.13.0:
+                                               // gruen = Licht, blau = Automatik - nachts ging so die blaue an)
     ledWunsch[i].da = false;
   }
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) EINGAENGE[i].seit = ab;
@@ -1670,19 +1673,19 @@ static void adressePruefen() {
 
 void setup() {
 #ifndef TEST_TISCH
-  // Anlauf: beide LEDs leuchten vom ersten Augenblick an, bis die Box freigibt
+  // Anlauf: beide LEDs bleiben dunkel (seit 1.14.0) - erst Home Assistant stellt sie wieder
   for (uint8_t k = 0; k < 3; k++) {              // RGB-LED: erst aus (HIGH), dann Ausgang - kein Aufblitzen
     digitalWrite(RGB_PINS[k], HIGH);
     pinMode(RGB_PINS[k], OUTPUT);
     digitalWrite(RGB_PINS[k], HIGH);
   }
-  digitalWrite(LEUCHTEN[0].pin, HIGH);
+  digitalWrite(LEUCHTEN[0].pin, LOW);
   pinMode(LEUCHTEN[0].pin, OUTPUT);
-  digitalWrite(LEUCHTEN[0].pin, HIGH);
-  leuchtePins(IDX_RGB, true);
+  digitalWrite(LEUCHTEN[0].pin, LOW);
+  leuchtePins(IDX_RGB, false);
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
 #endif
-  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = true; LEUCHTEN[i].live = true; }
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = false; LEUCHTEN[i].live = false; }
 
   Serial.begin(115200);
   delay(300);
