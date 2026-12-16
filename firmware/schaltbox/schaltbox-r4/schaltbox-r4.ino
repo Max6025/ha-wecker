@@ -77,6 +77,7 @@
 #include "ArduinoGraphics.h"
 #include "Arduino_LED_Matrix.h"
 #include <WiFiS3.h>
+#include <EEPROM.h>
 #include "FspTimer.h"
 #include <OTAUpdate.h>
 #include "arduino_secrets.h"
@@ -85,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.14.0";
+static const char* VERSION  = "1.15.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -152,10 +153,38 @@ static inline void leuchtePins(uint8_t i, bool an) {
   for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB_PINS[k], (maske >> k) & 1 ? LOW : HIGH);
 }
 
+// "bunt" (seit 1.15.0): die kraeftigen Farben der Reihe nach, eine je Blinktakt (ohne Takt alle 600 ms)
+static const uint8_t FARBE_BUNT = 8;
+static const uint8_t BUNT[6] = {0b001, 0b010, 0b100, 0b011, 0b101, 0b110};
+static volatile bool rgbBunt = false;
+static uint8_t farbeWunsch = 0xFF;                 // im Anlauf bestellt, gilt ab der Freigabe (0xFF = nichts)
+// Nacht (seit 1.15.0): sagt Home Assistant mit &nacht=1|0 an jedem LED-Befehl. Steht im EEPROM, damit die Box
+// es schon beim Einschalten weiss - nachts bleibt der Anlauf dunkel, am Tag leuchtet er pink.
+static bool nachtRuhe = false;
+
 // Liest &farbe=...; 0 = keine (gueltige) Angabe
 static uint8_t farbeLesen(const String& name) {
-  for (uint8_t k = 1; k < 8; k++) if (name == FARBEN[k]) return k;
+  if (name == "bunt") return FARBE_BUNT;
+  if (name == "pink") return 0b101;
+  for (uint8_t k = 1; k < 7; k++) if (name == FARBEN[k]) return k;   // Weiss gibt es nicht (Max, 16.12.2026)
   return 0;
+}
+static void farbeSetzen(uint8_t f) {
+  if (f == FARBE_BUNT) { rgbBunt = true; return; }
+  rgbBunt = false;
+  rgbFarbe = f & 7;
+}
+static void farbeBestellen(const String& name, bool anlauf) {
+  const uint8_t f = farbeLesen(name);
+  if (!f) return;
+  if (anlauf) farbeWunsch = f; else farbeSetzen(f);
+}
+static void nachtLesen(const String& wert) {
+  if (!wert.length()) return;
+  const bool n = wert == "1";
+  if (n == nachtRuhe) return;
+  nachtRuhe = n;
+  EEPROM.update(0, n ? 1 : 0);
 }
 
 // ------------------------------------------------------------------ Anlauf
@@ -164,7 +193,7 @@ static uint8_t farbeLesen(const String& name) {
 // Home Assistant:
 //   1. Strom da: kein Tastendruck zaehlt, kein Ereignis geht hinaus. Die LEDs bleiben DUNKEL (seit 1.14.0,
 //      Max am 16.12.2026: die Box startete nachts mehrmals neu und machte jedes Mal beide Taster-LEDs an).
-//      Bis 1.13.0 leuchteten beide, bis die Box freigab.
+//      Bis 1.13.0 leuchteten beide, bis die Box freigab. Seit 1.15.0 am Tag pink, siehe anlaufBild.
 //      /api/state nennt die Phase; Home Assistant zeigt die Eingaenge so lange als "nicht verfuegbar"
 //      (Integration ab 2.32.0) und uebernimmt bei der Freigabe ihre Stellung, ohne etwas zu schalten.
 //   2. WLAN steht: die Box fragt Home Assistant, ob das runde Display da ist und wie es JETZT steht:
@@ -333,6 +362,10 @@ static void taktISR(timer_callback_args_t*) {
       l.takt = 0;
       l.befristet = false;
       geaendert = true;
+    }
+    if (i == IDX_RGB && rgbBunt && l.an) {
+      const uint16_t t = l.takt ? l.takt : 600;
+      rgbFarbe = BUNT[((jetzt - l.ab + l.versatz) / t) % 6];
     }
     const bool soll = l.an && imTakt(l.takt, l.ab, l.versatz);
     if (soll != l.live || (i == IDX_RGB && soll && rgbFarbe != rgbSteht)) {
@@ -933,7 +966,7 @@ static String stateJson() {
     s += ",\"an\":" + String(l.an ? "true" : "false");
     s += ",\"live\":" + String(l.live ? "true" : "false");
     s += ",\"takt_ms\":" + String(l.an ? l.takt : 0);
-    if (i == IDX_RGB) s += ",\"farbe\":\"" + String(FARBEN[rgbFarbe & 7]) + "\"";
+    if (i == IDX_RGB) s += ",\"farbe\":\"" + String(rgbBunt ? "bunt" : FARBEN[rgbFarbe & 7]) + "\",\"nacht\":" + String(nachtRuhe ? "true" : "false");
     s += ",\"befristet\":" + String(l.an && l.befristet ? "true" : "false") + "}";
   }
   s += "]}";
@@ -1282,9 +1315,24 @@ static bool anlaufSchalterStimmen() {
   return !t[0];
 }
 
+// Das Bild im Anlauf (seit 1.15.0, Max am 16.12.2026): pink = die Tasten sind noch gesperrt. Dauerhaft, solange
+// die Box hochfaehrt und ihre Verbindung sucht; blinkend, wenn ein Schalter falsch steht - dann leuchtet die
+// gruene LED dauerhaft dazu. Nachts bleibt alles dunkel.
+static void anlaufBild(uint8_t p) {
+  if (p == A_FREI) return;
+  const bool schalter = p == A_SCHALTER, hell = !nachtRuhe;
+  noInterrupts();
+  rgbBunt = false;
+  rgbFarbe = 0b101;
+  const uint32_t ab = millis();
+  ledStellen(0, hell && schalter, 0, 0, ab, 0);
+  ledStellen(IDX_RGB, hell, schalter ? 500 : 0, 0, ab, 0);
+  interrupts();
+}
 static void anlaufPhaseSetzen(uint8_t p) {
   if (anlaufPhase == p) return;
   anlaufPhase = p;
+  anlaufBild(p);
   geaendert = true;
   Serial.print("Anlauf: ");
   Serial.println(ANLAUF_NAMEN[p]);
@@ -1295,6 +1343,8 @@ static void anlaufFreigeben(const char* grund) {
   anlaufNurKabel = false;
   strncpy(anlaufGrund, grund, sizeof(anlaufGrund) - 1);
   noInterrupts();
+  farbeSetzen(farbeWunsch != 0xFF ? farbeWunsch : 0b100);   // nichts bestellt: Blau wie bisher
+  farbeWunsch = 0xFF;
   const uint32_t ab = millis();
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     // i = 0: gruene LED im Starttaster (Licht brennt), i = 1: blaue LED im Not-Aus (Lichtautomatik laeuft)
@@ -1429,6 +1479,7 @@ static void httpBedienen() {
       anlaufGefragt = anlaufNetzSeit = anlaufStimmtSeit = 0;
       anlaufHinweis[0] = 0;
       anlaufPhase = A_START;
+      anlaufBild(A_START);
       geaendert = true;
       Serial.println("Anlauf: von vorn");
     }
@@ -1458,7 +1509,8 @@ static void httpBedienen() {
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
       const bool wechsel = wahr(argWert(ziel, "wechsel"));
-      if (const uint8_t f = farbeLesen(argWert(ziel, "farbe"))) rgbFarbe = f;
+      farbeBestellen(argWert(ziel, "farbe"), anlaufPhase != A_FREI);
+      nachtLesen(argWert(ziel, "nacht"));
       if (anlaufPhase != A_FREI) {
         for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
           ledWunsch[i] = LedWunsch{true, an, p, d, (uint16_t)((wechsel && (i & 1) && p > 1) ? p / 2 : 0)};
@@ -1477,7 +1529,7 @@ static void httpBedienen() {
       const bool an = wahr(argWert(ziel, "an"));
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
-      if (treffer == IDX_RGB) { if (const uint8_t f = farbeLesen(argWert(ziel, "farbe"))) rgbFarbe = f; }
+      if (treffer == IDX_RGB) { farbeBestellen(argWert(ziel, "farbe"), anlaufPhase != A_FREI); nachtLesen(argWert(ziel, "nacht")); }
       if (anlaufPhase != A_FREI) ledWunsch[treffer] = LedWunsch{true, an, p, d, 0};
       else {
         noInterrupts();
@@ -1682,10 +1734,17 @@ void setup() {
   digitalWrite(LEUCHTEN[0].pin, LOW);
   pinMode(LEUCHTEN[0].pin, OUTPUT);
   digitalWrite(LEUCHTEN[0].pin, LOW);
-  leuchtePins(IDX_RGB, false);
+  nachtRuhe = EEPROM.read(0) == 1;
+  rgbFarbe = 0b101;                               // pink: die Box faehrt hoch, die Tasten sind gesperrt
+  leuchtePins(IDX_RGB, !nachtRuhe);
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
 #endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = false; LEUCHTEN[i].live = false; }
+#ifndef TEST_TISCH
+  LEUCHTEN[IDX_RGB].an = LEUCHTEN[IDX_RGB].live = !nachtRuhe;
+#else
+  nachtRuhe = EEPROM.read(0) == 1;
+#endif
 
   Serial.begin(115200);
   delay(300);

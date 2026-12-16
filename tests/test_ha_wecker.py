@@ -4619,7 +4619,7 @@ async def test_zimmer_hauptschalter_und_not_aus(hass: HomeAssistant, aioclient_m
     await schalter(nothalt=True)
     assert zimmer.sperre and _nur(rufe, "script.turn_on") == [{"entity_id": "script.aus"}]
     assert hass.states.get("binary_sensor.schaltbox_not_aus_sperre").state == "on"
-    assert zimmer._led_soll()["nothalt"] == (True, 500, False)  # noqa: SLF001
+    assert zimmer._led_soll()["nothalt"] == (True, 500, False, "rot")  # noqa: SLF001
     rufe.clear()
     await schalter(nothalt=False)
     assert zimmer.sperre and not _nur(rufe, "script.turn_on")
@@ -4633,14 +4633,14 @@ async def test_zimmer_not_aus_beim_klingeln_beendet_nur_den_wecker(hass: HomeAss
     zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
     hass.states.async_set("binary_sensor.klingelt", "on")
     await hass.async_block_till_done()
-    assert zimmer.wecker == "klingelt" and zimmer._led_soll() == {"alle": (True, 500, False)}  # noqa: SLF001
-    assert _led_befehle(aioclient_mock)[-1] == "/api/led/alle?an=1&blinken=500"
+    assert zimmer.wecker == "klingelt" and zimmer._led_soll() == {"alle": (True, 500, False, "bunt")}  # noqa: SLF001
+    assert re.sub(r"&nacht=\d", "", _led_befehle(aioclient_mock)[-1]) == "/api/led/alle?an=1&farbe=bunt&blinken=500"
     rufe.clear()
     schalter = _Schalter(hass)
     await schalter(nothalt=True)
     assert zimmer.wecker == "loesen" and not zimmer.sperre
     assert not _nur(rufe, "script.turn_on")               # nichts geht aus
-    assert zimmer._led_soll()["nothalt"] == (True, 150, False)  # noqa: SLF001
+    assert zimmer._led_soll()["nothalt"] == (True, 150, False, "rot")  # noqa: SLF001
     hass.states.async_set("binary_sensor.klingelt", "off")
     await schalter(nothalt=False)
     assert zimmer.wecker == "aus" and zimmer.nach_wecker is True
@@ -4735,15 +4735,15 @@ async def test_zimmer_einstellen(hass: HomeAssistant, aioclient_mock, monkeypatc
     hass.states.async_set("switch.automatik", "on")
     await hass.async_block_till_done()
     await _weiter(hass, 2)
-    assert zimmer._led_soll() == {"start": (True, 0, False), "nothalt": (True, 0, False)}  # noqa: SLF001
+    assert zimmer._led_soll() == {"start": (True, 0, False), "nothalt": (True, 0, False, "blau")}  # noqa: SLF001
     antwort = await hass.services.async_call(
         DOMAIN, "zimmer_einstellen", {"werte": {"led_blau_automatik": "aus", "led_gruen_automatik": "blinkt", "lang_s": 0.8}},
         blocking=True, return_response=True,
     )
     assert antwort["einstellungen"]["led_blau_automatik"] == "aus" and antwort["einstellungen"]["lang_s"] == 0.8
     await hass.async_block_till_done()
-    assert zimmer._led_soll() == {"start": (True, 1000, False), "nothalt": (False, 0, False)}  # noqa: SLF001
-    assert _led_befehle(aioclient_mock)[-2:] == ["/api/led/start?an=1&blinken=1000", "/api/led/nothalt?an=0"]
+    assert zimmer._led_soll() == {"start": (True, 1000, False), "nothalt": (False, 0, False, "blau")}  # noqa: SLF001
+    assert [re.sub(r"&nacht=\d", "", x) for x in _led_befehle(aioclient_mock)[-2:]] == ["/api/led/start?an=1&blinken=1000", "/api/led/nothalt?an=0"]
     with pytest.raises(Exception):
         await hass.services.async_call(DOMAIN, "zimmer_einstellen", {"werte": {"lang_s": 99}}, blocking=True)
     with pytest.raises(Exception):

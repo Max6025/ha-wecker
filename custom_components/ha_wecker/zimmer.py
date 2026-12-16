@@ -35,7 +35,7 @@ from typing import Any, Callable
 import voluptuous as vol
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -44,6 +44,8 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 CONF_ZIMMER = "zimmer"
+
+FARBEN = ("rot", "gruen", "blau", "gelb", "magenta", "cyan")
 
 # Was sich einstellen laesst. Entitaeten haben keine Vorgabe: fehlt eine, faellt nur ihr Teil aus.
 VORGABE: dict[str, Any] = {
@@ -67,6 +69,15 @@ VORGABE: dict[str, Any] = {
     "led_blau_pc": True,             # blaue LED erinnert: Licht aus, aber der PC laeuft noch
     "led_bestaetigung": True,        # Flackern der Start-LED beim Umschalten der Automatik
     "doppeldruck": "automatik",      # was ein Doppeldruck tut: "automatik" umschalten oder "nichts"
+    # Farben der RGB-LED im Not-Aus (Box ab 1.15.0; Max am 16.12.2026): Rot = wichtig, Gelb = mittel,
+    # Pink zeigt die Box selbst im Anlauf. Weiss gibt es nicht.
+    "farbe_automatik": "blau",       # die Helligkeits-Automatik regelt
+    "farbe_erinnerung": "cyan",      # Licht aus, aber der PC laeuft noch
+    "farbe_hinweis": "gelb",         # mittel: Garagentor offen, Handy nicht am Ladegeraet
+    "farbe_wichtig": "rot",          # wichtig: Not-Aus
+    "farbe_wecker": "bunt",          # es klingelt: kraeftige Farben der Reihe nach
+    "led_garage": True,              # gelb, solange das Garagentor offen ist
+    "garage_offen": "off",           # dieser Zustand der Entitaet "garage" heisst: Tor offen
     "spiegel": {},
 }
 
@@ -80,7 +91,9 @@ EINSTELLBAR: dict[str, Any] = {
     "nachlauf_s": (int, 0, 1800), "nacht_von": (int, 0, 23), "nacht_bis": (int, 0, 23),
     "handy_schwelle": (int, 0, 100), "handy_max_s": (int, 30, 3600),
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
-    "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool,
+    "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
+    "farbe_automatik": FARBEN, "farbe_erinnerung": FARBEN, "farbe_hinweis": FARBEN, "farbe_wichtig": FARBEN,
+    "farbe_wecker": FARBEN + ("bunt",),
     "doppeldruck": ("automatik", "nichts"),
     "anteil": (int, 0, 100), "auto_hell": (int, 1, 100),
 }
@@ -192,11 +205,17 @@ class Zimmer:
                 self._ab.append(async_track_state_change_event(self.hass, [eid], ruf))
         # alles, was nur die Lage aendert: neu rechnen
         rest = [self.cfg[k] for k in ("pc", "pc_status", "arbeitslicht", "fenster", "skript_aus",
-                                      "handy_stecker", "handy_akku") if self.cfg.get(k)]
+                                      "handy_stecker", "handy_akku", "garage") if self.cfg.get(k)]
         if rest:
             self._ab.append(async_track_state_change_event(self.hass, rest, self._lage_gemeldet))
         if st := self._st("bettlampe"):
             self._bett_hell = _pct(st)
+
+        @callback
+        def _stunde(_jetzt) -> None:
+            self._led_stellen()                      # Tag/Nacht wechselt: die Box erfaehrt es mit dem LED-Befehl
+
+        self._ab.append(async_track_time_change(self.hass, _stunde, minute=0, second=5))
         self._aufraeumen_nach_start()
         self._neu(bett_neu=True)
 
@@ -358,6 +377,10 @@ class Zimmer:
             return False
         seit = None if self._licht_aus_um is None else _jetzt() - self._licht_aus_um
         return self.pc_an and not self.aus_laeuft and (seit is None or seit >= 2)
+
+    @property
+    def garage_offen(self) -> bool:
+        return bool(self.cfg["led_garage"]) and bool(self.cfg.get("garage")) and self._ist("garage", self.cfg["garage_offen"])
 
     def _handy_leer(self) -> bool:
         stecker, akku = self._st("handy_stecker"), self._st("handy_akku")
@@ -899,28 +922,36 @@ class Zimmer:
             self._overlay_timer()
             self._overlay_timer = None
 
-    def _led_soll(self) -> dict[str, tuple[bool, int, bool]]:
-        """Das Bild der beiden LEDs aus der Lage: LED -> (an, Takt in ms, im Wechsel)."""
+    def _led_soll(self) -> dict[str, tuple]:
+        """Das Bild der LEDs aus der Lage: LED -> (an, Takt in ms, im Wechsel[, Farbe der RGB-LED im Not-Aus]).
+
+        Farben (Max am 16.12.2026): Rot = wichtig, Gelb = mittel, beim Wecker kraeftig bunt; Pink zeigt die
+        Box selbst, solange sie hochfaehrt oder ein Schalter falsch steht."""
+        c = self.cfg
         if self.klingelt and self.wecker != WECKER_LOESEN:
-            return {LED_ALLE: (True, 500, False)}                 # es klingelt: beide blinken
+            return {LED_ALLE: (True, 500, False, c["farbe_wecker"])}     # es klingelt: beide blinken, bunt
         if self.handy:
-            return {LED_ALLE: (True, 400, True)}                  # Handy nicht am Ladegeraet: im Wechsel
+            return {LED_ALLE: (True, 400, True, c["farbe_hinweis"])}     # Handy nicht am Ladegeraet: im Wechsel
         auto = self.licht_an and self.automatik                   # die Helligkeits-Automatik regelt gerade
         bild = {"an": (True, 0, False), "aus": (False, 0, False), "blinkt": (True, LED_BLINKT_MS, False)}
         if self._overlay:
             start = (True, self._overlay[1], False)
         elif auto:
-            start = bild[self.cfg["led_gruen_automatik"]]
+            start = bild[c["led_gruen_automatik"]]
         else:
-            start = (self.licht_an and bool(self.cfg["led_gruen_licht"]), 0, False)
+            start = (self.licht_an and bool(c["led_gruen_licht"]), 0, False)
         if self.wecker == WECKER_LOESEN:
-            nothalt = (True, 150, False)                          # Not-Aus hat den Wecker beendet und steckt noch
+            nothalt = (True, 150, False, c["farbe_wichtig"])      # Not-Aus hat den Wecker beendet und steckt noch
+        elif self.sperre and self.notaus:
+            nothalt = (True, 500, False, c["farbe_wichtig"])      # Not-Aus steckt: rot blinkt
         elif self.sperre:
-            nothalt = (True, 500, False)
+            nothalt = (True, 0, False, c["farbe_wichtig"])        # herausgezogen, aber noch gesperrt: rot bleibt
+        elif self.garage_offen:
+            nothalt = (True, 0, False, c["farbe_hinweis"])        # Garagentor offen: gelb
         elif auto:
-            nothalt = bild[self.cfg["led_blau_automatik"]]
+            nothalt = (*bild[c["led_blau_automatik"]], c["farbe_automatik"])
         else:
-            nothalt = (self.erinnerung, 0, False)
+            nothalt = (self.erinnerung, 0, False, c["farbe_erinnerung"])
         return {LED_START: start, LED_NOTHALT: nothalt}
 
     @callback
@@ -947,10 +978,18 @@ class Zimmer:
                 soll = self._led_soll()
                 if LED_ALLE in self._led_gesendet and LED_ALLE not in soll:
                     self._led_gesendet.clear()                    # aus dem Gleichschritt zurueck: beide neu
-                for led, (an, takt, wechsel) in soll.items():
-                    if self._led_gesendet.get(led) == (an, takt, wechsel):
+                nacht = 1 if self.nacht else 0
+                for led, bild in soll.items():
+                    an, takt, wechsel = bild[:3]
+                    farbe = bild[3] if len(bild) > 3 else None
+                    stand = (an, takt, wechsel, farbe if an else None, nacht if led != LED_START else None)
+                    if self._led_gesendet.get(led) == stand:
                         continue
                     params: dict[str, Any] = {"an": 1 if an else 0}
+                    if led != LED_START:
+                        params["nacht"] = nacht
+                        if an and farbe:
+                            params["farbe"] = farbe
                     if an and takt > 1:
                         params["blinken"] = max(100, takt)
                     if an and wechsel:
@@ -963,9 +1002,9 @@ class Zimmer:
                         self._led_wieder()
                         continue
                     if led == LED_ALLE:
-                        self._led_gesendet = {LED_ALLE: (an, takt, wechsel)}
+                        self._led_gesendet = {LED_ALLE: stand}
                     else:
-                        self._led_gesendet[led] = (an, takt, wechsel)
+                        self._led_gesendet[led] = stand
                 if not self._led_nochmal:
                     return
         finally:

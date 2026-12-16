@@ -265,7 +265,9 @@ class Quittierung:
         if not self.offen or not self.box.last_update_success:
             return
         await self._befehl(LED_START, {"an": 0})
-        await self._befehl(LED_NOTHALT, {"an": 1, "blinken": QUITT_TAKT_MS})
+        # Farbe der RGB-LED (Box ab 1.15.0): Not-Halt-Meldungen rot (wichtig), alles andere gelb (mittel)
+        farbe = "rot" if any(m.get("art") == ART_NOTHALT for m in self.offen) else "gelb"
+        await self._befehl(LED_NOTHALT, {"an": 1, "blinken": QUITT_TAKT_MS, "farbe": farbe})
 
     def _bild_steht(self) -> bool:
         led = self.box.led(LED_NOTHALT) or {}
