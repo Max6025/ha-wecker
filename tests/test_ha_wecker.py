@@ -4632,6 +4632,48 @@ async def test_zimmer_chill_knopf_bleibt_die_abendzeit_ueber(hass: HomeAssistant
     assert zimmer.chill_knopf() == "an" and zimmer.attribute()["chill_knopf"] is True
 
 
+async def test_zimmer_hauptschalter_aus_am_abend(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 17.12.2026: am Abend bleibt nach "Hauptschalter aus" die Bettlampe als warmes Nachtlicht an, der PC
+    faehrt erst nach zwei Minuten und ohne Standby herunter. Kurz = Bettlampe aus/an; brennt das Hauptlicht
+    (Start lang), schaltet kurz beides aus. Solange das Nachtlicht an ist, leuchtet der Starttaster tuerkis."""
+    from custom_components.ha_wecker import zimmer as zimmer_modul
+
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=40)
+    monkeypatch.setattr(zimmer_modul.Zimmer, "nacht", property(lambda self: True))
+    await _koppel_haupt(hass, False, 310)
+    assert zimmer.nacht_szene
+    aus = [d for d in _nur(rufe, "script.turn_on") if d["entity_id"] == "script.aus"]
+    assert aus and aus[-1]["variables"] == {"standby": False, "frist_s": 120}
+    bett = _nur(rufe, "light.turn_on")[-1]
+    assert bett["entity_id"] == "light.bett" and bett["brightness_pct"] == 5 and "effect" not in bett
+    hass.states.async_set("light.haupt", "off")
+    await hass.async_block_till_done()
+    assert zimmer._led_soll()["start"][3:] == ("tuerkis", -30)
+    # kurz: Bettlampe aus, noch einmal: wieder an
+    await _druck(hass, uhr, 1, haupt=False, lauf=320)
+    await _weiter(hass, 1)
+    assert not zimmer.nacht_szene and zimmer._led_soll()["start"][0] is False
+    uhr.t += 5
+    await _druck(hass, uhr, 2, haupt=False, lauf=330)
+    await _weiter(hass, 2)
+    assert zimmer.nacht_szene
+    # das Hauptlicht brennt (nach Start lang): kurz schaltet beides aus
+    hass.states.async_set("light.haupt", "on", {"brightness": 100})
+    await hass.async_block_till_done()
+    assert zimmer._led_soll()["start"][3] == "gruen"
+    rufe.clear()
+    uhr.t += 5
+    await _druck(hass, uhr, 3, haupt=False, lauf=340)
+    await _weiter(hass, 3)
+    assert not zimmer.nacht_szene
+    assert [d["entity_id"] for d in _nur(rufe, "light.turn_off")][:1] == ["light.haupt"]
+
+
+async def _koppel_haupt(hass, haupt: bool, lauf: int) -> None:
+    _koppel(hass, haupt=haupt, lauf=lauf, zaehler={"start": 0, "hauptschalter": 0, "nothalt": 0})
+    await hass.async_block_till_done()
+
+
 async def test_zimmer_doppeldruck_schaltet_die_automatik(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
     await _druck(hass, uhr, 1)

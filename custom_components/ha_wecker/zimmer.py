@@ -109,6 +109,13 @@ VORGABE: dict[str, Any] = {
     # der Lichtautomatik. Der Knopf setzt beides fuer "chill_pause_s" aus (Arbeitslicht an, Hauptlicht statt
     # Abendszene); ein zweiter Druck oder das Ende der Zeit bringt es zurueck.
     "chill_pause_s": 300,
+    # Hauptschalter aus am Abend (Max am 17.12.2026): Schreibtisch, Saeule ("abend_aus") und Hauptlicht aus, die
+    # Bettlampe bleibt als ruhiges, warmes Licht auf "nachtlicht_hell" an - keine Szene. Der PC faehrt erst nach
+    # "nacht_pc_frist_s" herunter, ohne vorher in den Standby zu gehen. Am Starttaster danach: kurz = Bettlampe
+    # aus/an, lang = Hauptlicht an (dann kurz = Hauptlicht und Bettlampe aus). Solange die Bettlampe so leuchtet,
+    # zeigt der Starttaster "farbe_nachtlicht" fest mit "nachtlicht_led" Prozent.
+    "nacht_ablauf": True, "nachtlicht_hell": 5, "nacht_pc_frist_s": 120,
+    "farbe_nachtlicht": "tuerkis", "nachtlicht_led": 30,
     "vorstufe_zahl": "",             # Zahl (Minuten) der Lichtautomatik: so lange halbe Helligkeit, ehe der Abend kommt
     "arbeitslicht_automation": "",   # rechnet nach der Pause neu, ob Arbeitslicht gilt (sonst: aus)
     "garage_taste": True,
@@ -133,6 +140,8 @@ EINSTELLBAR: dict[str, Any] = {
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
     "licht_k": (int, 2000, 6500), "bett_tag_licht": bool,
     "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
+    "nacht_ablauf": bool, "nachtlicht_hell": (int, 1, 100), "nacht_pc_frist_s": (int, 0, 1800),
+    "farbe_nachtlicht": FARBE, "nachtlicht_led": (int, 2, 100),
     "chill_pause_s": (int, 30, 3600), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
     "farbe_automatik2": FARBE, "farbe_arbeit": FARBE, "farbe_erinnerung": FARBE, "farbe_wecker": FARBE_WECKER,
@@ -427,6 +436,11 @@ class Zimmer:
             return False
         h, ab, bis = _stunde(), self.cfg["abend_ab"], self.cfg["abend_bis"]
         return (ab <= h or h < bis) if ab > bis else ab <= h < bis
+
+    @property
+    def spaet(self) -> bool:
+        """Abend oder Nacht: dann gilt nach "Hauptschalter aus" der Ablauf mit dem Nachtlicht am Bett."""
+        return self.nacht or self.abend_zeit
 
     @property
     def tag(self) -> bool:
@@ -758,16 +772,25 @@ class Zimmer:
             self._skript("skript_aus", False)
             self._skript("skript_an", True)
         else:
-            self._notiz("Hauptschalter aus: alles aus")
             self._automatik_aus()
-            self._alles_aus()
+            if self.cfg["nacht_ablauf"] and self.spaet:
+                self._notiz("Hauptschalter aus am Abend: alles aus, Bettlampe als Nachtlicht, der PC faehrt spaeter herunter")
+                self.nacht_szene = True
+                aus = [e for e in (self.cfg.get("abend_aus") or [])
+                       if isinstance(e, str) and (st := self.hass.states.get(e)) is not None and st.state == "on"]
+                if aus:
+                    self._ruf("switch", "turn_off", {"entity_id": aus})
+                self._alles_aus(standby=False, frist_s=int(self.cfg["nacht_pc_frist_s"]))
+            else:
+                self._notiz("Hauptschalter aus: alles aus")
+                self._alles_aus()
         self._merken()
         self._neu()
 
-    def _alles_aus(self) -> None:
+    def _alles_aus(self, **variablen: Any) -> None:
         self._overlay_weg()
         self._skript("skript_an", False)
-        self._skript("skript_aus", True)
+        self._skript("skript_aus", True, **variablen)
         if self.nacht and self._handy_leer():
             self.handy = True
             self._spaeter("handy", self.cfg["handy_max_s"], self._handy_ende)
@@ -891,7 +914,13 @@ class Zimmer:
         if self.nach_wecker and not self.licht_an:
             self._notiz("Start kurz: Bettlampe nach dem Wecker aus")
             self.nach_wecker = False
-        elif (not self.haupt or self.sperre) and not self.licht_an and self.nacht:
+        elif (not self.haupt or self.sperre) and self.licht_an and self.spaet and self.cfg["nacht_ablauf"]:
+            # nach "Start lang" in der Nacht: Hauptlicht und Bettlampe gehen zusammen aus
+            self._notiz("Start kurz: Licht und Bettlampe aus")
+            self.nacht_szene = False
+            if licht:
+                self._ruf("light", "turn_off", {"entity_id": licht, "transition": 2})
+        elif (not self.haupt or self.sperre) and not self.licht_an and self.spaet:
             self.nacht_szene = not self.nacht_szene
             self._notiz("Start kurz: Bettlampe " + ("ein" if self.nacht_szene else "aus"))
         elif self.abend and not self.licht_an:
@@ -923,7 +952,7 @@ class Zimmer:
             self._skript("skript_an", True, licht=False)
             self._neu()
             return
-        if (not self.haupt or self.sperre) and not self.licht_an and self.nacht:
+        if (not self.haupt or self.sperre) and not self.licht_an and self.spaet:
             # Abends, alles aus: lang schaltet das Hauptlicht ein, ohne zu dimmen (Max am 11.12.2026)
             self._notiz("Start lang: Licht an")
             if licht := self.cfg.get("licht"):
@@ -1354,6 +1383,8 @@ class Zimmer:
             start = (True, self._overlay[1], False, "blau" if self._overlay[0].startswith("automatik") else "gruen")
         elif self.sperre or self.wecker == WECKER_LOESEN:
             start = (True, 0, False, "rot")                       # gesperrt: der Taster schaltet nichts ein
+        elif self.nacht_szene and not licht_an and c["nacht_ablauf"]:
+            start = (True, 0, False, c["farbe_nachtlicht"], -int(c["nachtlicht_led"]))   # Nachtlicht am Bett ist an
         elif self.abend:
             start = (True, 0, False, "blau")                      # Abendmodus: Hauptlicht aus, Abendlicht an
         elif auto:
@@ -1414,7 +1445,9 @@ class Zimmer:
                     an, takt, wechsel = bild[:3]
                     farbe = bild[3] if len(bild) > 3 else None
                     hell = int(self.cfg["led_hell_nacht" if nacht else "led_hell_tag"])
-                    if len(bild) > 4:
+                    if len(bild) > 4 and bild[4] < 0:
+                        hell = -bild[4]                               # fester Wert, nicht nach Tag und Nacht
+                    elif len(bild) > 4:
                         hell = max(2, round(hell * bild[4] / 100))
                     start_farbe = bild[5] if len(bild) > 5 else None      # bei "alle": die Farbe des Starttasters
                     stand = (an, takt, wechsel, (farbe, hell, start_farbe) if an else None, nacht)
@@ -1481,7 +1514,7 @@ class Zimmer:
             # alles aus: sie bleibt, solange ein Schalter falsch steht, und danach noch zwei Minuten
             jetzt, frist = _jetzt(), self.cfg["nachlauf_s"]
             nachlauf = any(um is not None and jetzt - um < frist for um in (self._haupt_aus_um, self._sperre_aus_um))
-            return "halten" if (self.sperre or nachlauf) and self.bett_stand != "nacht" else "aus"
+            return "halten" if (self.sperre or nachlauf) and self.bett_stand not in ("nacht", "nachtlicht") else "aus"
         if not self.licht_an and self.abend:
             return "abend"
         if not self.licht_an:
@@ -1519,6 +1552,8 @@ class Zimmer:
             return
         stand = self.bett_stand
         licht_pct = max(5, 5 * round(self.licht_pct / 5))    # als Licht: wie das Hauptlicht, in Fuenferschritten
+        if modus == "nacht" and self.cfg["nacht_ablauf"]:
+            modus = "nachtlicht"
         stand_neu = modus + (f":{self._szene_pct()}" if modus in ("lava", "abfahrt") else f":{licht_pct}" if modus == "licht" else "")
         von_hand_aus = stand.startswith("hand:") and stand[5:] == modus
         if modus in ("lava", "abfahrt") and stand.startswith(modus + ":") and _jetzt() < self._bett_ruhe_bis:
@@ -1532,6 +1567,9 @@ class Zimmer:
         c = self.cfg
         if modus == "aus":
             self._ruf("light", "turn_off", {"entity_id": lampe})
+        elif modus == "nachtlicht":
+            self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["warmweiss_k"],
+                                           "brightness_pct": c["nachtlicht_hell"]})
         elif modus in ("wecker", "nach_wecker", "start"):
             self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["warmweiss_k"],
                                            "brightness_pct": c[f"{modus}_hell"]})
