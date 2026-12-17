@@ -114,6 +114,9 @@ VORGABE: dict[str, Any] = {
     # "nacht_pc_frist_s" herunter, ohne vorher in den Standby zu gehen. Am Starttaster danach: kurz = Bettlampe
     # aus/an, lang = Hauptlicht an (dann kurz = Hauptlicht und Bettlampe aus). Solange die Bettlampe so leuchtet,
     # zeigt der Starttaster "farbe_nachtlicht" fest mit "nachtlicht_led" Prozent.
+    # Vor dem Wecker (Max am 17.12.2026): "wecker_vor_s" vor der naechsten Weckzeit ("wecker_zeit", Zeitstempel-
+    # Sensor) gehen die Dosen aus "wecker_an" an - die Signalsaeule, die am Abend ausgeschaltet wurde.
+    "wecker_zeit": "", "wecker_an": [], "wecker_vor_s": 300,
     "nacht_ablauf": True, "nachtlicht_hell": 5, "nacht_pc_frist_s": 120,
     "farbe_nachtlicht": "tuerkis", "nachtlicht_led": 30,
     "vorstufe_zahl": "",             # Zahl (Minuten) der Lichtautomatik: so lange halbe Helligkeit, ehe der Abend kommt
@@ -140,7 +143,7 @@ EINSTELLBAR: dict[str, Any] = {
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
     "licht_k": (int, 2000, 6500), "bett_tag_licht": bool,
     "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
-    "nacht_ablauf": bool, "nachtlicht_hell": (int, 1, 100), "nacht_pc_frist_s": (int, 0, 1800),
+    "wecker_vor_s": (int, 0, 3600), "nacht_ablauf": bool, "nachtlicht_hell": (int, 1, 100), "nacht_pc_frist_s": (int, 0, 1800),
     "farbe_nachtlicht": FARBE, "nachtlicht_led": (int, 2, 100),
     "chill_pause_s": (int, 30, 3600), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
@@ -229,6 +232,7 @@ class Zimmer:
         self._dimmt = False
         self._dimmwert: asyncio.Future | None = None
         self._meldung_bis = 0.0
+        self._vor_wecker_fuer = ""           # fuer diese Weckzeit sind die Dosen schon eingeschaltet
         self.chill_bis = 0.0                 # bis dahin (Uhrzeit, time.time) ist der Chill-Modus ausgesetzt
         self._chill_abend = False
         self._chill_war: tuple | None = None
@@ -1169,7 +1173,32 @@ class Zimmer:
         self._notiz(f"Abend vorbei ({anlass})")
 
     @callback
+    def _vor_wecker(self) -> None:
+        """Kurz vor der Weckzeit: die Dosen aus "wecker_an" einschalten (einmal je Weckzeit)."""
+        st = self.hass.states.get(self.cfg.get("wecker_zeit") or "")
+        dosen = [e for e in (self.cfg.get("wecker_an") or []) if isinstance(e, str)]
+        zeit = dt_util.parse_datetime(st.state) if st is not None else None
+        if zeit is None or not dosen or not self._tut_was() or st.state == self._vor_wecker_fuer:
+            return
+        rest = (zeit - dt_util.utcnow()).total_seconds()
+        if not 0 <= rest <= self.cfg["wecker_vor_s"] + 60:
+            return
+        self._vor_wecker_fuer = st.state
+
+        def _an() -> None:
+            an = [e for e in dosen if (d := self.hass.states.get(e)) is not None and d.state == "off"]
+            self._notiz("Gleich klingelt der Wecker: " + (", ".join(an) + " an" if an else "die Dosen sind schon an"))
+            if an and self._tut_was():
+                self._ruf("switch", "turn_on", {"entity_id": an})
+
+        if rest > self.cfg["wecker_vor_s"]:          # die Minute trifft es nicht genau: auf die Sekunde warten
+            self._spaeter("vor_wecker", rest - self.cfg["wecker_vor_s"], _an)
+        else:
+            _an()
+
+    @callback
     def _abend_minute(self, _zeit=None) -> None:
+        self._vor_wecker()
         zeit = self.abend_zeit
         # Nur wenn das Licht an ist: sonst ginge die Bettlampe von selbst an. Jede Minute, nicht nur um 21 Uhr -
         # so greift es auch nach einem Neustart von Home Assistant.

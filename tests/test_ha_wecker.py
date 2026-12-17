@@ -4669,6 +4669,29 @@ async def test_zimmer_hauptschalter_aus_am_abend(hass: HomeAssistant, aioclient_
     assert [d["entity_id"] for d in _nur(rufe, "light.turn_off")][:1] == ["light.haupt"]
 
 
+async def test_zimmer_saeule_geht_vor_dem_wecker_an(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 17.12.2026: fuenf Minuten vor der Weckzeit geht die Dose der Signalsaeule an - einmal je Weckzeit."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    monkeypatch.setitem(ZIMMER_CFG, "wecker_zeit", "sensor.weckzeit")
+    monkeypatch.setitem(ZIMMER_CFG, "wecker_an", ["switch.saeule"])
+    async_mock_service(hass, "switch", "turn_on")
+    hass.states.async_set("switch.saeule", "off")
+    hass.states.async_set("sensor.weckzeit", (dt_util.utcnow() + timedelta(minutes=20)).isoformat())
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch)
+    zimmer._abend_minute()
+    await hass.async_block_till_done()
+    assert not _nur(rufe, "switch.turn_on")
+    hass.states.async_set("sensor.weckzeit", (dt_util.utcnow() + timedelta(minutes=4, seconds=50)).isoformat())
+    zimmer._abend_minute()
+    zimmer._abend_minute()
+    await hass.async_block_till_done()
+    assert _nur(rufe, "switch.turn_on") == [{"entity_id": ["switch.saeule"]}]
+
+
 async def _koppel_haupt(hass, haupt: bool, lauf: int) -> None:
     _koppel(hass, haupt=haupt, lauf=lauf, zaehler={"start": 0, "hauptschalter": 0, "nothalt": 0})
     await hass.async_block_till_done()
