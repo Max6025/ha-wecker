@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.18.0-t5";
+static const char* VERSION  = "1.18.0-t6";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -450,7 +450,13 @@ static void taktISR(timer_callback_args_t*) {
     // erste RGB-LED: das gemeinsame Bein liegt an Plus, nicht an GND. Rot = D6 LOW.
     // t4: wieder Rot, Gruen, Blau der Reihe nach - je 600 ms an, 400 ms Pause (LOW = an).
     // t5 (Max: "einfach die Farbe Pink rein. Dauerhaft anzeigen"): Rot und Blau voll an, Gruen aus.
-    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], k == 1 ? HIGH : LOW);
+    // t6: die Farben mit Gruenanteil, die durch die gruene Kappe vermutlich schlecht kommen - je 3 s, 1 s Pause,
+    // nach der dritten 3 s Pause: Gelb (R+G), Tuerkis (G+B), Weiss (R+G+B). Bit 0 = Rot, 1 = Gruen, 2 = Blau.
+    static const uint8_t FOLGE[3] = {0b011, 0b110, 0b111};
+    const uint32_t t = jetzt % 14000u;
+    const uint8_t nr = t / 4000u;
+    const uint8_t m = (nr < 3 && t % 4000u < 3000u) ? FOLGE[nr] : 0;
+    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], (m >> k) & 1 ? LOW : HIGH);
   }
 #endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
