@@ -686,7 +686,10 @@ class BoxOptionsFlow(OptionsFlow):
                 errors[CONF_HOST] = "host_fehlt"
             else:
                 try:
-                    await box_abfragen(self.hass, host)
+                    # Bleibt die Adresse, muss die Box nicht antworten (17.12.2026: sie war ohne WLAN nur ueber
+                    # das Kabel des Displays da - die Zimmer-Optionen liessen sich nicht speichern)
+                    if host != current:
+                        await box_abfragen(self.hass, host)
                 except Exception:  # noqa: BLE001
                     errors[CONF_HOST] = "keine_box"
                 else:
