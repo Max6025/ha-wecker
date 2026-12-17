@@ -4533,6 +4533,52 @@ async def test_zimmer_kurz_schaltet_das_licht(hass: HomeAssistant, aioclient_moc
     assert zimmer.bett_taster is True
 
 
+async def test_zimmer_garage_meldung_start_schliesst_nur_das_tor(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 17.12.2026: steht die Garagen-Meldung an, gibt Start nur einen Impuls ans Tor; nach der Frist
+    heisst es "immer noch offen", der naechste Druck gibt wieder einen Impuls, Tor zu beendet alles."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    hass.states.async_set("binary_sensor.tor", "off")
+    hass.states.async_set("input_text.wichtig", "")
+    async_mock_service(hass, "cover", "close_cover")
+    monkeypatch.setitem(ZIMMER_CFG, "garage", "binary_sensor.tor")
+    monkeypatch.setitem(ZIMMER_CFG, "garage_tor", "cover.tor")
+    monkeypatch.setitem(ZIMMER_CFG, "garage_meldung", "input_text.wichtig")
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch)
+    # Tor offen, aber noch keine Meldung: der Taster schaltet wie immer das Licht
+    await _druck(hass, uhr, 1)
+    await _weiter(hass, 0.5)
+    assert _nur(rufe, "light.turn_on") and not _nur(rufe, "cover.close_cover")
+    rufe.clear()
+    hass.states.async_set("input_text.wichtig", "Garage ist seit [°5min°] offen")
+    uhr.t += 10
+    await _druck(hass, uhr, 2, lauf=302)
+    await _weiter(hass, 0.5)
+    assert _nur(rufe, "cover.close_cover") == [{"entity_id": "cover.tor"}]
+    assert not _nur(rufe, "light.turn_on") and not _nur(rufe, "light.turn_off")
+    assert zimmer.garage_stand == "schliesst"
+    # ein Druck gleich hinterher zaehlt nicht (Prellen), einer nach ein paar Sekunden schon
+    uhr.t += 1
+    await _druck(hass, uhr, 3, lauf=303)
+    assert len(_nur(rufe, "cover.close_cover")) == 1
+    await _weiter(hass, 61)
+    assert zimmer.garage_stand == "noch_offen" and zimmer.attribute()["garage_stand"] == "noch_offen"
+    hass.states.async_set("input_text.wichtig", "Garage ist immer noch offen")
+    uhr.t += 61
+    await _druck(hass, uhr, 4, lauf=304)
+    assert len(_nur(rufe, "cover.close_cover")) == 2 and zimmer.garage_stand == "schliesst"
+    hass.states.async_set("binary_sensor.tor", "on")
+    await hass.async_block_till_done()
+    assert zimmer.garage_stand == "" and not zimmer.garage_meldung
+    await _weiter(hass, 61)
+    assert zimmer.garage_stand == ""
+    rufe.clear()
+    uhr.t += 10
+    await _druck(hass, uhr, 5, lauf=305)
+    await _weiter(hass, 0.5)
+    assert not _nur(rufe, "cover.close_cover") and (_nur(rufe, "light.turn_on") or _nur(rufe, "light.turn_off"))
+
+
 async def test_zimmer_doppeldruck_schaltet_die_automatik(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
     await _druck(hass, uhr, 1)

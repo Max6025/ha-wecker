@@ -101,6 +101,16 @@ VORGABE: dict[str, Any] = {
     "led_hell_nacht": 15,            # ... und in der Nacht (nacht_von bis nacht_bis)
     "led_garage": True,              # gelb, solange das Garagentor offen ist
     "garage_offen": "off",           # dieser Zustand der Entitaet "garage" heisst: Tor offen
+    # Garage schliessen am Starttaster (Max am 17.12.2026): Steht die Meldung "Garage ist ... offen" an, tut der
+    # Taster nur noch eines - ein Impuls ans Tor. Ist es nach "garage_warte_s" nicht zu (der Antrieb bleibt gern
+    # stehen und faehrt beim naechsten Impuls erst wieder hoch), heisst die Meldung "immer noch offen", und jeder
+    # weitere Druck gibt wieder einen Impuls. Ob das Tor zu ist, sagt allein der Magnetschalter ("garage").
+    "garage_taste": True,
+    "garage_tor": "",                # cover-Entitaet des Tors
+    "garage_meldung": "",            # Text-Helfer, in dem die Meldung steht
+    "garage_text": "Garage ",        # so beginnt die Meldung
+    "garage_warte_s": 60,
+    "garage_prell_s": 3,             # so lange nach einem Impuls zaehlt kein weiterer Druck
     "spiegel": {},
 }
 
@@ -117,6 +127,7 @@ EINSTELLBAR: dict[str, Any] = {
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
     "licht_k": (int, 2000, 6500), "bett_tag_licht": bool,
     "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
+    "garage_taste": bool, "garage_warte_s": (int, 20, 600),
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
     "farbe_automatik2": FARBE, "farbe_arbeit": FARBE, "farbe_erinnerung": FARBE, "farbe_wecker": FARBE_WECKER,
     "bild_arbeit": BILDER, "bild_automatik": BILDER + ("verlauf",), "bild_erinnerung": BILDER, "bild_hinweis": BILDER,
@@ -203,6 +214,8 @@ class Zimmer:
         self._dimmt = False
         self._dimmwert: asyncio.Future | None = None
         self._meldung_bis = 0.0
+        self.garage_stand = ""               # "", "schliesst" (Impuls gegeben, Frist laeuft), "noch_offen"
+        self._garage_um = 0.0
         self._overlay: tuple[str, int] | None = None       # (Name, Takt) - kurzes Bild an der Start-LED
         self._overlay_timer: CALLBACK_TYPE | None = None
         self._led_gesendet: dict[str, tuple] = {}
@@ -441,6 +454,46 @@ class Zimmer:
     def garage_offen(self) -> bool:
         return bool(self.cfg["led_garage"]) and bool(self.cfg.get("garage")) and self._ist("garage", self.cfg["garage_offen"])
 
+    @property
+    def _tor_offen(self) -> bool:
+        return bool(self.cfg.get("garage")) and self._ist("garage", self.cfg["garage_offen"])
+
+    @property
+    def garage_meldung(self) -> bool:
+        """Die Meldung "Garage ist offen" steht an: der Starttaster schliesst dann nur das Tor."""
+        if not (self.cfg["garage_taste"] and self.cfg.get("garage_tor") and self._tor_offen):
+            return False
+        if self.garage_stand:
+            return True
+        st = self._st("garage_meldung")
+        return st is not None and st.state.startswith(self.cfg["garage_text"])
+
+    def _garage_schliessen(self) -> None:
+        jetzt = _jetzt()
+        if jetzt < self._garage_um + self.cfg["garage_prell_s"]:
+            return
+        self._garage_um = jetzt
+        self._notiz("Start: Impuls ans Garagentor" + (" (erneut)" if self.garage_stand else ""))
+        self._ruf("cover", "close_cover", {"entity_id": self.cfg["garage_tor"]})
+        self.garage_stand = "schliesst"
+        self._spaeter("garage", self.cfg["garage_warte_s"], self._garage_frist)
+        self._merken()
+
+    def _garage_frist(self) -> None:
+        if self._tor_offen:
+            self._notiz("Garage: nach der Frist immer noch offen")
+            self.garage_stand = "noch_offen"
+        else:
+            self.garage_stand = ""
+        self._merken()
+
+    def _garage_pruefen(self) -> None:
+        if self.garage_stand and not self._tor_offen:
+            self._notiz("Garage: Tor ist zu")
+            self.garage_stand = ""
+            self._spaeter_weg("garage")
+            self._merken()
+
     def _handy_leer(self) -> bool:
         stecker, akku = self._st("handy_stecker"), self._st("handy_akku")
         if stecker is None or akku is None or stecker.state != "none":
@@ -459,7 +512,7 @@ class Zimmer:
         self._lauf_s = (self.box.data or {}).get("uptime_s")
 
     def attribute(self) -> dict[str, Any]:
-        return {**self._daten(), "einstellungen": self.einstellungen_lesen(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
+        return {**self._daten(), "garage_stand": self.garage_stand, "einstellungen": self.einstellungen_lesen(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
                 "led": {k: list(v) for k, v in self._led_soll().items()}, "protokoll": self.protokoll[:12]}
 
     # ------------------------------------------------------------------ Anlaesse
@@ -706,6 +759,11 @@ class Zimmer:
         if self.meldung:
             self._taste_weg()
             return
+        if self._tut_was() and self.garage_meldung:
+            self._taste_weg()
+            if n >= 1:
+                self._garage_schliessen()
+            return
         jetzt = _jetzt()
         if n >= 1:
             if jetzt < self._schlucken_bis:
@@ -736,7 +794,7 @@ class Zimmer:
     @callback
     def _lang_faellig(self, _jetzt) -> None:
         self._lang_timer = None
-        if self._taste is None or not self._tut_was() or self.meldung:
+        if self._taste is None or not self._tut_was() or self.meldung or self.garage_meldung:
             return
         self._taste["lang"] = True
         self._los = asyncio.Event()
@@ -745,7 +803,7 @@ class Zimmer:
     @callback
     def _kurz_faellig(self, _jetzt) -> None:
         self._kurz_timer = None
-        if self._tut_was() and not self.meldung:
+        if self._tut_was() and not self.meldung and not self.garage_meldung:
             self._kurz()
 
     def _doppelt(self) -> None:
@@ -1128,6 +1186,7 @@ class Zimmer:
     def _lage_gemeldet(self, event: Event) -> None:
         if self.handy and not self._handy_leer():
             self._handy_ende()
+        self._garage_pruefen()
         self._neu()
 
     # ------------------------------------------------------------------ LEDs
