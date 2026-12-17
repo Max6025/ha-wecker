@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.18.0-t3";
+static const char* VERSION  = "1.18.0-t4";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -448,7 +448,9 @@ static void taktISR(timer_callback_args_t*) {
     // t1: Rot, Gruen, Blau der Reihe nach. t2 (Max: "Dauerhaft rot anzeigen"): nur Rot, dauerhaft.
     // t3: mit D6 HIGH, D5/D13 LOW leuchtete sie tuerkis (Max, 17.12.2026) - sie leuchtet also bei LOW wie die
     // erste RGB-LED: das gemeinsame Bein liegt an Plus, nicht an GND. Rot = D6 LOW.
-    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], k == 0 ? LOW : HIGH);
+    // t4: wieder Rot, Gruen, Blau der Reihe nach - je 600 ms an, 400 ms Pause (LOW = an).
+    const uint32_t t = jetzt % 3000u;
+    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], (t / 1000u == k && t % 1000u < 600u) ? LOW : HIGH);
   }
 #endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
