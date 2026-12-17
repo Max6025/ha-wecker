@@ -109,6 +109,7 @@ VORGABE: dict[str, Any] = {
     # der Lichtautomatik. Der Knopf setzt beides fuer "chill_pause_s" aus (Arbeitslicht an, Hauptlicht statt
     # Abendszene); ein zweiter Druck oder das Ende der Zeit bringt es zurueck.
     "chill_pause_s": 300,
+    "vorstufe_zahl": "",             # Zahl (Minuten) der Lichtautomatik: so lange halbe Helligkeit, ehe der Abend kommt
     "arbeitslicht_automation": "",   # rechnet nach der Pause neu, ob Arbeitslicht gilt (sonst: aus)
     "garage_taste": True,
     "garage_tor": "",                # cover-Entitaet des Tors
@@ -1103,7 +1104,7 @@ class Zimmer:
         Ob gerade am PC gearbeitet wird, zaehlt nicht (Max am 16.12.2026: "Abendmodus wird dann gestartet, egal ob
         man am PC ist oder nicht") - am Abend ersetzt er das Hauptlicht, wann immer es mit Automatik anginge."""
         return (self._tut_was() and self.abend_zeit and self.haupt and not self.sperre and self.automatik
-                and not self.chill_pause and not self._ist("arbeitslicht")
+                and not self.chill_pause and not self._ist("arbeitslicht") and "abend_vor" not in self._zeitgeber
                 and not self._ist("klingelt") and self.wand_weg is None)
 
     def _abend_beginnen(self, anlass: str) -> None:
@@ -1119,6 +1120,11 @@ class Zimmer:
         if aus:
             self._ruf("switch", "turn_off", {"entity_id": aus})
         self._neu()
+
+    def _abend_nach_vorstufe(self) -> None:
+        if not self.abend and self.licht_an and not self._ist("arbeitslicht"):
+            self._abend_beginnen("kein Arbeitslicht mehr")
+            self._neu()
 
     def _abend_ende(self, anlass: str) -> None:
         if not self.abend:
@@ -1268,7 +1274,17 @@ class Zimmer:
                 if not self.licht_an and (licht := self.cfg.get("licht")):
                     self._ruf("light", "turn_on", {"entity_id": licht, "transition": 1})
             elif not arbeit and not self.abend and self.licht_an and not self._dimmt and not self.chill_pause:
-                self._abend_beginnen("kein Arbeitslicht mehr")
+                # Erst die Vorstufe der Lichtautomatik (halbe Helligkeit, Max am 17.12.2026), dann der Abend
+                try:
+                    warte = float(self._st("vorstufe_zahl").state) * 60 if self.abend_zeit else 0.0
+                except (AttributeError, ValueError):
+                    warte = 0.0
+                if warte > 0:
+                    self._spaeter("abend_vor", warte, self._abend_nach_vorstufe)
+                else:
+                    self._abend_beginnen("kein Arbeitslicht mehr")
+            if arbeit:
+                self._spaeter_weg("abend_vor")
         self._neu()
 
     # ------------------------------------------------------------------ LEDs
