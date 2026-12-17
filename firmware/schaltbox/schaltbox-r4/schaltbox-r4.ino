@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.18.0-t2";
+static const char* VERSION  = "1.18.0-t3";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -446,7 +446,9 @@ static void taktISR(timer_callback_args_t*) {
 #if defined(TEST_RGB2) && !defined(TEST_TISCH)
   {
     // t1: Rot, Gruen, Blau der Reihe nach. t2 (Max: "Dauerhaft rot anzeigen"): nur Rot, dauerhaft.
-    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], k == 0 ? HIGH : LOW);
+    // t3: mit D6 HIGH, D5/D13 LOW leuchtete sie tuerkis (Max, 17.12.2026) - sie leuchtet also bei LOW wie die
+    // erste RGB-LED: das gemeinsame Bein liegt an Plus, nicht an GND. Rot = D6 LOW.
+    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], k == 0 ? LOW : HIGH);
   }
 #endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
@@ -1874,7 +1876,7 @@ void setup() {
   pinMode(LEUCHTEN[0].pin, OUTPUT);
   digitalWrite(LEUCHTEN[0].pin, LOW);
 #ifdef TEST_RGB2
-  for (uint8_t k = 0; k < 3; k++) { pinMode(RGB2_PINS[k], OUTPUT); digitalWrite(RGB2_PINS[k], LOW); }
+  for (uint8_t k = 0; k < 3; k++) { digitalWrite(RGB2_PINS[k], HIGH); pinMode(RGB2_PINS[k], OUTPUT); digitalWrite(RGB2_PINS[k], HIGH); }
 #endif
   nachtRuhe = EEPROM.read(0) == 1;
   if (!nachtRuhe) { digitalWrite(RGB_PINS[0], LOW); digitalWrite(RGB_PINS[2], LOW); }   // pink, bis der Zeitgeber laeuft
