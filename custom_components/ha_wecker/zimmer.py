@@ -1103,7 +1103,7 @@ class Zimmer:
         Ob gerade am PC gearbeitet wird, zaehlt nicht (Max am 16.12.2026: "Abendmodus wird dann gestartet, egal ob
         man am PC ist oder nicht") - am Abend ersetzt er das Hauptlicht, wann immer es mit Automatik anginge."""
         return (self._tut_was() and self.abend_zeit and self.haupt and not self.sperre and self.automatik
-                and not self.chill_pause
+                and not self.chill_pause and not self._ist("arbeitslicht")
                 and not self._ist("klingelt") and self.wand_weg is None)
 
     def _abend_beginnen(self, anlass: str) -> None:
@@ -1132,7 +1132,13 @@ class Zimmer:
         zeit = self.abend_zeit
         # Nur wenn das Licht an ist: sonst ginge die Bettlampe von selbst an. Jede Minute, nicht nur um 21 Uhr -
         # so greift es auch nach einem Neustart von Home Assistant.
-        if zeit and self.licht_an and not self.abend and not self._dimmt:
+        if self.abend and self._ist("arbeitslicht"):
+            # nach einem Neustart von Home Assistant: der Wechsel zum Arbeitslicht wurde verpasst
+            self._abend_ende("Arbeitslicht")
+            if not self.licht_an and (licht := self.cfg.get("licht")):
+                self._ruf("light", "turn_on", {"entity_id": licht, "transition": 1})
+            self._neu()
+        elif zeit and self.licht_an and not self.abend and not self._dimmt:
             self._abend_beginnen("es ist so weit")
         elif not zeit and self._abend_zeit_war and self.abend:
             self._abend_ende("Uhrzeit")
@@ -1252,6 +1258,17 @@ class Zimmer:
             self._handy_ende()
         self._garage_pruefen()
         self._chill_arbeit()
+        # Max am 17.12.2026: am PC oder bei offener Druckertuer (Arbeitslicht) gibt es auch abends das normale
+        # Licht; faellt das Arbeitslicht weg, kommt das Abendlicht zurueck.
+        arbeit = self._ist("arbeitslicht")
+        if arbeit != self._arbeit_war:
+            self._arbeit_war = arbeit
+            if arbeit and self.abend:
+                self._abend_ende("Arbeitslicht")
+                if not self.licht_an and (licht := self.cfg.get("licht")):
+                    self._ruf("light", "turn_on", {"entity_id": licht, "transition": 1})
+            elif not arbeit and not self.abend and self.licht_an and not self._dimmt and not self.chill_pause:
+                self._abend_beginnen("kein Arbeitslicht mehr")
         self._neu()
 
     # ------------------------------------------------------------------ LEDs

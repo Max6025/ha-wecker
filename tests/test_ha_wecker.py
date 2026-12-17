@@ -4762,12 +4762,18 @@ async def test_zimmer_abend(hass: HomeAssistant, aioclient_mock, monkeypatch) ->
     led = zimmer._led_soll()  # noqa: SLF001
     assert led["start"][0] is True and led["nothalt"][0] is True and "verlauf" in led["nothalt"][3]
     assert {"entity_id": "light.bett", "brightness_pct": 70, "effect": "Dreamland"} in _nur(rufe, "light.turn_on")
-    # Licht an (kein Wandtaster), auch am PC: es bleibt beim Abend, das Hauptlicht geht wieder aus
+    # am PC oder bei offener Druckertuer (Arbeitslicht): das normale Licht kommt, der Abendmodus ruht
     rufe.clear()
     hass.states.async_set("input_boolean.arbeitslicht", "on")
+    await hass.async_block_till_done()
+    assert not zimmer.abend and {"entity_id": "light.haupt", "transition": 1} in _nur(rufe, "light.turn_on")
     hass.states.async_set("light.haupt", "on", {"brightness": 128})
     await hass.async_block_till_done()
-    zimmer._abend_licht_an()  # noqa: SLF001
+    await _weiter(hass, 2)
+    assert not zimmer.abend and {"entity_id": "light.haupt"} not in _nur(rufe, "light.turn_off")
+    # Arbeitslicht weg: wieder Abend, das Hauptlicht geht aus
+    rufe.clear()
+    hass.states.async_set("input_boolean.arbeitslicht", "off")
     await hass.async_block_till_done()
     assert zimmer.abend and _nur(rufe, "light.turn_off") == [{"entity_id": "light.haupt"}]
     hass.states.async_set("light.haupt", "off")
