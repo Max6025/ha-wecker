@@ -550,6 +550,16 @@
           "description": "Seconds, then the usual picture returns."
         }
       }
+    },
+    "zimmer_chill_knopf": {
+      "name": "Chill mode button",
+      "description": "Pauses the chill mode (evening mode or the cosy light level) for a few minutes; called again during the pause it brings it back.",
+      "fields": {
+        "dauer_s": {
+          "name": "Duration",
+          "description": "Seconds of the pause; empty = the configured time."
+        }
+      }
     }
   }
 }

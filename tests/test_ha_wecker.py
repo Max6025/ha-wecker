@@ -4579,6 +4579,36 @@ async def test_zimmer_garage_meldung_start_schliesst_nur_das_tor(hass: HomeAssis
     assert not _nur(rufe, "cover.close_cover") and (_nur(rufe, "light.turn_on") or _nur(rufe, "light.turn_off"))
 
 
+async def test_zimmer_chill_knopf_pause_und_zurueck(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 17.12.2026: der Knopf am PC setzt die gemuetliche Stufe aus (Arbeitslicht an), ein zweiter Druck
+    oder das Ende der Zeit holt sie zurueck."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+
+    for d in ("turn_on", "turn_off"):
+        async_mock_service(hass, "input_boolean", d)
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=40)
+    assert not zimmer.chill and zimmer.chill_knopf() == "nichts"          # ohne Automatik gibt es keinen Chill
+    hass.states.async_set("switch.automatik", "on")
+    await hass.async_block_till_done()
+    assert zimmer.chill and zimmer.attribute()["chill"] is True
+    antwort = await hass.services.async_call(DOMAIN, "zimmer_chill_knopf", {}, blocking=True, return_response=True)
+    await hass.async_block_till_done()
+    assert antwort == {"ergebnis": "pause"} and zimmer.chill_pause
+    assert _nur(rufe, "input_boolean.turn_on") == [{"entity_id": "input_boolean.arbeitslicht"}]
+    assert zimmer.attribute()["chill_pause_bis"] > 0
+    # zweiter Druck: sofort zurueck
+    rufe.clear()
+    assert zimmer.chill_knopf() == "an" and not zimmer.chill_pause
+    await hass.async_block_till_done()
+    assert _nur(rufe, "input_boolean.turn_off") == [{"entity_id": "input_boolean.arbeitslicht"}]
+    # und von selbst, wenn die Zeit um ist
+    rufe.clear()
+    assert zimmer.chill_knopf(30) == "pause"
+    await _weiter(hass, 31)
+    assert not zimmer.chill_pause and _nur(rufe, "input_boolean.turn_off")
+    assert zimmer.attribute()["chill_pause_bis"] == 0
+
+
 async def test_zimmer_doppeldruck_schaltet_die_automatik(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
     await _druck(hass, uhr, 1)

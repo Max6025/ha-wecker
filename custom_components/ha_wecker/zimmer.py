@@ -105,6 +105,11 @@ VORGABE: dict[str, Any] = {
     # Taster nur noch eines - ein Impuls ans Tor. Ist es nach "garage_warte_s" nicht zu (der Antrieb bleibt gern
     # stehen und faehrt beim naechsten Impuls erst wieder hoch), heisst die Meldung "immer noch offen", und jeder
     # weitere Druck gibt wieder einen Impuls. Ob das Tor zu ist, sagt allein der Magnetschalter ("garage").
+    # Chill-Pause (Max am 17.12.2026, Knopf in der Leiste am PC): "Chill" = Abendmodus oder die gemuetliche Stufe
+    # der Lichtautomatik. Der Knopf setzt beides fuer "chill_pause_s" aus (Arbeitslicht an, Hauptlicht statt
+    # Abendszene); ein zweiter Druck oder das Ende der Zeit bringt es zurueck.
+    "chill_pause_s": 300,
+    "arbeitslicht_automation": "",   # rechnet nach der Pause neu, ob Arbeitslicht gilt (sonst: aus)
     "garage_taste": True,
     "garage_tor": "",                # cover-Entitaet des Tors
     "garage_meldung": "",            # Text-Helfer, in dem die Meldung steht
@@ -127,7 +132,7 @@ EINSTELLBAR: dict[str, Any] = {
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
     "licht_k": (int, 2000, 6500), "bett_tag_licht": bool,
     "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
-    "garage_taste": bool, "garage_warte_s": (int, 20, 600),
+    "chill_pause_s": (int, 30, 3600), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
     "farbe_automatik2": FARBE, "farbe_arbeit": FARBE, "farbe_erinnerung": FARBE, "farbe_wecker": FARBE_WECKER,
     "bild_arbeit": BILDER, "bild_automatik": BILDER + ("verlauf",), "bild_erinnerung": BILDER, "bild_hinweis": BILDER,
@@ -214,6 +219,9 @@ class Zimmer:
         self._dimmt = False
         self._dimmwert: asyncio.Future | None = None
         self._meldung_bis = 0.0
+        self.chill_bis = 0.0                 # bis dahin (Uhrzeit, time.time) ist der Chill-Modus ausgesetzt
+        self._chill_abend = False
+        self._chill_war: tuple | None = None
         self.garage_stand = ""               # "", "schliesst" (Impuls gegeben, Frist laeuft), "noch_offen"
         self._garage_um = 0.0
         self._overlay: tuple[str, int] | None = None       # (Name, Takt) - kurzes Bild an der Start-LED
@@ -455,6 +463,55 @@ class Zimmer:
         return bool(self.cfg["led_garage"]) and bool(self.cfg.get("garage")) and self._ist("garage", self.cfg["garage_offen"])
 
     @property
+    def chill(self) -> bool:
+        """Abendmodus oder gemuetliche Stufe (Automatik an, Licht an, kein Arbeitslicht)."""
+        return bool(self.abend or (self.automatik and self.licht_an and self.cfg.get("arbeitslicht")
+                                   and not self._ist("arbeitslicht")))
+
+    @property
+    def chill_pause(self) -> bool:
+        return self.chill_bis > time.time()
+
+    def chill_knopf(self, dauer_s: float | None = None) -> str:
+        """Der Knopf am PC: Chill aussetzen - oder, laeuft die Pause schon, gleich wieder einschalten."""
+        if self.chill_pause:
+            self._chill_ende("Knopf")
+            return "an"
+        if not self._tut_was() or not self.chill:
+            return "nichts"
+        dauer_s = float(dauer_s or self.cfg["chill_pause_s"])
+        self.chill_bis = time.time() + dauer_s
+        self._chill_abend = bool(self.abend)
+        self._notiz(f"Chill-Pause fuer {round(dauer_s)} s" + (" (Abendmodus)" if self.abend else " (gemuetliche Stufe)"))
+        if self.abend:
+            self._abend_ende("Chill-Pause")
+            if not self.licht_an and (licht := self.cfg.get("licht")):
+                self._ruf("light", "turn_on", {"entity_id": licht, "transition": 1})
+        self._chill_arbeit()
+        self._spaeter("chill", dauer_s, lambda: self._chill_ende("Zeit um"))
+        self._merken()
+        self._neu()
+        return "pause"
+
+    def _chill_arbeit(self) -> None:
+        """In der Pause gilt Arbeitslicht - auch wenn die PC-Erkennung es zwischendurch wieder ausschaltet."""
+        if self.chill_pause and (eid := self.cfg.get("arbeitslicht")) and not self._ist("arbeitslicht"):
+            self._ruf(eid.split(".")[0], "turn_on", {"entity_id": eid})
+
+    def _chill_ende(self, anlass: str) -> None:
+        self.chill_bis = 0.0
+        self._spaeter_weg("chill")
+        self._notiz(f"Chill-Pause vorbei ({anlass})")
+        if auto := self.cfg.get("arbeitslicht_automation"):
+            self._ruf("automation", "trigger", {"entity_id": auto, "skip_condition": False})
+        elif eid := self.cfg.get("arbeitslicht"):
+            self._ruf(eid.split(".")[0], "turn_off", {"entity_id": eid})
+        if self._abend_gilt() and (self._chill_abend or self.licht_an):
+            self._abend_beginnen("Chill-Pause vorbei")
+        self._merken()
+        self._neu()
+
+    @property
     def _tor_offen(self) -> bool:
         return bool(self.cfg.get("garage")) and self._ist("garage", self.cfg["garage_offen"])
 
@@ -512,7 +569,8 @@ class Zimmer:
         self._lauf_s = (self.box.data or {}).get("uptime_s")
 
     def attribute(self) -> dict[str, Any]:
-        return {**self._daten(), "garage_stand": self.garage_stand, "einstellungen": self.einstellungen_lesen(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
+        return {**self._daten(), "garage_stand": self.garage_stand, "chill": self.chill,
+                "chill_pause_bis": round(self.chill_bis, 1) if self.chill_pause else 0, "einstellungen": self.einstellungen_lesen(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
                 "led": {k: list(v) for k, v in self._led_soll().items()}, "protokoll": self.protokoll[:12]}
 
     # ------------------------------------------------------------------ Anlaesse
@@ -528,6 +586,11 @@ class Zimmer:
             return
         self._bett(neu=bett_neu)
         self._led_stellen()
+        chill = (self.chill, self.chill_pause)
+        if chill != self._chill_war:                 # der Knopf am PC liest es am Stand-Sensor
+            self._chill_war = chill
+            for h in list(self._hoerer):
+                h()
 
     def _aufraeumen_nach_start(self) -> None:
         """Home Assistant war weg: Lagen, die nicht mehr stimmen, verwerfen."""
@@ -1040,6 +1103,7 @@ class Zimmer:
         Ob gerade am PC gearbeitet wird, zaehlt nicht (Max am 16.12.2026: "Abendmodus wird dann gestartet, egal ob
         man am PC ist oder nicht") - am Abend ersetzt er das Hauptlicht, wann immer es mit Automatik anginge."""
         return (self._tut_was() and self.abend_zeit and self.haupt and not self.sperre and self.automatik
+                and not self.chill_pause
                 and not self._ist("klingelt") and self.wand_weg is None)
 
     def _abend_beginnen(self, anlass: str) -> None:
@@ -1187,6 +1251,7 @@ class Zimmer:
         if self.handy and not self._handy_leer():
             self._handy_ende()
         self._garage_pruefen()
+        self._chill_arbeit()
         self._neu()
 
     # ------------------------------------------------------------------ LEDs
@@ -1592,6 +1657,7 @@ class Zimmer:
 # ---------------------------------------------------------------------------
 
 DIENST_EINSTELLEN = "zimmer_einstellen"
+DIENST_CHILL = "zimmer_chill_knopf"
 
 
 def zimmer_dienste(hass: HomeAssistant) -> None:
@@ -1613,5 +1679,18 @@ def zimmer_dienste(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, DIENST_EINSTELLEN, einstellen, vol.Schema({vol.Optional("werte"): dict, vol.Optional("vorschau"): str,
                                                vol.Optional("vorschau_s"): vol.All(vol.Coerce(float), vol.Range(min=3, max=60))}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    async def chill_knopf(call: ServiceCall) -> ServiceResponse:
+        zimmer = [o.zimmer for o in hass.data.get(DOMAIN, {}).values() if getattr(o, "zimmer", None) is not None]
+        if len(zimmer) != 1:
+            raise HomeAssistantError("Es ist keine (oder mehr als eine) Zimmersteuerung eingerichtet")
+        ergebnis = zimmer[0].chill_knopf(call.data.get("dauer_s"))
+        return {"ergebnis": ergebnis} if call.return_response else None
+
+    hass.services.async_register(
+        DOMAIN, DIENST_CHILL, chill_knopf,
+        vol.Schema({vol.Optional("dauer_s"): vol.All(vol.Coerce(float), vol.Range(min=10, max=3600))}),
         supports_response=SupportsResponse.OPTIONAL,
     )

@@ -550,6 +550,16 @@
           "description": "Sekunden, danach steht wieder das gewohnte Bild."
         }
       }
+    },
+    "zimmer_chill_knopf": {
+      "name": "Chill-Knopf",
+      "description": "Setzt den Chill-Modus (Abendmodus oder gemütliche Lichtstufe) für ein paar Minuten aus; in der Pause noch einmal aufgerufen, kommt er sofort zurück.",
+      "fields": {
+        "dauer_s": {
+          "name": "Dauer",
+          "description": "Sekunden der Pause; leer = die eingestellte Zeit."
+        }
+      }
     }
   }
 }

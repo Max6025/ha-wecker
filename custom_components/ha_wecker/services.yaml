@@ -240,3 +240,11 @@ zimmer_einstellen:
           min: 3
           max: 60
           unit_of_measurement: s
+
+zimmer_chill_knopf:
+  fields:
+    dauer_s:
+      selector:
+        number:
+          min: 10
+          max: 3600
