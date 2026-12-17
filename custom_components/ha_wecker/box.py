@@ -124,16 +124,18 @@ KABEL_FARBEN = {
 KABEL_EFFEKTE = {"fest": 0, "atmen": 1, "verlauf": 2, "regenbogen": 3, "bunt": 4}
 
 
-def _farbe_fuers_kabel(params: dict[str, Any]) -> dict[str, Any]:
-    """farbe/farbe2/effekt/hell/periode eines LED-Befehls als Zahlen fuer /box/led am Display; leer = keine Farbe."""
-    farbe = str(params.get("farbe") or "")
+def _farbe_fuers_kabel(params: dict[str, Any], vor: str = "") -> dict[str, Any]:
+    """farbe/farbe2/effekt/hell/periode eines LED-Befehls als Zahlen fuer /box/led am Display; leer = keine Farbe.
+
+    vor = "s": die Angaben fuer den Starttaster in einem Befehl an "alle" (sfarbe ... -> srgb ...)."""
+    farbe = str(params.get(vor + "farbe") or "")
     if not farbe:
         return {}
-    effekt = KABEL_EFFEKTE.get(farbe, KABEL_EFFEKTE.get(str(params.get("effekt") or "fest"), 0))
+    effekt = KABEL_EFFEKTE.get(farbe, KABEL_EFFEKTE.get(str(params.get(vor + "effekt") or "fest"), 0))
     rgb = KABEL_FARBEN.get(farbe, farbe if len(farbe) == 6 else "000000")
-    zwei = str(params.get("farbe2") or "")
-    return {"rgb": rgb, "rgb2": KABEL_FARBEN.get(zwei, zwei if len(zwei) == 6 else "000000"), "effekt": effekt,
-            "hell": int(params.get("hell") or 100), "periode": int(params.get("periode") or 0)}
+    zwei = str(params.get(vor + "farbe2") or "")
+    return {vor + "rgb": rgb, vor + "rgb2": KABEL_FARBEN.get(zwei, zwei if len(zwei) == 6 else "000000"), vor + "effekt": effekt,
+            vor + "hell": int(params.get(vor + "hell") or 100), vor + "periode": int(params.get(vor + "periode") or 0)}
 
 
 class BoxCoordinator(GarageCoordinator):
@@ -453,6 +455,7 @@ class BoxCoordinator(GarageCoordinator):
         frage = {"ziel": key, "an": 1 if an else 0, "blinken": takt, "dauer": dauer,
                  "wechsel": 1 if str(params.get("wechsel", "0")) not in ("0", "false", "False", "") else 0}
         frage.update(_farbe_fuers_kabel(params))
+        frage.update(_farbe_fuers_kabel(params, "s"))
         session = async_get_clientsession(self.hass)
         try:
             async with session.get(

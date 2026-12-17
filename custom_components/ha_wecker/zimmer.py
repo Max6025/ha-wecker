@@ -1169,22 +1169,34 @@ class Zimmer:
 
         Farben (Max am 16.12.2026): Rot = wichtig, Gelb = mittel, beim Wecker kraeftig bunt; Pink zeigt die
         Box selbst, solange sie hochfaehrt oder ein Schalter falsch steht."""
+        # Der Starttaster hat seit Box 1.18.0 auch eine RGB-LED (Max am 17.12.2026). Sie sagt, was das Licht macht
+        # und was ein Druck tut: aus = Licht aus, gruen = Licht an (so hell wie das Licht), gruen atmet = Automatik
+        # regelt, blau = Abendmodus, rot = der Taster ist gesperrt, rot blinkt = Wecker, blaues Flackern = Automatik
+        # umgeschaltet. Durch die gruene Kappe kommen Gruen, Tuerkis, Pink, Blau und Rot gut; Gelb und Orange nicht.
+        # Bei "alle" steht ihre Farbe an sechster Stelle.
         c = self.cfg
         if self.klingelt and self.wecker != WECKER_LOESEN:
-            return {LED_ALLE: (True, 500, False, c["farbe_wecker"])}     # es klingelt: beide blinken, bunt
+            return {LED_ALLE: (True, 500, False, c["farbe_wecker"], 100, "rot")}     # es klingelt: beide blinken
         if self.handy:
-            return {LED_ALLE: (True, 400, True, c["farbe_handy"])}     # Handy nicht am Ladegeraet: im Wechsel
+            return {LED_ALLE: (True, 400, True, c["farbe_handy"], 100, "gruen")}     # Handy nicht am Ladegeraet: im Wechsel
         # Im Abendmodus ist das Hauptlicht aus, aber "Licht" ist an (Max am 16.12.2026: "der gruene Taster muss
         # weiterhin an sein, weil Licht ist ja eigentlich an") - die LEDs zeigen dasselbe wie mit Licht.
         licht_an = self.licht_an or self.abend
         auto = licht_an and self.automatik                        # die Helligkeits-Automatik regelt gerade
         bild = {"an": (True, 0, False), "aus": (False, 0, False), "blinkt": (True, LED_BLINKT_MS, False)}
         if self._overlay:
-            start = (True, self._overlay[1], False)
+            start = (True, self._overlay[1], False, "blau" if self._overlay[0].startswith("automatik") else "gruen")
+        elif self.sperre or self.wecker == WECKER_LOESEN:
+            start = (True, 0, False, "rot")                       # gesperrt: der Taster schaltet nichts ein
+        elif self.abend:
+            start = (True, 0, False, "blau")                      # Abendmodus: Hauptlicht aus, Abendlicht an
         elif auto:
-            start = bild[c["led_gruen_automatik"]]
+            start = (*bild[c["led_gruen_automatik"]], "gruen:atmen:4000" if c["led_gruen_automatik"] == "an" else "gruen")
+        elif licht_an and c["led_gruen_licht"]:
+            pct = self._dimm_live if self._dimm_live is not None else self.licht_pct
+            start = (True, 0, False, "gruen", 5 * round((20 + 0.8 * max(1, min(100, pct))) / 5))
         else:
-            start = (licht_an and bool(c["led_gruen_licht"]), 0, False)
+            start = (False, 0, False, "gruen")
         if self.wecker == WECKER_LOESEN:
             nothalt = (True, 150, False, c["farbe_wichtig"])      # Not-Aus hat den Wecker beendet und steckt noch
         elif self.sperre and self.notaus:
@@ -1238,21 +1250,22 @@ class Zimmer:
                     hell = int(self.cfg["led_hell_nacht" if nacht else "led_hell_tag"])
                     if len(bild) > 4:
                         hell = max(2, round(hell * bild[4] / 100))
-                    stand = (an, takt, wechsel, (farbe, hell) if an else None, nacht if led != LED_START else None)
+                    start_farbe = bild[5] if len(bild) > 5 else None      # bei "alle": die Farbe des Starttasters
+                    stand = (an, takt, wechsel, (farbe, hell, start_farbe) if an else None, nacht)
                     if self._led_gesendet.get(led) == stand:
                         continue
-                    params: dict[str, Any] = {"an": 1 if an else 0}
-                    if led != LED_START:
-                        params["nacht"] = nacht
-                        if an and farbe:
-                            teile = farbe.split(":")
-                            params["farbe"] = teile[0]
-                            params["effekt"] = teile[1] if len(teile) > 1 else "fest"
-                            if len(teile) > 2:
-                                params["periode"] = teile[2]
-                            if len(teile) > 3:
-                                params["farbe2"] = teile[3]
-                            params["hell"] = hell
+                    params: dict[str, Any] = {"an": 1 if an else 0, "nacht": nacht}
+                    if an and farbe:
+                        teile = farbe.split(":")
+                        params["farbe"] = teile[0]
+                        params["effekt"] = teile[1] if len(teile) > 1 else "fest"
+                        if len(teile) > 2:
+                            params["periode"] = teile[2]
+                        if len(teile) > 3:
+                            params["farbe2"] = teile[3]
+                        params["hell"] = hell
+                    if an and start_farbe:
+                        params["sfarbe"], params["seffekt"], params["shell"] = start_farbe, "fest", hell
                     if an and takt > 1:
                         params["blinken"] = max(100, takt)
                     if an and wechsel:

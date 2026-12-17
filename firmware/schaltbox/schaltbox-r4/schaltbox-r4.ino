@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.18.0-t6";
+static const char* VERSION  = "1.18.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -132,7 +132,7 @@ static Eingang EINGAENGE[] = {
 static const uint8_t EINGANG_ANZAHL = sizeof(EINGAENGE) / sizeof(EINGAENGE[0]);
 
 static Leuchte LEUCHTEN[] = {
-  {"start",   "LED Starttaster", 7, false, 0, 0, false},
+  {"start",   "LED Starttaster", 6, false, 0, 0, false},   // RGB seit 1.18.0: der Pin hier ist Rot, siehe RGB_PINS
   {"nothalt", "LED Not-Aus",     9, false, 0, 0, false},   // RGB: der Pin hier ist Rot, siehe RGB_PINS
 };
 static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
@@ -147,22 +147,24 @@ static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 //   &periode=<ms>            Dauer eines Durchgangs von atmen, verlauf und regenbogen
 // Ein Befehl mit &farbe= ohne &effekt= steht fest. Blinken (&blinken=) geht mit allem zusammen.
 static const uint8_t IDX_RGB = 1;
-static const uint8_t RGB_PINS[3] = {9, 10, 8};
-// Zweite RGB-LED im Starttaster (Max am 17.12.2026, statt der gruenen LED): gemeinsames Bein an GND, also HIGH = an.
-// Rot D6 (220 Ohm), Gruen D5 (100 Ohm), Blau D13 (100 Ohm). Vorerst nur ein Testlauf: Rot, Gruen, Blau der Reihe
-// nach - nichts aus der Box oder aus Home Assistant steuert sie (Max: "zum Test nix mehr was von der Box kommt").
-#define TEST_RGB2 1
-static const uint8_t RGB2_PINS[3] = {6, 5, 13};
+// Zwei RGB-LEDs, beide leuchten bei LOW (gemeinsames Bein an Plus). Index wie LEUCHTEN: 0 = Starttaster
+// (seit 1.18.0, Max am 17.12.2026: Rot D6 ueber 220 Ohm, Gruen D5 und Blau D13 ueber je 100 Ohm; gruene Kappe -
+// Gruen, Tuerkis, Pink, Blau und Rot kommen gut, Gelb und Orange sehen aus wie Gruen), 1 = Not-Aus (D9/D10/D8).
+static const uint8_t RGB_PINS[2][3] = {{6, 5, 13}, {9, 10, 8}};
 enum : uint8_t { E_FEST, E_ATMEN, E_VERLAUF, E_REGENBOGEN, E_BUNT };
 static const char* const EFFEKTE[5] = {"fest", "atmen", "verlauf", "regenbogen", "bunt"};
 struct RgbBild { uint8_t c1[3]; uint8_t c2[3]; uint8_t effekt; uint16_t periode; uint8_t hell; char name[12]; };
 static const RgbBild RGB_PINK = {{255, 0, 140}, {0, 0, 0}, E_FEST, 3000, 100, "pink"};
 static const RgbBild RGB_BLAU = {{0, 0, 255}, {0, 0, 0}, E_FEST, 3000, 100, "blau"};
-static RgbBild rgb = RGB_PINK;                     // gilt jetzt (geschrieben nur bei gesperrten Unterbrechungen)
-static RgbBild rgbWunsch;                          // im Anlauf bestellt, gilt ab der Freigabe
-static bool rgbWunschDa = false;
+static const RgbBild RGB_GRUEN = {{0, 255, 0}, {0, 0, 0}, E_FEST, 3000, 100, "gruen"};
+static const RgbBild RGB_ROT = {{255, 0, 0}, {0, 0, 0}, E_FEST, 3000, 100, "rot"};
+static RgbBild rgbs[2] = {RGB_ROT, RGB_PINK};      // gilt jetzt (geschrieben nur bei gesperrten Unterbrechungen)
+static RgbBild& rgb = rgbs[1];                     // die im Not-Aus
+static RgbBild rgbWunsch[2];                       // im Anlauf bestellt, gilt ab der Freigabe
+static bool rgbWunschDa[2] = {false, false};
+static const RgbBild& rgbOhneWunsch(uint8_t i) { return i ? RGB_BLAU : RGB_GRUEN; }
 static const uint8_t PWM_STUFEN = 100;
-static volatile uint8_t pwmStufe[3] = {0, 0, 0};   // 0 = aus ... PWM_STUFEN = voll an
+static volatile uint8_t pwmStufe[2][3] = {{0, 0, 0}, {0, 0, 0}};   // 0 = aus ... PWM_STUFEN = voll an
 static const uint8_t BUNT[6] = {0b001, 0b010, 0b100, 0b011, 0b101, 0b110};
 struct FarbName { const char* name; uint8_t c[3]; };
 static const FarbName FARBEN[] = {
@@ -173,17 +175,20 @@ static const FarbName FARBEN[] = {
 
 // Der schnelle Zeitgeber (10 kHz): taktet die drei Pins. Nur digitalWrite.
 static void pwmISR(timer_callback_args_t*) {
-  static uint8_t z = 0, steht[3] = {0, 0, 0};
+  static uint8_t z = 0, steht[2][3] = {{0, 0, 0}, {0, 0, 0}};
   if (z == 0) {
-    for (uint8_t k = 0; k < 3; k++) { steht[k] = pwmStufe[k]; digitalWrite(RGB_PINS[k], steht[k] ? LOW : HIGH); }
+    for (uint8_t i = 0; i < 2; i++)
+      for (uint8_t k = 0; k < 3; k++) { steht[i][k] = pwmStufe[i][k]; digitalWrite(RGB_PINS[i][k], steht[i][k] ? LOW : HIGH); }
   } else {
-    for (uint8_t k = 0; k < 3; k++) if (z == steht[k]) digitalWrite(RGB_PINS[k], HIGH);
+    for (uint8_t i = 0; i < 2; i++)
+      for (uint8_t k = 0; k < 3; k++) if (z == steht[i][k]) digitalWrite(RGB_PINS[i][k], HIGH);
   }
   if (++z >= PWM_STUFEN) z = 0;
 }
 
 // Laeuft im 100-Hz-Zeitgeber: was die RGB-LED in diesem Augenblick zeigt.
-static void rgbRechnen(bool soll, uint32_t jetzt, uint32_t ab, uint16_t takt, uint16_t versatz) {
+static void rgbRechnen(uint8_t led, bool soll, uint32_t jetzt, uint32_t ab, uint16_t takt, uint16_t versatz) {
+  const RgbBild& rgb = rgbs[led];
   uint8_t c[3] = {0, 0, 0};
   if (soll) {
     const uint32_t per = rgb.periode >= 200 ? rgb.periode : 3000;
@@ -224,7 +229,7 @@ static void rgbRechnen(bool soll, uint32_t jetzt, uint32_t ab, uint16_t takt, ui
     if (c[k] > c[hellster]) hellster = k;
   }
   if (c[hellster] && rgb.hell && !stufen[hellster]) stufen[hellster] = 1;
-  for (uint8_t k = 0; k < 3; k++) pwmStufe[k] = stufen[k];
+  for (uint8_t k = 0; k < 3; k++) pwmStufe[led][k] = stufen[k];
 }
 
 static int8_t hexZiffer(char z) {
@@ -259,9 +264,9 @@ static void rgbLesen(RgbBild& b, const String& farbe, const String& farbe2, cons
   if (hell >= 1 && hell <= 100) b.hell = (uint8_t)hell;
   if (periode >= 200 && periode <= 60000) b.periode = (uint16_t)periode;
 }
-static void rgbSetzen(const RgbBild& b) {
+static void rgbSetzen(uint8_t led, const RgbBild& b) {
   noInterrupts();
-  rgb = b;
+  rgbs[led] = b;
   interrupts();
 }
 // Nacht (seit 1.15.0): sagt Home Assistant mit &nacht=1|0 an jedem LED-Befehl. Steht im EEPROM, damit die Box
@@ -443,22 +448,6 @@ static void taktISR(timer_callback_args_t*) {
       } else anlaufGeaendert = true;                  // im Anlauf: kein Ereignis, kein Zaehler
     }
   }
-#if defined(TEST_RGB2) && !defined(TEST_TISCH)
-  {
-    // t1: Rot, Gruen, Blau der Reihe nach. t2 (Max: "Dauerhaft rot anzeigen"): nur Rot, dauerhaft.
-    // t3: mit D6 HIGH, D5/D13 LOW leuchtete sie tuerkis (Max, 17.12.2026) - sie leuchtet also bei LOW wie die
-    // erste RGB-LED: das gemeinsame Bein liegt an Plus, nicht an GND. Rot = D6 LOW.
-    // t4: wieder Rot, Gruen, Blau der Reihe nach - je 600 ms an, 400 ms Pause (LOW = an).
-    // t5 (Max: "einfach die Farbe Pink rein. Dauerhaft anzeigen"): Rot und Blau voll an, Gruen aus.
-    // t6: die Farben mit Gruenanteil, die durch die gruene Kappe vermutlich schlecht kommen - je 3 s, 1 s Pause,
-    // nach der dritten 3 s Pause: Gelb (R+G), Tuerkis (G+B), Weiss (R+G+B). Bit 0 = Rot, 1 = Gruen, 2 = Blau.
-    static const uint8_t FOLGE[3] = {0b011, 0b110, 0b111};
-    const uint32_t t = jetzt % 14000u;
-    const uint8_t nr = t / 4000u;
-    const uint8_t m = (nr < 3 && t % 4000u < 3000u) ? FOLGE[nr] : 0;
-    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], (m >> k) & 1 ? LOW : HIGH);
-  }
-#endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     Leuchte& l = LEUCHTEN[i];
     if (l.an && l.befristet && (int32_t)(jetzt - l.bis) >= 0) {
@@ -468,17 +457,10 @@ static void taktISR(timer_callback_args_t*) {
       geaendert = true;
     }
     const bool soll = l.an && imTakt(l.takt, l.ab, l.versatz);
-    if (i == IDX_RGB) {
-      l.live = soll;
+    l.live = soll;
 #ifndef TEST_TISCH
-      rgbRechnen(soll, jetzt, l.ab, l.takt, l.versatz);
+    rgbRechnen(i, soll, jetzt, l.ab, l.takt, l.versatz);
 #endif
-    } else if (soll != l.live) {
-      l.live = soll;
-#ifndef TEST_TISCH
-      digitalWrite(l.pin, soll ? HIGH : LOW);
-#endif
-    }
   }
 }
 
@@ -928,12 +910,13 @@ static void koppelEmpfang(int n) {                   // der ESP hat geschrieben 
     geaendert = true;
     return;
   }
-  if (i == 12 && d[0] == 0xB5) {                     // Farbe der RGB-LED (seit 1.17.0), kommt vor dem LED-Befehl
+  if (i == 12 && (d[0] == 0xB5 || d[0] == 0xB6)) {   // Farbe einer RGB-LED, kommt vor dem LED-Befehl: B5 Not-Aus (seit 1.17.0), B6 Starttaster (1.18.0)
+    const uint8_t led = d[0] == 0xB5 ? 1 : 0;
     uint8_t x = 0x5A;
     for (uint8_t k = 0; k < 11; k++) x ^= d[k];
     if (x != d[11] || d[7] > E_BUNT) { koppelFehler = koppelFehler + 1; return; }
     const bool anlauf = anlaufPhase != A_FREI;
-    RgbBild b = anlauf ? (rgbWunschDa ? rgbWunsch : RGB_BLAU) : rgb;
+    RgbBild b = anlauf ? (rgbWunschDa[led] ? rgbWunsch[led] : rgbOhneWunsch(led)) : rgbs[led];
     memcpy(b.c1, d + 1, 3);
     memcpy(b.c2, d + 4, 3);
     b.effekt = d[7];
@@ -947,7 +930,7 @@ static void koppelEmpfang(int n) {                   // der ESP hat geschrieben 
     else if (b.effekt == E_REGENBOGEN) strcpy(b.name, "regenbogen");
     const uint32_t maske = __get_PRIMASK();
     __disable_irq();
-    if (anlauf) { rgbWunsch = b; rgbWunschDa = true; } else rgb = b;
+    if (anlauf) { rgbWunsch[led] = b; rgbWunschDa[led] = true; } else rgbs[led] = b;
     if (!maske) __enable_irq();
     koppelEmpfangen = koppelEmpfangen + 1;
     koppelZuletzt = millis();
@@ -1106,7 +1089,8 @@ static String stateJson() {
     s += ",\"an\":" + String(l.an ? "true" : "false");
     s += ",\"live\":" + String(l.live ? "true" : "false");
     s += ",\"takt_ms\":" + String(l.an ? l.takt : 0);
-    if (i == IDX_RGB) s += ",\"farbe\":\"" + String(rgb.name) + "\",\"effekt\":\"" + String(EFFEKTE[rgb.effekt]) + "\",\"hell\":" + String(rgb.hell)
+    s += ",\"farbe\":\"" + String(rgbs[i].name) + "\",\"effekt\":\"" + String(EFFEKTE[rgbs[i].effekt]) + "\",\"hell\":" + String(rgbs[i].hell);
+    if (i == IDX_RGB) s += String("")
                            + ",\"pwm\":" + String(pwmLaeuft ? "true" : "false") + ",\"nacht\":" + String(nachtRuhe ? "true" : "false");
     s += ",\"befristet\":" + String(l.an && l.befristet ? "true" : "false") + "}";
   }
@@ -1403,7 +1387,7 @@ static String seite() {
          + "</td><td><b>" + String(EINGAENGE[i].an ? "AN" : "aus") + "</b></td></tr>";
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     const String k = LEUCHTEN[i].key;
-    h += "<tr><td>" + String(LEUCHTEN[i].name) + "</td><td>" + String(i == IDX_RGB ? "D9/D10/D8" : "D7") + "</td><td>"
+    h += "<tr><td>" + String(LEUCHTEN[i].name) + "</td><td>" + String(i == IDX_RGB ? "D9/D10/D8" : "D6/D5/D13") + "</td><td>"
          + String(LEUCHTEN[i].an ? (LEUCHTEN[i].takt ? "blinkt" : "an") : "aus")
          + " <button onclick=\"f('/api/led/" + k + "?an=1')\">an</button>"
            "<button onclick=\"f('/api/led/" + k + "?an=1&blinken=600')\">blinken</button>"
@@ -1418,14 +1402,17 @@ static uint32_t neustartAb = 0;
 
 // Eine LED stellen. Nur Zuweisungen - gerufen unter gesperrten Unterbrechungen.
 // Farbe, Effekt, Helligkeit und Nacht aus einem LED-Befehl; im Anlauf nur vorgemerkt
-static void rgbBefehl(const String& ziel) {
+// led: 0 Starttaster, 1 Not-Aus. vor = "s": die Angaben heissen sfarbe, sfarbe2, seffekt, shell, speriode -
+// so traegt ein Befehl an "alle" beide Farben (farbe... fuer den Not-Aus, sfarbe... fuer den Starttaster).
+static void rgbBefehl(const String& ziel, uint8_t led, const char* vor = "") {
   nachtLesen(argWert(ziel, "nacht"));
   const bool anlauf = anlaufPhase != A_FREI;
-  RgbBild b = anlauf ? (rgbWunschDa ? rgbWunsch : RGB_BLAU) : rgb;
-  rgbLesen(b, argWert(ziel, "farbe"), argWert(ziel, "farbe2"), argWert(ziel, "effekt"),
-           argWert(ziel, "hell").toInt(), argWert(ziel, "periode").toInt());
-  if (anlauf) { rgbWunsch = b; rgbWunschDa = true; }
-  else rgbSetzen(b);
+  const String v = vor;
+  RgbBild b = anlauf ? (rgbWunschDa[led] ? rgbWunsch[led] : rgbOhneWunsch(led)) : rgbs[led];
+  rgbLesen(b, argWert(ziel, (v + "farbe").c_str()), argWert(ziel, (v + "farbe2").c_str()), argWert(ziel, (v + "effekt").c_str()),
+           argWert(ziel, (v + "hell").c_str()).toInt(), argWert(ziel, (v + "periode").c_str()).toInt());
+  if (anlauf) { rgbWunsch[led] = b; rgbWunschDa[led] = true; }
+  else rgbSetzen(led, b);
 }
 static void ledStellen(uint8_t i, bool an, long takt, long dauer, uint32_t ab, uint16_t versatz) {
   Leuchte& l = LEUCHTEN[i];
@@ -1474,8 +1461,9 @@ static void anlaufBild(uint8_t p) {
   const bool schalter = p == A_SCHALTER, hell = !nachtRuhe;
   noInterrupts();
   rgb = RGB_PINK;
+  rgbs[0] = RGB_ROT;                 // Starttaster: rot = der Taster tut gerade nichts (seit 1.18.0, vorher gruen)
   const uint32_t ab = millis();
-  ledStellen(0, hell && schalter, 0, 0, ab, 0);
+  ledStellen(0, hell, 0, 0, ab, 0);
   ledStellen(IDX_RGB, hell, schalter ? 500 : 0, 0, ab, 0);
   interrupts();
 }
@@ -1493,8 +1481,10 @@ static void anlaufFreigeben(const char* grund) {
   anlaufNurKabel = false;
   strncpy(anlaufGrund, grund, sizeof(anlaufGrund) - 1);
   noInterrupts();
-  rgb = rgbWunschDa ? rgbWunsch : RGB_BLAU;                 // nichts bestellt: Blau wie bisher
-  rgbWunschDa = false;
+  for (uint8_t i = 0; i < 2; i++) {                         // nichts bestellt: Blau bzw. Gruen wie bisher
+    rgbs[i] = rgbWunschDa[i] ? rgbWunsch[i] : rgbOhneWunsch(i);
+    rgbWunschDa[i] = false;
+  }
   const uint32_t ab = millis();
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     // i = 0: gruene LED im Starttaster (Licht brennt), i = 1: blaue LED im Not-Aus (Lichtautomatik laeuft)
@@ -1659,7 +1649,8 @@ static void httpBedienen() {
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
       const bool wechsel = wahr(argWert(ziel, "wechsel"));
-      rgbBefehl(ziel);
+      rgbBefehl(ziel, 1);
+      rgbBefehl(ziel, 0, "s");
       if (anlaufPhase != A_FREI) {
         for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++)
           ledWunsch[i] = LedWunsch{true, an, p, d, (uint16_t)((wechsel && (i & 1) && p > 1) ? p / 2 : 0)};
@@ -1678,7 +1669,7 @@ static void httpBedienen() {
       const bool an = wahr(argWert(ziel, "an"));
       const long p = taktLesen(ziel);
       const long d = dauerLesen(ziel);
-      if (treffer == IDX_RGB) rgbBefehl(ziel);
+      rgbBefehl(ziel, (uint8_t)treffer);
       if (anlaufPhase != A_FREI) ledWunsch[treffer] = LedWunsch{true, an, p, d, 0};
       else {
         noInterrupts();
@@ -1875,24 +1866,22 @@ static void adressePruefen() {
 void setup() {
 #ifndef TEST_TISCH
   // Anlauf: beide LEDs bleiben dunkel (seit 1.14.0) - erst Home Assistant stellt sie wieder
-  for (uint8_t k = 0; k < 3; k++) {              // RGB-LED: erst aus (HIGH), dann Ausgang - kein Aufblitzen
-    digitalWrite(RGB_PINS[k], HIGH);
-    pinMode(RGB_PINS[k], OUTPUT);
-    digitalWrite(RGB_PINS[k], HIGH);
-  }
-  digitalWrite(LEUCHTEN[0].pin, LOW);
-  pinMode(LEUCHTEN[0].pin, OUTPUT);
-  digitalWrite(LEUCHTEN[0].pin, LOW);
-#ifdef TEST_RGB2
-  for (uint8_t k = 0; k < 3; k++) { digitalWrite(RGB2_PINS[k], HIGH); pinMode(RGB2_PINS[k], OUTPUT); digitalWrite(RGB2_PINS[k], HIGH); }
-#endif
+  for (uint8_t i = 0; i < 2; i++)
+    for (uint8_t k = 0; k < 3; k++) {            // RGB-LEDs: erst aus (HIGH), dann Ausgang - kein Aufblitzen
+      digitalWrite(RGB_PINS[i][k], HIGH);
+      pinMode(RGB_PINS[i][k], OUTPUT);
+      digitalWrite(RGB_PINS[i][k], HIGH);
+    }
   nachtRuhe = EEPROM.read(0) == 1;
-  if (!nachtRuhe) { digitalWrite(RGB_PINS[0], LOW); digitalWrite(RGB_PINS[2], LOW); }   // pink, bis der Zeitgeber laeuft
+  if (!nachtRuhe) {                              // bis der Zeitgeber laeuft: Not-Aus pink, Starttaster rot
+    digitalWrite(RGB_PINS[1][0], LOW); digitalWrite(RGB_PINS[1][2], LOW);
+    digitalWrite(RGB_PINS[0][0], LOW);
+  }
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
 #endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) { LEUCHTEN[i].an = false; LEUCHTEN[i].live = false; }
 #ifndef TEST_TISCH
-  LEUCHTEN[IDX_RGB].an = LEUCHTEN[IDX_RGB].live = !nachtRuhe;
+  for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) LEUCHTEN[i].an = LEUCHTEN[i].live = !nachtRuhe;
 #else
   nachtRuhe = EEPROM.read(0) == 1;
 #endif
