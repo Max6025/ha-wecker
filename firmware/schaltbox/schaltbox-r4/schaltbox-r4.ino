@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.17.1";
+static const char* VERSION  = "1.18.0-t2";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -148,6 +148,11 @@ static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 // Ein Befehl mit &farbe= ohne &effekt= steht fest. Blinken (&blinken=) geht mit allem zusammen.
 static const uint8_t IDX_RGB = 1;
 static const uint8_t RGB_PINS[3] = {9, 10, 8};
+// Zweite RGB-LED im Starttaster (Max am 17.12.2026, statt der gruenen LED): gemeinsames Bein an GND, also HIGH = an.
+// Rot D6 (220 Ohm), Gruen D5 (100 Ohm), Blau D13 (100 Ohm). Vorerst nur ein Testlauf: Rot, Gruen, Blau der Reihe
+// nach - nichts aus der Box oder aus Home Assistant steuert sie (Max: "zum Test nix mehr was von der Box kommt").
+#define TEST_RGB2 1
+static const uint8_t RGB2_PINS[3] = {6, 5, 13};
 enum : uint8_t { E_FEST, E_ATMEN, E_VERLAUF, E_REGENBOGEN, E_BUNT };
 static const char* const EFFEKTE[5] = {"fest", "atmen", "verlauf", "regenbogen", "bunt"};
 struct RgbBild { uint8_t c1[3]; uint8_t c2[3]; uint8_t effekt; uint16_t periode; uint8_t hell; char name[12]; };
@@ -438,6 +443,12 @@ static void taktISR(timer_callback_args_t*) {
       } else anlaufGeaendert = true;                  // im Anlauf: kein Ereignis, kein Zaehler
     }
   }
+#if defined(TEST_RGB2) && !defined(TEST_TISCH)
+  {
+    // t1: Rot, Gruen, Blau der Reihe nach. t2 (Max: "Dauerhaft rot anzeigen"): nur Rot, dauerhaft.
+    for (uint8_t k = 0; k < 3; k++) digitalWrite(RGB2_PINS[k], k == 0 ? HIGH : LOW);
+  }
+#endif
   for (uint8_t i = 0; i < LEUCHTEN_ANZAHL; i++) {
     Leuchte& l = LEUCHTEN[i];
     if (l.an && l.befristet && (int32_t)(jetzt - l.bis) >= 0) {
@@ -1862,6 +1873,9 @@ void setup() {
   digitalWrite(LEUCHTEN[0].pin, LOW);
   pinMode(LEUCHTEN[0].pin, OUTPUT);
   digitalWrite(LEUCHTEN[0].pin, LOW);
+#ifdef TEST_RGB2
+  for (uint8_t k = 0; k < 3; k++) { pinMode(RGB2_PINS[k], OUTPUT); digitalWrite(RGB2_PINS[k], LOW); }
+#endif
   nachtRuhe = EEPROM.read(0) == 1;
   if (!nachtRuhe) { digitalWrite(RGB_PINS[0], LOW); digitalWrite(RGB_PINS[2], LOW); }   // pink, bis der Zeitgeber laeuft
   for (uint8_t i = 0; i < EINGANG_ANZAHL; i++) pinMode(EINGAENGE[i].pin, INPUT_PULLUP);
