@@ -4609,6 +4609,29 @@ async def test_zimmer_chill_knopf_pause_und_zurueck(hass: HomeAssistant, aioclie
     assert zimmer.attribute()["chill_pause_bis"] == 0
 
 
+async def test_zimmer_chill_knopf_bleibt_die_abendzeit_ueber(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 17.12.2026: ab der Abendzeit ist der Knopf immer da - auch wenn am PC das normale Licht gilt. Ein
+    Druck startet auch dann die fuenf Minuten."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+    from custom_components.ha_wecker import zimmer as zimmer_modul
+
+    stunde = [12.0]
+    monkeypatch.setattr(zimmer_modul, "_stunde", lambda: stunde[0])
+    for d in ("turn_on", "turn_off"):
+        async_mock_service(hass, "input_boolean", d)
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=40)
+    hass.states.async_set("switch.automatik", "on")
+    hass.states.async_set("input_boolean.arbeitslicht", "on")
+    await hass.async_block_till_done()
+    assert not zimmer.chill and zimmer.attribute()["chill_knopf"] is False
+    assert zimmer.chill_knopf() == "nichts"
+    stunde[0] = 22.0
+    assert not zimmer.chill and not zimmer.abend and zimmer.attribute()["chill_knopf"] is True
+    assert zimmer.chill_knopf() == "pause" and zimmer.chill_pause
+    assert zimmer.attribute()["chill_knopf"] is True
+    assert zimmer.chill_knopf() == "an" and zimmer.attribute()["chill_knopf"] is True
+
+
 async def test_zimmer_doppeldruck_schaltet_die_automatik(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
     await _druck(hass, uhr, 1)

@@ -470,6 +470,12 @@ class Zimmer:
                                    and not self._ist("arbeitslicht")))
 
     @property
+    def chill_knopf_da(self) -> bool:
+        """Der Knopf am PC ist zu sehen: Chill laeuft oder ruht - und die ganze Abendzeit ueber, auch wenn am PC
+        oder bei offener Druckertuer gerade das normale Licht gilt (Max am 17.12.2026)."""
+        return bool(self.chill or self.chill_pause or self.abend_zeit)
+
+    @property
     def chill_pause(self) -> bool:
         return self.chill_bis > time.time()
 
@@ -478,12 +484,12 @@ class Zimmer:
         if self.chill_pause:
             self._chill_ende("Knopf")
             return "an"
-        if not self._tut_was() or not self.chill:
+        if not self._tut_was() or not (self.chill or self.abend_zeit):
             return "nichts"
         dauer_s = float(dauer_s or self.cfg["chill_pause_s"])
         self.chill_bis = time.time() + dauer_s
         self._chill_abend = bool(self.abend)
-        self._notiz(f"Chill-Pause fuer {round(dauer_s)} s" + (" (Abendmodus)" if self.abend else " (gemuetliche Stufe)"))
+        self._notiz(f"Chill-Pause fuer {round(dauer_s)} s" + (" (Abendmodus)" if self.abend else " (gemuetliche Stufe)" if self.chill else " (normales Licht)"))
         if self.abend:
             self._abend_ende("Chill-Pause")
             if not self.licht_an and (licht := self.cfg.get("licht")):
@@ -570,7 +576,7 @@ class Zimmer:
         self._lauf_s = (self.box.data or {}).get("uptime_s")
 
     def attribute(self) -> dict[str, Any]:
-        return {**self._daten(), "garage_stand": self.garage_stand, "chill": self.chill,
+        return {**self._daten(), "garage_stand": self.garage_stand, "chill": self.chill, "chill_knopf": self.chill_knopf_da,
                 "chill_pause_bis": round(self.chill_bis, 1) if self.chill_pause else 0, "einstellungen": self.einstellungen_lesen(), "bettlampe_modus": self._bett_modus(), "erinnerung": self.erinnerung,
                 "led": {k: list(v) for k, v in self._led_soll().items()}, "protokoll": self.protokoll[:12]}
 
@@ -587,7 +593,7 @@ class Zimmer:
             return
         self._bett(neu=bett_neu)
         self._led_stellen()
-        chill = (self.chill, self.chill_pause)
+        chill = (self.chill, self.chill_pause, self.chill_knopf_da)
         if chill != self._chill_war:                 # der Knopf am PC liest es am Stand-Sensor
             self._chill_war = chill
             for h in list(self._hoerer):
@@ -1148,6 +1154,9 @@ class Zimmer:
             self._abend_beginnen("es ist so weit")
         elif not zeit and self._abend_zeit_war and self.abend:
             self._abend_ende("Uhrzeit")
+            self._neu()
+        if zeit != self._abend_zeit_war:             # der Knopf am PC kommt und geht mit der Abendzeit
+            self._abend_zeit_war = zeit
             self._neu()
         self._abend_zeit_war = zeit
 
