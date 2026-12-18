@@ -4421,6 +4421,11 @@ async def _zimmer(hass, aioclient_mock, monkeypatch, aktiv=True, licht=None, **k
     from custom_components.ha_wecker import zimmer as zimmer_modul
 
     monkeypatch.setattr(zimmer_modul, "_jetzt", uhr)
+    # Die Tageszeit festlegen - sonst haengt der Test daran, wann er laeuft (18.12.2026: vormittags scheiterten
+    # fuenf, weil es in der Zeitzone des Tests Nacht war). Wer Abend oder Nacht braucht, stellt es danach selbst.
+    if getattr(zimmer_modul._stunde, "__name__", "") == "_stunde":
+        monkeypatch.setattr(zimmer_modul, "_stunde", lambda: 12.0)
+    monkeypatch.setattr(zimmer_modul.Zimmer, "nacht", property(lambda self: False))
     hass.states.async_set("light.haupt", "on" if licht else "off", {"brightness": round(licht * 2.55)} if licht else {})
     hass.states.async_set("light.bett", "off")
     hass.states.async_set("switch.automatik", "off")
@@ -4690,6 +4695,37 @@ async def test_zimmer_saeule_geht_vor_dem_wecker_an(hass: HomeAssistant, aioclie
     zimmer._abend_minute()
     await hass.async_block_till_done()
     assert _nur(rufe, "switch.turn_on") == [{"entity_id": ["switch.saeule"]}]
+
+
+async def test_zimmer_morgen_bettlampe_und_not_aus_wie_hauptschalter(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 18.12.2026: nach dem Wecker schaltet ein kurzer Druck Licht und Bettlampe zusammen aus; am Tag
+    leuchtet die Bettlampe mit, auch wenn der Hauptschalter noch aus ist; der Not-Aus schaltet abends genauso
+    aus wie der Hauptschalter (Nachtlicht, PC ohne Standby)."""
+    from custom_components.ha_wecker import zimmer as zimmer_modul
+
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=40)
+    zimmer.nach_wecker = True
+    zimmer._kurz()
+    await hass.async_block_till_done()
+    assert not zimmer.nach_wecker and [d["entity_id"] for d in _nur(rufe, "light.turn_off")][:1] == ["light.haupt"]
+    # Hauptschalter aus, der Nachlauf ist vorbei, am Tag brennt das Licht: die Bettlampe leuchtet mit
+    await _koppel_haupt(hass, False, 310)
+    uhr.t += 300
+    hass.states.async_set("light.haupt", "on", {"brightness": 100})
+    await hass.async_block_till_done()
+    assert zimmer._bett_modus() == "licht"
+    hass.states.async_set("light.haupt", "off")
+    await hass.async_block_till_done()
+    assert zimmer._bett_modus() == "aus"
+    # abends: der Not-Aus schaltet aus wie der Hauptschalter
+    await _koppel_haupt(hass, True, 320)
+    monkeypatch.setattr(zimmer_modul.Zimmer, "nacht", property(lambda self: True))
+    rufe.clear()
+    _koppel(hass, haupt=True, nothalt=True, lauf=330, zaehler={"start": 0, "hauptschalter": 1, "nothalt": 1})
+    await hass.async_block_till_done()
+    aus = [d for d in _nur(rufe, "script.turn_on") if d["entity_id"] == "script.aus"]
+    assert zimmer.sperre and zimmer.nacht_szene
+    assert aus and aus[-1]["variables"] == {"standby": False, "frist_s": 120}
 
 
 async def _koppel_haupt(hass, haupt: bool, lauf: int) -> None:

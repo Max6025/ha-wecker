@@ -740,10 +740,11 @@ class Zimmer:
                 self._merken()
                 self._neu()
                 return
-            self._notiz("Not-Aus: alles aus")
+            # Der Not-Aus schaltet genauso aus wie der Hauptschalter (Max am 18.12.2026) - abends also mit dem
+            # Nachtlicht am Bett und ohne Standby; dazu kommt nur die Sperre, bis er wieder heraus ist.
             self._automatik_aus()
             self._sperre_setzen(True)
-            self._alles_aus()
+            self._ausschalten("Not-Aus")
             return
         if self.wecker == WECKER_LOESEN:
             self.wecker = WECKER_AUS
@@ -777,19 +778,23 @@ class Zimmer:
             self._skript("skript_an", True)
         else:
             self._automatik_aus()
-            if self.cfg["nacht_ablauf"] and self.spaet:
-                self._notiz("Hauptschalter aus am Abend: alles aus, Bettlampe als Nachtlicht, der PC faehrt spaeter herunter")
-                self.nacht_szene = True
-                aus = [e for e in (self.cfg.get("abend_aus") or [])
-                       if isinstance(e, str) and (st := self.hass.states.get(e)) is not None and st.state == "on"]
-                if aus:
-                    self._ruf("switch", "turn_off", {"entity_id": aus})
-                self._alles_aus(standby=False, frist_s=int(self.cfg["nacht_pc_frist_s"]))
-            else:
-                self._notiz("Hauptschalter aus: alles aus")
-                self._alles_aus()
+            self._ausschalten("Hauptschalter aus")
         self._merken()
         self._neu()
+
+    def _ausschalten(self, wer: str) -> None:
+        """Alles aus - vom Hauptschalter wie vom Not-Aus. Abends bleibt die Bettlampe als Nachtlicht."""
+        if self.cfg["nacht_ablauf"] and self.spaet:
+            self._notiz(f"{wer} am Abend: alles aus, Bettlampe als Nachtlicht, der PC faehrt spaeter herunter")
+            self.nacht_szene = True
+            aus = [e for e in (self.cfg.get("abend_aus") or [])
+                   if isinstance(e, str) and (st := self.hass.states.get(e)) is not None and st.state == "on"]
+            if aus:
+                self._ruf("switch", "turn_off", {"entity_id": aus})
+            self._alles_aus(standby=False, frist_s=int(self.cfg["nacht_pc_frist_s"]))
+        else:
+            self._notiz(f"{wer}: alles aus")
+            self._alles_aus()
 
     def _alles_aus(self, **variablen: Any) -> None:
         self._overlay_weg()
@@ -921,7 +926,7 @@ class Zimmer:
         elif (not self.haupt or self.sperre) and self.licht_an and self.spaet and self.cfg["nacht_ablauf"]:
             # nach "Start lang" in der Nacht: Hauptlicht und Bettlampe gehen zusammen aus
             self._notiz("Start kurz: Licht und Bettlampe aus")
-            self.nacht_szene = False
+            self.nacht_szene = self.nach_wecker = False
             if licht:
                 self._ruf("light", "turn_off", {"entity_id": licht, "transition": 2})
         elif (not self.haupt or self.sperre) and not self.licht_an and self.spaet:
@@ -934,7 +939,9 @@ class Zimmer:
             self._notiz("Start kurz: Abendlicht an")
             self._abend_beginnen("Start-Taster")              # ohne das Hauptlicht erst einzuschalten
         elif self.licht_an:
-            self._notiz("Start kurz: Licht aus")
+            # Nach dem Wecker geht die Bettlampe mit aus (Max am 18.12.2026: "weil ich noch im Bett liegen wollte")
+            self._notiz("Start kurz: Licht aus" + (" und Bettlampe nach dem Wecker aus" if self.nach_wecker else ""))
+            self.nach_wecker = False
             self.bett_taster = True
             if licht:
                 self._ruf("light", "turn_off", {"entity_id": licht, "transition": 2})
@@ -1543,7 +1550,11 @@ class Zimmer:
             # alles aus: sie bleibt, solange ein Schalter falsch steht, und danach noch zwei Minuten
             jetzt, frist = _jetzt(), self.cfg["nachlauf_s"]
             nachlauf = any(um is not None and jetzt - um < frist for um in (self._haupt_aus_um, self._sperre_aus_um))
-            return "halten" if (self.sperre or nachlauf) and self.bett_stand not in ("nacht", "nachtlicht") else "aus"
+            if (self.sperre or nachlauf) and self.bett_stand not in ("nacht", "nachtlicht"):
+                return "halten"
+            # Am Tag am Taster eingeschaltet, obwohl der Hauptschalter noch aus ist: die Bettlampe leuchtet mit
+            # (Max am 18.12.2026: "die Bettlampe ist nicht mehr angegangen" - erst nach dem Hauptschalter).
+            return "licht" if self.licht_an and not self.spaet else "aus"
         if not self.licht_an and self.abend:
             return "abend"
         if not self.licht_an:
