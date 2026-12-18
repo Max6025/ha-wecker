@@ -4748,7 +4748,8 @@ async def test_zimmer_abfahrt_segmente_werden_rot(hass: HomeAssistant, aioclient
     an = [d for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.bett"]
     assert an[-1]["color_temp_kelvin"] == zimmer.cfg["licht_k"] and an[-1]["brightness_pct"] == 40 and "effect" not in an[-1]
     seg = _nur(rufe, "govee_lokal.segmente_setzen")
-    assert seg[-1]["segmente"] == [1, 2, 3, 4, 5, 6, 7] and seg[-1]["rgb_color"] == [255, 90, 80]
+    assert seg[-1]["segmente"] == [1, 2, 3, 4, 5, 6, 7] and seg[-1]["rgb_color"] == [255, 40, 25]
+    assert seg[-2]["segmente"] == list(range(8, 16)) and min(seg[-2]["rgb_color"]) > 120    # der Rest: weiss, nicht aus
     assert zimmer.bett_stand == "abfahrt:40:7"
     # zwoelf Minuten spaeter: das naechste - ohne das Licht neu zu stellen
     rufe.clear()

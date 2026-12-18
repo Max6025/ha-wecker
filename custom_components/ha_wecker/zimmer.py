@@ -38,7 +38,7 @@ from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, ServiceCall,
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_change
 from homeassistant.helpers.storage import Store
-from homeassistant.util import dt as dt_util
+from homeassistant.util import color as color_util, dt as dt_util
 
 from .box import KABEL_FARBEN
 from .const import DOMAIN
@@ -121,7 +121,7 @@ VORGABE: dict[str, Any] = {
     # "abfahrt_vor_s" vor der Abfahrt ("abfahrt_zeit", Zeitstempel-Sensor) eines nach dem anderen hellrot, von
     # unten nach oben - das letzte genau zur Abfahrtszeit. "abfahrt_unten" = welches Segment unten sitzt (1 oder
     # das letzte).
-    "abfahrt_zeit": "", "abfahrt_vor_s": 10800, "abfahrt_farbe": [255, 90, 80], "abfahrt_unten": 1,
+    "abfahrt_zeit": "", "abfahrt_vor_s": 10800, "abfahrt_farbe": [255, 40, 25], "abfahrt_unten": 1,
     "nacht_ablauf": True, "nachtlicht_hell": 5, "nacht_pc_frist_s": 120,
     "farbe_nachtlicht": "tuerkis", "nachtlicht_led": 30,
     "vorstufe_zahl": "",             # Zahl (Minuten) der Lichtautomatik: so lange halbe Helligkeit, ehe der Abend kommt
@@ -1670,6 +1670,13 @@ class Zimmer:
                 return
             unten = int(c["abfahrt_unten"]) <= 1
             nummern = [n if unten else segmente + 1 - n for n in range(1, rot + 1)]
+            rest = [n for n in range(1, segmente + 1) if n not in nummern]
+            if rest and self._abfahrt_rot <= 0:
+                # Die Lampe schaltet Segmente ohne eigene Farbe ab (Max' Foto vom 18.12.2026): der Rest bekommt
+                # das Weiss des Lichts ausdruecklich
+                weiss = [round(x) for x in color_util.color_temperature_to_rgb(c["licht_k"])]
+                await self.hass.services.async_call("govee_lokal", "segmente_setzen", {
+                    "entity_id": lampe, "segmente": rest, "rgb_color": weiss}, blocking=True)
             await self.hass.services.async_call("govee_lokal", "segmente_setzen", {
                 "entity_id": lampe, "segmente": nummern, "rgb_color": list(c["abfahrt_farbe"])[:3]}, blocking=True)
             self._abfahrt_rot = rot
