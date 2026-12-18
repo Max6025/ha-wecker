@@ -4436,7 +4436,7 @@ async def _zimmer(hass, aioclient_mock, monkeypatch, aktiv=True, licht=None, **k
         hass.states.async_set(e, "off")
     hass.states.async_set("binary_sensor.auto_drin", "on")
     for bereich, dienste in (("light", ("turn_on", "turn_off")), ("shelly", ("command",)),
-                             ("script", ("turn_on", "turn_off")), ("govee_lokal", ("blinkmuster",))):
+                             ("script", ("turn_on", "turn_off")), ("govee_lokal", ("blinkmuster", "segmente_setzen"))):
         for d in dienste:
             async_mock_service(hass, bereich, d)
     rufe: list[tuple[str, dict]] = []
@@ -4726,6 +4726,50 @@ async def test_zimmer_morgen_bettlampe_und_not_aus_wie_hauptschalter(hass: HomeA
     aus = [d for d in _nur(rufe, "script.turn_on") if d["entity_id"] == "script.aus"]
     assert zimmer.sperre and zimmer.nacht_szene
     assert aus and aus[-1]["variables"] == {"standby": False, "frist_s": 120}
+
+
+async def test_zimmer_abfahrt_segmente_werden_rot(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 18.12.2026: vor der Abfahrt leuchtet die Bettlampe wie sonst, ihre Segmente werden von unten nach
+    oben hellrot - das letzte, wenn die Zeit erreicht ist."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=40)
+    zimmer.cfg["abfahrt_zeit"] = "sensor.abfahrt"
+    hass.states.async_set("light.bett", "on", {"segmente": 15})
+
+    def in_minuten(m: float) -> None:
+        hass.states.async_set("sensor.abfahrt", (dt_util.utcnow() + timedelta(minutes=m)).isoformat())
+
+    in_minuten(90.5)                                 # die Haelfte der drei Stunden ist um: 7 von 15
+    hass.states.async_set("binary_sensor.fenster", "on")
+    await hass.async_block_till_done()
+    an = [d for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.bett"]
+    assert an[-1]["color_temp_kelvin"] == zimmer.cfg["licht_k"] and an[-1]["brightness_pct"] == 40 and "effect" not in an[-1]
+    seg = _nur(rufe, "govee_lokal.segmente_setzen")
+    assert seg[-1]["segmente"] == [1, 2, 3, 4, 5, 6, 7] and seg[-1]["rgb_color"] == [255, 90, 80]
+    assert zimmer.bett_stand == "abfahrt:40:7"
+    # zwoelf Minuten spaeter: das naechste - ohne das Licht neu zu stellen
+    rufe.clear()
+    in_minuten(78)
+    zimmer._abend_minute()
+    await hass.async_block_till_done()
+    assert _nur(rufe, "govee_lokal.segmente_setzen")[-1]["segmente"] == list(range(1, 9))
+    assert not [d for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.bett"]
+    # eine Minute vor der Abfahrt fehlt noch das letzte, zur Abfahrtszeit sind es alle
+    in_minuten(1)
+    zimmer._abend_minute()
+    await hass.async_block_till_done()
+    assert len(_nur(rufe, "govee_lokal.segmente_setzen")[-1]["segmente"]) == 14
+    in_minuten(-0.1)
+    zimmer._abend_minute()
+    await hass.async_block_till_done()
+    assert len(_nur(rufe, "govee_lokal.segmente_setzen")[-1]["segmente"]) == 15
+    # das Fenster ist vorbei: wieder die Lampe wie sonst
+    hass.states.async_set("binary_sensor.fenster", "off")
+    await hass.async_block_till_done()
+    assert zimmer.bett_stand.split(":")[0] in ("licht", "lava")
 
 
 async def _koppel_haupt(hass, haupt: bool, lauf: int) -> None:

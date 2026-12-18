@@ -117,6 +117,11 @@ VORGABE: dict[str, Any] = {
     # Vor dem Wecker (Max am 17.12.2026): "wecker_vor_s" vor der naechsten Weckzeit ("wecker_zeit", Zeitstempel-
     # Sensor) gehen die Dosen aus "wecker_an" an - die Signalsaeule, die am Abend ausgeschaltet wurde.
     "wecker_zeit": "", "wecker_an": [], "wecker_vor_s": 300,
+    # Vor der Abfahrt (Max am 18.12.2026): die Bettlampe leuchtet wie sonst als Licht; ihre Segmente werden in den
+    # "abfahrt_vor_s" vor der Abfahrt ("abfahrt_zeit", Zeitstempel-Sensor) eines nach dem anderen hellrot, von
+    # unten nach oben - das letzte genau zur Abfahrtszeit. "abfahrt_unten" = welches Segment unten sitzt (1 oder
+    # das letzte).
+    "abfahrt_zeit": "", "abfahrt_vor_s": 10800, "abfahrt_farbe": [255, 90, 80], "abfahrt_unten": 1,
     "nacht_ablauf": True, "nachtlicht_hell": 5, "nacht_pc_frist_s": 120,
     "farbe_nachtlicht": "tuerkis", "nachtlicht_led": 30,
     "vorstufe_zahl": "",             # Zahl (Minuten) der Lichtautomatik: so lange halbe Helligkeit, ehe der Abend kommt
@@ -143,6 +148,7 @@ EINSTELLBAR: dict[str, Any] = {
     "led_gruen_automatik": ("an", "aus", "blinkt"), "led_blau_automatik": ("an", "aus", "blinkt"),
     "licht_k": (int, 2000, 6500), "bett_tag_licht": bool,
     "led_gruen_licht": bool, "led_blau_pc": bool, "led_bestaetigung": bool, "led_garage": bool,
+    "abfahrt_vor_s": (int, 600, 43200), "abfahrt_unten": (int, 1, 99),
     "wecker_vor_s": (int, 0, 3600), "nacht_ablauf": bool, "nachtlicht_hell": (int, 1, 100), "nacht_pc_frist_s": (int, 0, 1800),
     "farbe_nachtlicht": FARBE, "nachtlicht_led": (int, 2, 100),
     "chill_pause_s": (int, 30, 3600), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
@@ -232,6 +238,7 @@ class Zimmer:
         self._dimmt = False
         self._dimmwert: asyncio.Future | None = None
         self._meldung_bis = 0.0
+        self._abfahrt_rot = -1               # so viele Segmente der Bettlampe sind gerade rot (-1 = unbekannt)
         self._vor_wecker_fuer = ""           # fuer diese Weckzeit sind die Dosen schon eingeschaltet
         self.chill_bis = 0.0                 # bis dahin (Uhrzeit, time.time) ist der Chill-Modus ausgesetzt
         self._chill_abend = False
@@ -280,7 +287,7 @@ class Zimmer:
             if eid := self.cfg.get(key):
                 self._ab.append(async_track_state_change_event(self.hass, [eid], ruf))
         # alles, was nur die Lage aendert: neu rechnen
-        rest = [self.cfg[k] for k in ("pc", "pc_status", "arbeitslicht", "fenster", "skript_aus",
+        rest = [self.cfg[k] for k in ("pc", "pc_status", "arbeitslicht", "fenster", "abfahrt_zeit", "skript_aus",
                                       "handy_stecker", "handy_akku", "garage") if self.cfg.get(k)] + ["sun.sun"]
         if rest:
             self._ab.append(async_track_state_change_event(self.hass, rest, self._lage_gemeldet))
@@ -997,7 +1004,7 @@ class Zimmer:
 
     def _bett_folgt(self) -> bool:
         """Die Bettlampe brennt in der Szene, die dem Hauptlicht folgt - und keine Automatik regelt."""
-        return self._ist("bettlampe") and not self.automatik and self.bett_stand.split(":")[0] in ("lava", "abfahrt")
+        return self._ist("bettlampe") and not self.automatik and self.bett_stand.split(":")[0] == "lava"
 
     def _dimm_live_weg(self) -> None:
         self._dimm_live = None
@@ -1203,9 +1210,25 @@ class Zimmer:
         else:
             _an()
 
+    def _abfahrt_segmente(self) -> tuple[int, int]:
+        """(wie viele Segmente der Bettlampe jetzt rot sind, wie viele sie hat)."""
+        lampe = self._st("bettlampe")
+        anzahl = int((lampe.attributes.get("segmente") if lampe is not None else 0) or 0)
+        st = self.hass.states.get(self.cfg.get("abfahrt_zeit") or "")
+        zeit = dt_util.parse_datetime(st.state) if st is not None else None
+        if not anzahl or zeit is None:
+            return 0, anzahl
+        rest = (zeit - dt_util.utcnow()).total_seconds()
+        if rest <= 0:
+            return anzahl, anzahl                    # die Zeit ist erreicht: auch das letzte
+        vor = float(self.cfg["abfahrt_vor_s"])
+        return max(0, min(anzahl - 1, int(anzahl * (vor - rest) / vor))), anzahl
+
     @callback
     def _abend_minute(self, _zeit=None) -> None:
         self._vor_wecker()
+        if self.bett_stand.startswith("abfahrt:"):   # das naechste Segment ist dran
+            self._bett()
         zeit = self.abend_zeit
         # Nur wenn das Licht an ist: sonst ginge die Bettlampe von selbst an. Jede Minute, nicht nur um 21 Uhr -
         # so greift es auch nach einem Neustart von Home Assistant.
@@ -1594,9 +1617,11 @@ class Zimmer:
         licht_pct = max(5, 5 * round(self.licht_pct / 5))    # als Licht: wie das Hauptlicht, in Fuenferschritten
         if modus == "nacht" and self.cfg["nacht_ablauf"]:
             modus = "nachtlicht"
-        stand_neu = modus + (f":{self._szene_pct()}" if modus in ("lava", "abfahrt") else f":{licht_pct}" if modus == "licht" else "")
+        rot, segmente = self._abfahrt_segmente() if modus == "abfahrt" else (0, 0)
+        stand_neu = modus + (f":{self._szene_pct()}" if modus == "lava" else f":{licht_pct}" if modus == "licht"
+                             else f":{licht_pct}:{rot}" if modus == "abfahrt" else "")
         von_hand_aus = stand.startswith("hand:") and stand[5:] == modus
-        if modus in ("lava", "abfahrt") and stand.startswith(modus + ":") and _jetzt() < self._bett_ruhe_bis:
+        if modus == "lava" and stand.startswith(modus + ":") and _jetzt() < self._bett_ruhe_bis:
             return                                   # eben gedimmt: der Wert steht schon
         neu = neu and not stand.startswith("hand:")
         if von_hand_aus or (stand_neu == stand and not neu):
@@ -1619,13 +1644,39 @@ class Zimmer:
             self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": licht_pct})
         elif modus == "licht":
             self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["licht_k"], "brightness_pct": licht_pct})
-        elif modus in ("lava", "abfahrt") and stand.startswith(modus + ":") and not neu:
+        elif modus == "abfahrt":
+            # Licht wie sonst - und die Segmente zaehlen die Zeit bis zur Abfahrt herunter
+            frisch = neu or not stand.startswith("abfahrt:")
+            self._los_damit(self._bett_abfahrt(lampe, licht_pct, rot, segmente, frisch, stand.split(":")[1:2] != [str(licht_pct)]))
+        elif modus == "lava" and stand.startswith(modus + ":") and not neu:
             # die Szene laeuft schon, nur das Hauptlicht ist heller oder dunkler geworden
             self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": self._szene_pct()})
         else:
-            hell = {"lava": self._szene_pct(), "abfahrt": self._szene_pct(),
+            hell = {"lava": self._szene_pct(),
                     "wolken": c["wolken_hell"], "nacht": c["nacht_hell"], "abend": c["abend_hell"]}[modus]
             self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": hell, "effect": c[f"szene_{modus}"]})
+
+    async def _bett_abfahrt(self, lampe: str, hell: int, rot: int, segmente: int, frisch: bool, hell_neu: bool) -> None:
+        """Die Bettlampe vor der Abfahrt: weisses Licht, die ersten "rot" Segmente von unten hellrot."""
+        c = self.cfg
+        try:
+            if frisch:
+                await self.hass.services.async_call("light", "turn_on", {
+                    "entity_id": lampe, "color_temp_kelvin": c["licht_k"], "brightness_pct": hell}, blocking=True)
+                self._abfahrt_rot = 0
+            elif hell_neu:
+                await self.hass.services.async_call("light", "turn_on", {"entity_id": lampe, "brightness_pct": hell}, blocking=True)
+            if rot == self._abfahrt_rot or not rot:
+                return
+            unten = int(c["abfahrt_unten"]) <= 1
+            nummern = [n if unten else segmente + 1 - n for n in range(1, rot + 1)]
+            await self.hass.services.async_call("govee_lokal", "segmente_setzen", {
+                "entity_id": lampe, "segmente": nummern, "rgb_color": list(c["abfahrt_farbe"])[:3]}, blocking=True)
+            self._abfahrt_rot = rot
+            self._notiz(f"Abfahrt: {rot} von {segmente} Segmenten rot")
+        except Exception as err:  # noqa: BLE001
+            self._abfahrt_rot = -1
+            self._notiz(f"Abfahrt-Segmente gescheitert: {err}")
 
     async def _bett_blinkmuster(self, lampe: str) -> None:
         """Wecker per Not-Aus beendet und er steckt noch: drei Reihen blinken rot auf warmweissem Grund."""
@@ -1673,7 +1724,7 @@ class Zimmer:
     def _ausgleich_geben(self) -> None:
         if not self._tut_was() or self._ist("bettlampe") or self.ausgleich or not self.licht_an or self.automatik:
             return
-        if self.bett_stand.replace("hand:", "").split(":")[0] not in ("lava", "abfahrt"):
+        if self.bett_stand.replace("hand:", "").split(":")[0] != "lava":
             return
         pct = self.licht_pct
         neu = min(100, pct + round(self._bett_hell * float(self.anteil) / 100))
