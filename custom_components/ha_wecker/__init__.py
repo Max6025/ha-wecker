@@ -228,9 +228,26 @@ class WeckerData:
 
         self._ersatz_ab = async_track_point_in_utc_time(self.hass, _pruefen, zeit + timedelta(seconds=ERSATZ_WARTEN_S))
 
+    def _zuhause(self) -> bool:
+        """Ist Max zu Hause? Gefragt wird das Auto in der Garage ("auto_drin" der Zimmersteuerung) - das Handy
+        taugt dafuer nicht, es ist ja gerade stumm. Weiss es niemand, gilt: zu Hause (lieber einmal zu viel)."""
+        for obj in self.hass.data.get(DOMAIN, {}).values():
+            zimmer = getattr(obj, "zimmer", None)
+            eid = zimmer.cfg.get("auto_drin") if zimmer is not None else None
+            st = self.hass.states.get(eid) if eid else None
+            if st is not None and st.state == "off":
+                return False
+        return True
+
     @callback
     def _ersatz_klingeln(self, zeit: datetime, nummer: Any) -> None:
         p = self.payload or {}
+        if not self._zuhause():
+            # Max am 19.12.2026: nur wenn er zu Hause ist - sonst klingelt es im leeren Zimmer
+            if self.ablauf is not None:
+                self.ablauf.notiz_extern("Ersatz-Wecken", "das Handy meldet sich nicht, das Auto ist aber weg - es bleibt still", "ok")
+            self.ersatz_planen()
+            return
         # Das Handy hat sich zur Weckzeit gemeldet (es klingelt dort, oder es wurde schon beendet): nichts tun
         if p.get("ringing") or (self.last_seen is not None and self.last_seen >= zeit - timedelta(seconds=5)):
             self.ersatz_planen()

@@ -673,6 +673,32 @@ async def test_ersatz_wecken_ohne_handy(
     assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"
 
 
+async def test_ersatz_wecken_nur_zu_hause(hass: HomeAssistant, aioclient_mock, monkeypatch, hass_client_no_auth, freezer) -> None:
+    """Max am 19.12.2026: das Ersatz-Wecken gilt nur, wenn er zu Hause ist - steht das Auto nicht in der Garage,
+    bleibt es still."""
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    await _berlin(hass, freezer, "2026-11-23 05:00:00")
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=0)
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    await client.post("/api/webhook/hawecker_test123", json=copy.deepcopy(PAYLOAD))
+    hass.states.async_set("binary_sensor.auto_drin", "off")
+    await hass.async_block_till_done()
+
+    async def um(zeit: str) -> None:
+        freezer.move_to(dt_util.as_utc(dt_util.parse_datetime(zeit + "+01:00")))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    await um("2026-11-23 06:30:31")
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"
+    hass.states.async_set("binary_sensor.auto_drin", "on")
+    await um("2026-11-24 06:30:31")
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"
+
+
 async def test_beenden_des_weckrufs_startet_den_nachlauf(
     hass: HomeAssistant, aioclient_mock, hass_client_no_auth: ClientSessionGenerator, freezer
 ) -> None:
