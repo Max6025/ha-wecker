@@ -11,8 +11,8 @@ android {
         applicationId = "de.starnberg.hawecker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "2.17"
+        versionCode = 27
+        versionName = "2.18"
     }
 
     buildTypes {

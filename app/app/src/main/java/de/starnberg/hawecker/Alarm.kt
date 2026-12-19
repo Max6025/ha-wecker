@@ -54,7 +54,7 @@ data class Alarm(
         if (isSchicht()) {
             // Tage, die der Plan nicht kennt, gibt es nicht: lieber kein Termin als ein geratener.
             while (result.size < count && guard < 120) {
-                if (Schichtplan.art(Schichtplan.tag(cal)) in schichten) result.add(cal.timeInMillis)
+                if (Schichtplan.arten(Schichtplan.tag(cal)).any { it in schichten }) result.add(cal.timeInMillis)
                 cal.add(Calendar.DAY_OF_YEAR, 1)
                 guard++
             }

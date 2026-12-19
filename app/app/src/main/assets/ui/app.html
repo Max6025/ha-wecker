@@ -20,7 +20,8 @@
 <div class="app" id="app">
 
   <section class="view on" id="v-alarms">
-    <div class="head"><div class="title">Wecker</div><div class="subtitle" id="alarmCount"></div></div>
+    <div class="head"><div class="title">Wecker</div><div class="subtitle" id="alarmCount"></div>
+      <button class="wahlknopf" id="wahlBtn" hidden>Auswählen</button></div>
     <div class="body">
       <button class="warn" id="warnRow" hidden></button>
       <div class="grid" id="grid"></div>
@@ -137,6 +138,14 @@
     <button data-v="settings" aria-label="Einstellungen"><span data-icon="regler"></span><span class="nt">Einstellungen</span></button>
   </nav>
 
+  <!-- Mehrere Wecker auf einmal: ersetzt die Leiste, solange ausgewaehlt wird -->
+  <nav class="nav wahlleiste" id="wahlLeiste" hidden>
+    <button id="w-alle">Alle</button>
+    <button id="w-ein">Ein</button>
+    <button id="w-aus">Aus</button>
+    <button id="w-weg" class="weg">Löschen</button>
+  </nav>
+
   <!-- Wecker bearbeiten -->
   <section class="sheet" id="s-edit" aria-hidden="true">
     <div class="sheethead"><button id="e-cancel">Abbrechen</button><h2 id="e-title">Wecker</h2><button id="e-save">Sichern</button></div>
@@ -148,6 +157,7 @@
         <div class="art-pick" id="artPick"><button data-art="tage">Wochentage</button><button data-art="schicht">Schicht</button></div>
         <div class="days-pick" id="daysPick"></div>
         <div class="days-pick schicht-pick" id="schichtPick" hidden></div>
+          <div class="schicht-hinweis" id="schichtHinweis" hidden>Klingelt am Tag nach der Schicht.</div>
       </div>
       <div class="field">
         <p class="flabel">Einstellungen</p>

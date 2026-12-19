@@ -6,15 +6,17 @@ import java.util.Calendar
 import java.util.Locale
 
 /**
- * Der Schichtplan aus Home Assistant (seit 2.17): Tag -> Art des Tages.
+ * Der Schichtplan aus Home Assistant (seit 2.17): Tag -> Schicht, deren Wecker dort klingelt.
  *
  * Home Assistant kennt ihn aus dem Kalender und legt ihn in jede Antwort auf
  * eine Meldung der App ([HaPush]). Hier wird er abgelegt, damit die
  * Schicht-Wecker auch ohne Netz und nach einem Neustart klingeln - ein alter
  * Plan gilt weiter, bis ein neuer kommt.
  *
- * Ein Schicht-Wecker klingelt am Kalendertag der Schicht: der Wecker fuer die
- * Nachtschicht also am Nachmittag davor, nicht am Morgen danach.
+ * An welchem Tag welcher Wecker klingelt, rechnet Home Assistant (kalender.py,
+ * wecktage_aus): immer am Tag nach der Schicht (Max, 19.12.2026 - "das ist ja
+ * das, wo ich dann aufstehen soll am naechsten Tag"). Hier steht nur das
+ * Ergebnis; mehrere Arten an einem Tag (mit Komma) wuerden verstanden.
  */
 object Schichtplan {
 
@@ -63,8 +65,8 @@ object Schichtplan {
 
     fun da(): Boolean = !tage.isNullOrEmpty()
 
-    /** Art des Tages ("2026-12-20" -> "nacht12"), null = steht nicht im Plan. */
-    fun art(tag: String): String? = tage?.get(tag)
+    /** Wessen Wecker an dem Tag klingelt ("2026-12-21" -> ["nacht12"]); leer = keiner. */
+    fun arten(tag: String): List<String> = tage?.get(tag)?.split(",") ?: emptyList()
 
     /** Letzter Tag, den der Plan kennt. */
     fun bis(): String = tage?.keys?.maxOrNull() ?: ""

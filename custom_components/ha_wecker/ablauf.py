@@ -257,12 +257,12 @@ def naechste_weckzeit(hass: HomeAssistant) -> tuple[bool, bool, datetime | None]
     """
     from . import WeckerData  # Kreisimport vermeiden
 
-    from .kalender import tagesarten  # ebenso
+    from .kalender import wecktage  # ebenso
 
     klingelt = schlummert = False
     naechster: datetime | None = None
     jetzt = dt_util.utcnow()
-    arten = tagesarten(hass)
+    arten = wecktage(hass)
     for obj in hass.data.get(DOMAIN, {}).values():
         if not isinstance(obj, WeckerData) or not obj.payload:
             continue
@@ -304,11 +304,10 @@ def _termin_rechnen(
     gilt der naechste Tag, an dem die Uhrzeit noch kommt. "skip_next"
     ueberspringt genau einen Termin.
 
-    Ein Schicht-Wecker (App 2.17, Feld "schichten") klingelt an den Tagen, deren
-    Art im Schichtplan dazu passt - am Kalendertag der Schicht, also vor einer
-    Nachtschicht und nicht am Morgen danach. [arten] ist der Plan aus dem
-    Kalender (Tag -> Art); ohne ihn gibt es hier nichts zu rechnen, dann gilt
-    der Termin, den die App selbst meldet.
+    Ein Schicht-Wecker (App 2.17, Feld "schichten") klingelt an den Tagen, die
+    der Schichtplan seiner Schicht zuweist - immer der Tag nach der Schicht
+    (kalender.wecktage_aus). [arten] ist dieser Plan (Tag -> Art); ohne ihn
+    gibt es hier nichts zu rechnen, dann gilt der Termin, den die App meldet.
     """
     try:
         stunde = int(alarm["hour"])

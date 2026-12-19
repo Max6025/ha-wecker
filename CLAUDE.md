@@ -1247,16 +1247,25 @@ sind hier nachgebaut - ihr Kopftext dort beschreibt weiter, was Max wollte.
 - "Alles an"/"alles aus" am Arbeitsplatz bleiben die zwei Skripte; die Steuerung startet und bricht sie nur ab.
 - **Hauptschalter und Not-Aus nie vortaeuschen** (der Aus-Ablauf faehrt den PC herunter, auf dem Claude laeuft).
 
-## Schicht-Wecker (App 2.17, Integration 2.68.0, 19.12.2026)
+## Schicht-Wecker (App 2.17/2.18, Integration 2.68.0/2.69.0, 19.12.2026)
 
 - **Max: "Wecker fuer Schichten" - Nachtschicht 14 Uhr, Fruehschicht 5 Uhr, frei 9 Uhr.** Ein Wecker hat
-  statt Wochentagen `schichten` (Arten von Tagen); er klingelt **am Kalendertag der Schicht** zur gestellten
-  Zeit, der Nacht-Wecker also am Nachmittag davor. So verstanden, nicht von Max bestaetigt - ebenso offen:
-  am freien Tag direkt nach der letzten Nachtschicht klingelt der Frei-Wecker auch.
+  statt Wochentagen `schichten` (Arten von Tagen).
+- **Er klingelt am Tag NACH der Schicht - bei jeder Schicht.** 2.17/2.68.0 liess ihn am Tag der Schicht
+  klingeln (den Nacht-Wecker also am Nachmittag davor). Max am selben Tag, zweimal: "Das habe ich mir nicht
+  vorgestellt. Nachtschicht am Sonntag auf Montag - am Montag soll der Wecker klingeln, wo ich Nacht
+  eingestellt habe." Und als ich nur die Nachtschicht verschob: "Nicht nur die Nachtschicht, bei jeder
+  Schicht. Das ist ja das, wo ich dann aufstehen soll am naechsten Tag." Die Uhrzeit eines Schicht-Weckers
+  ist also die, zu der er nach dieser Schicht aufsteht. Nicht wieder umdrehen, keine Sonderfaelle dazubauen.
+- **Folge, die ich Max genannt habe (seine Antwort steht aus):** am ersten Fruehdienst nach freien Tagen
+  klingelt der Frei-Wecker, nicht der Frueh-Wecker - der Tag davor war frei.
+- **Die Regel steht nur in `kalender.wecktage_aus`** (seit 2.69.0); die App bekommt das Ergebnis und schlaegt
+  nach (`Schichtplan.arten`). Darum hat das Update von Home Assistant allein auch die App 2.17 berichtigt.
 - **Art eines Tages** (`kalender.tagesart`): die eingetragene Schicht, sonst `arbeit` (Arbeitstag ohne
   Eintrag) oder `frei`. Die Namen stehen an drei Stellen und gehoeren zusammen: `TAGESARTEN` in kalender.py,
   `Schichtplan.NAMEN` in der App, `SCHICHT` in app.js.
-- **Der Plan kommt mit der Antwort auf den Webhook** (`schichtplan_fuer_app`, ab gestern), nicht ueber einen
+- **Der Plan kommt mit der Antwort auf den Webhook** (`schichtplan_fuer_app`, ab gestern; Tag -> wessen
+  Wecker dort klingelt, nicht die rohe Schicht des Tages), nicht ueber einen
   eigenen Weg. Die App legt ihn ab (`Schichtplan.kt`, Einstellungsdatei `hawecker_schichtplan`) und rechnet
   selbst (`Alarm.occurrences`); `AlarmStore.all` laedt ihn, bevor ein Wecker gefragt wird. Ein alter Plan gilt
   weiter. Tage, die der Plan nicht kennt, gibt es nicht - lieber kein Termin als ein geratener.
@@ -1265,12 +1274,25 @@ sind hier nachgebaut - ihr Kopftext dort beschreibt weiter, was Max wollte.
 - **Auffrischen:** solange ein Schicht-Wecker an ist, alle zwei Stunden ein ungenauer Alarm
   (`AlarmScheduler.planHolenPlanen`, `ACTION_PLAN`) - eine Meldung, die Antwort traegt den Plan. Kein Dienst.
 - **Home Assistant rechnet selbst** (`_termin_rechnen(alarm, jetzt, arten)`), wie bei den Wochentagen; ohne
-  Plan gilt `next_trigger` der App. `_setup_kalender` schickt `SIGNAL_WECKER_ALLE`, wenn sich die Tagesarten
+  Plan gilt `next_trigger` der App. `_setup_kalender` schickt `SIGNAL_WECKER_ALLE`, wenn sich die Wecktage
   aendern - sonst merkten Weckablauf und Stromplan eine verschobene Schicht erst bei der naechsten Meldung.
 - **Sichern ohne gewaehlte Schicht wird abgelehnt** (der Wecker haette nie einen Termin); ein Schicht-Wecker
   ohne Termin zeigt an der Kachel "kein Schichtplan" bzw. "kein Termin im Plan".
 - **Im Emulator gegen einen Test-Webhook geprueft** (API 34): anlegen ueber die Seite, Plan kommt mit der
   Antwort, geaenderter Plan zieht die Weckzeit nach (zweite Meldung mit dem neuen Termin), Klingeln zur
   gestellten Minute, danach der naechste passende Tag, Neustart der App ohne Netz plant aus dem abgelegten
-  Plan. **Nicht geprueft:** das Samsung-Handy, der Zwei-Stunden-Takt im echten Leerlauf, Max' echter Plan in
-  der App (bis die APK installiert ist).
+  Plan. Nach der ersten Korrektur (nur Nacht verschoben) im Emulator: Nacht-Wecker "Mo 21.12." bei
+  Nachtschicht ab So 20.12. Die endgueltige Regel (jede Schicht) aendert nur `wecktage_aus` und ist dort
+  mit Tests belegt, im Emulator nicht noch einmal gefahren. **Nicht geprueft:** das
+  Samsung-Handy, der Zwei-Stunden-Takt im echten Leerlauf, Max' echter Plan in der App.
+
+## Mehrere Wecker auf einmal (App 2.18, 19.12.2026)
+
+- **Max: "mehrere Wecker auf einmal auswaehlen und zum Beispiel loeschen".** Knopf "Auswählen" oben rechts auf
+  der Weckerseite; dann waehlt ein Tipp die Kachel (Haken statt Schalter), und statt der Leiste unten steht
+  Alle / Ein / Aus / Löschen (`wahlSetzen`, `wahlKippen` in app.js). Alles in der Seite, kein Kotlin: am Ende
+  geht die ganze Liste wie immer ueber `save()`.
+- **Loeschen braucht zwei Tipps** ("2 löschen?", faellt nach 3,5 s zurueck) - kein Dialog, aber auch kein
+  Versehen. Zurueck-Geste und "Fertig" beenden die Auswahl; lange druecken tut in der Auswahl nichts.
+- Der Einstieg ist ein Knopf und nicht langes Druecken: das oeffnet seit jeher das Bearbeiten.
+- Im Emulator geprueft: waehlen, zwei loeschen (Rueckfrage, Zurueckfallen), Alle + Aus, Zurueck-Geste.

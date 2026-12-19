@@ -184,6 +184,43 @@ function repeatText(a){
 }
 function haptik(ms){ if(S.vib&&A)try{A.haptik(ms)}catch(e){} }
 
+/* ===================== Mehrere Wecker auf einmal ===================== */
+/* "Auswaehlen" oben rechts: dann waehlt ein Tipp die Kachel, und die Leiste unten bietet
+   Alle / Ein / Aus / Loeschen. Geloescht wird erst beim zweiten Tipp. */
+var wahlAn=false, wahl=[], wegTimer=null;
+function wegZurueck(){ clearTimeout(wegTimer); var b=$("#w-weg"); b.classList.remove("sicher"); b.textContent="Löschen"; }
+function wahlSetzen(an){
+ wahlAn=an; wahl=[]; wegZurueck();
+ $("#nav").hidden=an; $("#wahlLeiste").hidden=!an;
+ renderAlarms();
+}
+function wahlKippen(id){
+ var k=wahl.indexOf(id); if(k>-1)wahl.splice(k,1); else wahl.push(id);
+ haptik(8); wegZurueck(); renderAlarms();
+}
+function gewaehlte(){ return S.alarms.filter(function(a){return wahl.indexOf(a.id)>-1}) }
+$("#wahlBtn").addEventListener("click",function(){ haptik(10); wahlSetzen(!wahlAn); });
+$("#w-alle").addEventListener("click",function(){
+ wahl=wahl.length===S.alarms.length?[]:S.alarms.map(function(a){return a.id});
+ haptik(8); wegZurueck(); renderAlarms();
+});
+function wahlSchalten(an){
+ gewaehlte().forEach(function(a){ a.on=an; if(!an){a.skipNext=false;a.snoozedUntil=0;} });
+ haptik(14); save(); wahlSetzen(false);
+}
+$("#w-ein").addEventListener("click",function(){ wahlSchalten(true) });
+$("#w-aus").addEventListener("click",function(){ wahlSchalten(false) });
+$("#w-weg").addEventListener("click",function(){
+ var b=$("#w-weg");
+ if(!b.classList.contains("sicher")){
+  b.classList.add("sicher"); b.textContent=wahl.length+" löschen?"; haptik(18);
+  clearTimeout(wegTimer); wegTimer=setTimeout(wegZurueck,3500);
+  return;
+ }
+ S.alarms=S.alarms.filter(function(a){return wahl.indexOf(a.id)<0});
+ haptik(24); save(); wahlSetzen(false);
+});
+
 /* ===================== Weckerliste ===================== */
 var heroVorher=null, heroZeitVorher=0;
 function huerde(){
@@ -196,6 +233,9 @@ function huerde(){
  return null;
 }
 function renderAlarms(){
+ /* Auswahl: nur Wecker, die es noch gibt; ohne Wecker gibt es nichts auszuwaehlen */
+ wahl=wahl.filter(function(id){return S.alarms.some(function(a){return a.id===id})});
+ if(wahlAn&&!S.alarms.length){ wahlAn=false; $("#nav").hidden=false; $("#wahlLeiste").hidden=true; }
  var g=$("#grid"); g.innerHTML="";
  var up=upcoming(), nx=up[0];
  var heroId=nx?nx.a.id:0, heroZeit=nx?nx.d.getTime():0;
@@ -210,7 +250,7 @@ function renderAlarms(){
    '<div class="htime">'+fmt(a.h,a.m)+'</div>'+
    '<div class="hlabel">'+esc(a.label||"Wecker")+'</div>'+
    '<div class="hmeta"><i></i>'+relDay(nx.d)+' · '+esc(k.n)+' · '+repeatText(a)+'</div>';
-  hero.addEventListener("click",function(){openEdit(a.id)});
+  hero.addEventListener("click",function(){ if(!wahlAn)openEdit(a.id) });
  }else{
   hero.style.setProperty("--c","#6E86B8");
   hero.innerHTML='<div class="hrow"><span class="eyebrow">Nächster Weckruf</span></div>'+
@@ -227,7 +267,8 @@ function renderAlarms(){
  S.alarms.slice().sort(function(a,b){return (a.h*60+a.m)-(b.h*60+b.m)||a.id-b.id}).forEach(function(a){
   var k=kat(a.cat);
   var t=document.createElement("button");
-  t.className="tile"+(a.on?"":" off"); t.style.setProperty("--c",k.c);
+  var gew=wahl.indexOf(a.id)>-1;
+  t.className="tile"+(a.on?"":" off")+(wahlAn?" wahl":"")+(gew?" gewaehlt":""); t.style.setProperty("--c",k.c);
   t.setAttribute("aria-label",(a.label||"Wecker")+" "+fmt(a.h,a.m));
   var sch=schichtGewaehlt(a);
   /* Schicht-Wecker: an welchem Tag er als naechstes klingelt, steht sonst nirgends */
@@ -245,7 +286,9 @@ function renderAlarms(){
   t.innerHTML=
    bild(k.bild,104,"art")+
    '<div class="row1"><span class="chip'+(k.n.length>8?" lang":"")+'">'+bild(k.bild,17)+'<span>'+esc(k.n)+'</span></span>'+
-   '<span class="sw" role="switch" aria-checked="'+a.on+'" data-tog="'+a.id+'" tabindex="0"></span></div>'+
+   (wahlAn
+    ? '<span class="haken" role="checkbox" aria-checked="'+gew+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>'
+    : '<span class="sw" role="switch" aria-checked="'+a.on+'" data-tog="'+a.id+'" tabindex="0"></span>')+'</div>'+
    '<div class="ttime">'+fmt(a.h,a.m)+'</div>'+
    '<div class="label">'+label+'</div>'+
    '<div class="days">'+days+'</div>';
@@ -254,8 +297,12 @@ function renderAlarms(){
  });
 
  var n=S.alarms.length,on=S.alarms.filter(function(a){return a.on}).length;
- $("#alarmCount").textContent=n?(on+" von "+n+" aktiv · lange drücken zum Bearbeiten"):"";
+ $("#alarmCount").textContent=wahlAn?(wahl.length+" ausgewählt"):n?(on+" von "+n+" aktiv · lange drücken zum Bearbeiten"):"";
  $("#emptyState").hidden=n>0;
+ var wb=$("#wahlBtn"); wb.hidden=!n; wb.textContent=wahlAn?"Fertig":"Auswählen"; wb.classList.toggle("an",wahlAn);
+ $("#addBtn").parentNode.hidden=wahlAn;
+ $("#w-alle").textContent=(n&&wahl.length===n)?"Keine":"Alle";
+ ["#w-ein","#w-aus","#w-weg"].forEach(function(q){ $(q).disabled=!wahl.length });
 
  var w=$("#warnRow"), h=huerde();
  if(h){ w.hidden=false; w.innerHTML=icon("schutz",19,1.8)+'<span>'+h.t+'</span>'; w.onclick=function(){ if(A)A.berechtigung(h.k) }; }
@@ -282,6 +329,7 @@ function kachelBedienung(el,id){
   clearTimeout(timer);
   timer=setTimeout(function(){
    lang=true; el.classList.remove("halten");
+   if(wahlAn)return;
    haptik(18);
    openEdit(id);
   },480);
@@ -291,7 +339,12 @@ function kachelBedienung(el,id){
  });
  el.addEventListener("pointerup",function(){clearTimeout(timer);el.classList.remove("halten")});
  el.addEventListener("pointercancel",function(){clearTimeout(timer);bewegt=true;el.classList.remove("halten")});
- el.addEventListener("click",function(){ if(lang||bewegt)return; toggle(id); });
+ el.addEventListener("click",function(){
+  if(bewegt)return;
+  if(wahlAn){ wahlKippen(id); return; }
+  if(lang)return;
+  toggle(id);
+ });
 }
 function toggle(id){
  var a=S.alarms.filter(function(x){return x.id===id})[0]; if(!a)return;
@@ -299,6 +352,8 @@ function toggle(id){
  save(); renderAlarms();
 }
 function show(v){
+ /* eine Benachrichtigung kann auf eine andere Seite fuehren: dann ist die Auswahl vorbei */
+ if(wahlAn&&v!=="alarms")wahlSetzen(false);
  $$(".view").forEach(function(s){s.classList.toggle("on",s.id==="v-"+v)});
  $$("#nav button").forEach(function(b){if(b.dataset.v===v)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});
  if(v==="settings") renderSettings();
@@ -310,6 +365,7 @@ function closeSheet(s){var e=$(s);e.classList.remove("on");e.setAttribute("aria-
 window.zurueck=function(){
  var offen=$$(".sheet.on");
  if(!offen.length){
+  if(wahlAn){ wahlSetzen(false); return true; }
   if(!$("#v-alarms").classList.contains("on")){ show("alarms"); return true; }
   return false;
  }
@@ -403,10 +459,14 @@ function buildArt(){
    var k=draft.schichten.indexOf(s[0]); if(k>-1)draft.schichten.splice(k,1); else draft.schichten.push(s[0]);
    w.classList.remove("fehlt");
    b.setAttribute("aria-pressed",String(draft.schichten.indexOf(s[0])>-1));
+   nachtHinweis();
   });
   w.appendChild(b);
  });
+ nachtHinweis();
 }
+/* Ein Schicht-Wecker klingelt am Tag nach der Schicht - das sieht man der Auswahl nicht an */
+function nachtHinweis(){ $("#schichtHinweis").hidden=editArt!=="schicht"; }
 var ITEM=46;
 
 /* Ein Rad: endlos, mit Klick bei jedem Schritt und Übertrag auf die Stunde */

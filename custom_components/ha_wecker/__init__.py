@@ -324,7 +324,7 @@ async def _setup_kalender(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     @callback
     def _plan_pruefen() -> None:
-        arten = coordinator.tagesarten
+        arten = coordinator.wecktage
         if arten != gemerkt["arten"]:
             gemerkt["arten"] = arten
             async_dispatcher_send(hass, SIGNAL_WECKER_ALLE)

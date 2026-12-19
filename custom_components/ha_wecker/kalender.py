@@ -202,11 +202,32 @@ def tagesart(tag: dict[str, Any]) -> str:
     return TAGESART_ARBEIT if tag.get("arbeitstag") else SCHICHT_FREI
 
 
-def tagesarten(hass: HomeAssistant) -> dict[str, str] | None:
-    """{"2026-12-20": "nacht12", ...} aus dem Kalender; None, wenn es keinen Schichtplan gibt."""
+def wecktage_aus(arten: dict[str, str]) -> dict[str, str]:
+    """An welchem Tag klingelt der Wecker welcher Schicht? Tag -> Art.
+
+    Immer am Tag NACH der Schicht. Max am 19.12.2026, erst zur Nachtschicht
+    ("Sonntag auf Montag - am Montag soll der Wecker klingeln, bei dem ich
+    Nacht eingestellt habe"), dann fuer alle: "Nicht nur die Nachtschicht, bei
+    jeder Schicht. Das ist ja das, wo ich dann aufstehen soll am naechsten
+    Tag." Der Wecker einer Schicht sagt also, wann er nach ihr aufsteht:
+    gestern Spaet -> heute der Spaet-Wecker, gestern frei -> der Frei-Wecker.
+    Auch der Tag nach dem letzten Tag des Plans steht damit noch drin.
+    """
+    aus: dict[str, str] = {}
+    for tag, art in arten.items():
+        try:
+            datum = date.fromisoformat(tag)
+        except ValueError:
+            continue
+        aus[(datum + timedelta(days=1)).isoformat()] = art
+    return dict(sorted(aus.items()))
+
+
+def wecktage(hass: HomeAssistant) -> dict[str, str] | None:
+    """{"2026-12-21": "nacht12", ...} aus dem Kalender; None, wenn es keinen Schichtplan gibt."""
     for obj in hass.data.get(DOMAIN, {}).values():
-        if isinstance(obj, KalenderCoordinator) and (arten := obj.tagesarten):
-            return arten
+        if isinstance(obj, KalenderCoordinator) and (tage := obj.wecktage):
+            return tage
     return None
 
 
@@ -214,13 +235,15 @@ def schichtplan_fuer_app(hass: HomeAssistant) -> dict[str, Any] | None:
     """Der Schichtplan, wie ihn die Wecker-App mit jeder Antwort bekommt (ab gestern).
 
     Die App plant ihre Schicht-Wecker selbst und muss auch ohne Netz klingeln -
-    darum bekommt sie den ganzen Plan und nicht nur den naechsten Termin.
+    darum bekommt sie den ganzen Plan und nicht nur den naechsten Termin. Sie
+    bekommt ihn fertig gerechnet (wecktage_aus): an welchem Tag der Wecker
+    welcher Schicht klingelt. Die Regel steht damit nur an einer Stelle.
     """
-    arten = tagesarten(hass)
-    if not arten:
+    tage = wecktage(hass)
+    if not tage:
         return None
     ab = (dt_util.now().date() - timedelta(days=1)).isoformat()
-    return {"tage": {tag: art for tag, art in sorted(arten.items()) if tag >= ab}}
+    return {"tage": {tag: art for tag, art in tage.items() if tag >= ab}}
 
 
 def frei_bloecke(schichten: list[dict[str, Any]]) -> list[tuple[date, date]]:
@@ -471,6 +494,11 @@ class KalenderCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for t in self.schichten
             if isinstance(t, dict) and t.get("tag")
         }
+
+    @property
+    def wecktage(self) -> dict[str, str]:
+        """Tag -> Art, deren Schicht-Wecker dort klingelt, siehe wecktage_aus."""
+        return wecktage_aus(self.tagesarten)
 
     @property
     def frei(self) -> list[tuple[date, date]]:
