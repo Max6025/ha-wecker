@@ -618,6 +618,61 @@ async def test_ablauf_steuert_die_saeule(hass: HomeAssistant, aioclient_mock) ->
     assert saeulenschritte and saeulenschritte[0]["ergebnis"] == "ok"
 
 
+async def test_ersatz_wecken_ohne_handy(
+    hass: HomeAssistant, aioclient_mock, hass_client_no_auth: ClientSessionGenerator, freezer
+) -> None:
+    """Max am 19.12.2026: ist das Handy leer, klingelt der Wecker trotzdem - Home Assistant weckt selbst,
+    wenn sich das Handy zur Weckzeit nicht meldet. Beenden wirkt dann hier."""
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    await _berlin(hass, freezer, "2026-11-23 05:00:00")       # Montag 06:00 Ortszeit, der Wecker steht auf 06:30
+    await _setup_saeule(hass, aioclient_mock)
+    for pfad in ("/api/status", "/api/relais/5"):
+        aioclient_mock.post(f"{SAEULE_URL}{pfad}", json=saeule_state(status="alarm", warn=True))
+    await _setup(hass)
+    client = await hass_client_no_auth()
+    resp = await client.post("/api/webhook/hawecker_test123", json=copy.deepcopy(PAYLOAD))
+    assert resp.status == 200
+    await hass.async_block_till_done()
+
+    async def uhr(zeit: str) -> None:                          # Ortszeit Berlin (im November UTC+1)
+        freezer.move_to(dt_util.as_utc(dt_util.parse_datetime(zeit + "+01:00")))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    await uhr("2026-11-23 06:30:10")                           # das Handy hat noch Vorrang
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"
+    await uhr("2026-11-23 06:30:31")                           # es meldet sich nicht: es klingelt von hier
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"
+    assert _letzter_aufruf(aioclient_mock).query["status"] == "alarm"
+    protokoll = hass.states.get("switch.ha_wecker_weckablauf").attributes["protokoll"]
+    assert any(e["was"] == "Ersatz-Wecken" for e in protokoll)
+
+    # Beenden (Not-Aus, Knopf): wirkt hier, der Nachlauf beginnt
+    antwort = await hass.services.async_call("ha_wecker", "weckruf_beenden", {}, blocking=True, return_response=True)
+    await hass.async_block_till_done()
+    assert antwort["klingelt"] and antwort["gesendet"]
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"
+    assert hass.states.get("switch.ha_wecker_weckablauf").attributes["beendet_um"] is not None
+
+    # Am naechsten Morgen meldet sich das Handy selbst: dann klingelt hier nichts doppelt
+    await uhr("2026-11-24 06:30:02")
+    p = copy.deepcopy(PAYLOAD)
+    p["ringing"] = p["alarms"][0]["ringing"] = True
+    await client.post("/api/webhook/hawecker_test123", json=p)
+    await client.post("/api/webhook/hawecker_test123", json=copy.deepcopy(PAYLOAD))   # gleich wieder beendet
+    await hass.async_block_till_done()
+    await uhr("2026-11-24 06:30:40")
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"
+
+    # Ohne Beenden hoert es nach einer Viertelstunde von selbst auf
+    await uhr("2026-11-25 06:30:31")
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "on"
+    await uhr("2026-11-25 06:45:40")
+    assert hass.states.get("binary_sensor.ha_wecker_klingelt").state == "off"
+
+
 async def test_beenden_des_weckrufs_startet_den_nachlauf(
     hass: HomeAssistant, aioclient_mock, hass_client_no_auth: ClientSessionGenerator, freezer
 ) -> None:

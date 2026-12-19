@@ -71,6 +71,9 @@ class Weckbefehl:
 
     def geben(self, befehl: str) -> dict[str, Any]:
         """Befehl hinlegen. Klingelt nichts, passiert nichts."""
+        # Home Assistant weckt gerade selbst, weil das Handy fehlt (Ersatz-Wecken): der Befehl wirkt hier
+        if befehl != BEFEHL_TIMER_STOPPEN and self._data.ersatz_beenden(befehl == BEFEHL_SCHLUMMERN):
+            return {"klingelt": True, "gesendet": True, "app_wartet": True}
         klingelt = self.timer_klingelt if befehl == BEFEHL_TIMER_STOPPEN else self.klingelt
         if not klingelt:
             return {"klingelt": False, "gesendet": False, "app_wartet": False}

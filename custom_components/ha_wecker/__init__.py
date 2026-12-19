@@ -22,8 +22,9 @@ die Saeule hat ihre Aufgabe uebernommen.
 """
 from __future__ import annotations
 
+import copy
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from aiohttp.web import Request, Response, json_response
@@ -35,6 +36,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later, async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -63,6 +65,10 @@ from .strom import Stromplan
 from .weckbefehl import Weckbefehl, timer_klingelt_in, weckbefehl_dienste
 
 _LOGGER = logging.getLogger(__name__)
+
+# Ersatz-Wecken: so lange hat das Handy nach der Weckzeit Vorrang, und so lange klingelt es hoechstens von hier
+ERSATZ_WARTEN_S = 30
+ERSATZ_DAUER_S = 900
 
 PLATFORMS_WECKER: list[Platform] = [
     Platform.SENSOR,
@@ -135,6 +141,8 @@ class WeckerData:
         self._store: Store = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
+        self._ersatz_ab: Any = None        # Zeitgeber: die naechste Weckzeit pruefen
+        self._ersatz_ende: Any = None      # Zeitgeber: das Ersatz-Klingeln hoert von selbst auf
 
     # --- Konfiguration ------------------------------------------------
 
@@ -157,14 +165,131 @@ class WeckerData:
         if isinstance(stored, dict) and isinstance(stored.get("payload"), dict):
             self.payload = stored["payload"]
             self.last_seen = dt_util.parse_datetime(stored.get("last_seen") or "")
+            if self.payload.get("ringing_ersatz"):
+                # Home Assistant startete mitten im Ersatz-Klingeln neu: das ist vorbei
+                self.payload.pop("ringing_ersatz", None)
+                self.payload["ringing"] = False
 
     @callback
     def async_set_payload(self, payload: dict[str, Any]) -> None:
         self.payload = payload
         self.last_seen = dt_util.utcnow()
+        if self._ersatz_ende:                        # das Handy ist wieder da: es hat das Wort
+            self._ersatz_ende()
+            self._ersatz_ende = None
+        self._verteilen()
+        self.ersatz_planen()
+
+    @callback
+    def _verteilen(self) -> None:
         self._store.async_delay_save(self._data_to_save, 5)
         async_dispatcher_send(self.hass, SIGNAL_UPDATE.format(self.entry.entry_id))
         async_dispatcher_send(self.hass, SIGNAL_WECKER_ALLE)
+
+    # --- Ersatz-Wecken ------------------------------------------------
+    # Max am 19.12.2026: "wenn das Handy mal leer ist oder so, moechte ich, dass er trotzdem klingelt."
+    # Das Klingeln meldet sonst nur das Handy. Home Assistant kennt die Weckzeiten aber selbst: meldet sich das
+    # Handy zur Weckzeit nicht (ERSATZ_WARTEN_S), gilt der Wecker hier als klingelnd - mit allem, was daran
+    # haengt (Weckablauf, Licht, Saeule, Schaltbox). Beenden und Schlummern wirken dann hier statt im Handy.
+
+    def _ersatz_termin(self) -> tuple[datetime, Any] | None:
+        """(Zeitpunkt, Wecker-Nummer) des naechsten Weckrufs aus dem gespeicherten Stand."""
+        from .ablauf import _termin_lesen, _termin_rechnen
+        from .kalender import wecktage
+
+        jetzt = dt_util.utcnow()
+        arten = wecktage(self.hass)
+        bester: tuple[datetime, Any] | None = None
+        for a in ((self.payload or {}).get("alarms") or []):
+            if not isinstance(a, dict) or not a.get("enabled"):
+                continue
+            if a.get("snoozed"):
+                kandidat = _termin_lesen(a.get("snoozed_until"))
+            else:
+                kandidat = _termin_rechnen(a, jetzt, arten) or _termin_lesen(a.get("next_trigger"))
+            if kandidat and kandidat > jetzt and (bester is None or kandidat < bester[0]):
+                bester = (kandidat, a.get("id"))
+        return bester
+
+    @callback
+    def ersatz_planen(self) -> None:
+        if self._ersatz_ab:
+            self._ersatz_ab()
+            self._ersatz_ab = None
+        termin = self._ersatz_termin()
+        if termin is None:
+            return
+        zeit, nummer = termin
+
+        @callback
+        def _pruefen(_jetzt: datetime) -> None:
+            self._ersatz_ab = None
+            self._ersatz_klingeln(zeit, nummer)
+
+        self._ersatz_ab = async_track_point_in_utc_time(self.hass, _pruefen, zeit + timedelta(seconds=ERSATZ_WARTEN_S))
+
+    @callback
+    def _ersatz_klingeln(self, zeit: datetime, nummer: Any) -> None:
+        p = self.payload or {}
+        # Das Handy hat sich zur Weckzeit gemeldet (es klingelt dort, oder es wurde schon beendet): nichts tun
+        if p.get("ringing") or (self.last_seen is not None and self.last_seen >= zeit - timedelta(seconds=5)):
+            self.ersatz_planen()
+            return
+        p = copy.deepcopy(p)
+        name = ""
+        for a in (p.get("alarms") or []):
+            if isinstance(a, dict) and a.get("id") == nummer:
+                a["ringing"], a["snoozed"], a["snoozed_until"] = True, False, None
+                name = str(a.get("name") or a.get("time") or "")
+                if not a.get("days_mask") and not a.get("schichten"):
+                    a["enabled"] = False             # einmaliger Wecker: er hat geklingelt
+        p.update(ringing=True, ringing_id=nummer, ringing_ersatz=True, snoozed=False)
+        self.payload = p
+        if self.ablauf is not None:
+            self.ablauf.notiz("Ersatz-Wecken", f"das Handy meldet sich nicht - Home Assistant weckt selbst ({name})", "ok")
+        _LOGGER.warning("Wecker %s: das Handy meldet sich nicht, Home Assistant weckt selbst", name)
+        self._verteilen()
+
+        @callback
+        def _genug(_jetzt: datetime) -> None:
+            self._ersatz_ende = None
+            self.ersatz_beenden()
+
+        self._ersatz_ende = async_call_later(self.hass, ERSATZ_DAUER_S, _genug)
+
+    @callback
+    def ersatz_beenden(self, schlummern: bool = False) -> bool:
+        """Das Ersatz-Klingeln beenden (oder vertagen). False = es klingelte gar nicht von hier."""
+        if not (self.payload or {}).get("ringing_ersatz"):
+            return False
+        if self._ersatz_ende:
+            self._ersatz_ende()
+            self._ersatz_ende = None
+        p = copy.deepcopy(self.payload)
+        nummer = p.get("ringing_id")
+        p.pop("ringing_ersatz", None)
+        p.update(ringing=False, ringing_id=None, snoozed=schlummern)
+        for a in (p.get("alarms") or []):
+            if isinstance(a, dict) and a.get("id") == nummer:
+                a["ringing"] = False
+                if schlummern:
+                    try:
+                        minuten = max(1, int(a.get("snooze_minutes") or 10))
+                    except (TypeError, ValueError):
+                        minuten = 10
+                    a["snoozed"], a["enabled"] = True, True
+                    a["snoozed_until"] = (dt_util.now() + timedelta(minutes=minuten)).isoformat()
+        self.payload = p
+        self._verteilen()
+        self.ersatz_planen()
+        return True
+
+    @callback
+    def ersatz_stop(self) -> None:
+        for ab in (self._ersatz_ab, self._ersatz_ende):
+            if ab:
+                ab()
+        self._ersatz_ab = self._ersatz_ende = None
 
     async def async_flush(self) -> None:
         """Ausstehende Speicherung sofort schreiben (vor Unload/Reload)."""
@@ -242,6 +367,8 @@ async def _setup_wecker(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS_WECKER)
     data.ablauf.async_start()
     entry.async_on_unload(data.ablauf.async_stop)
+    data.ersatz_planen()
+    entry.async_on_unload(data.ersatz_stop)
     data.strom.async_start()
     entry.async_on_unload(data.strom.async_stop)
 
