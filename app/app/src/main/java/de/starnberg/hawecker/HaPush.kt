@@ -167,6 +167,20 @@ object HaPush {
         }
     }
 
+    /**
+     * Schichtplan aus der Antwort ablegen. Hat er sich geaendert und haengt ein
+     * Wecker daran, wird neu geplant, die Seite neu gezeichnet und noch einmal
+     * gemeldet - die naechste Weckzeit ist jetzt eine andere.
+     */
+    private fun planAusAntwort(ctx: Context, text: String) {
+        if (!text.trimStart().startsWith("{")) return
+        val plan = JSONObject(text).optJSONObject("schichtplan") ?: return
+        if (!Schichtplan.uebernehmen(ctx, plan)) return
+        if (AlarmStore.all(ctx).none { it.isSchicht() }) return
+        AlarmStore.notifyChanged(ctx)
+        pushAsync(ctx)
+    }
+
     private fun send(ctx: Context): Boolean {
         val target = Prefs.webhookUrl(ctx)
         val body = ApiPayload.build(ctx).toString()
@@ -184,6 +198,10 @@ object HaPush {
             val code = conn.responseCode
             if (code in 200..299) {
                 Prefs.setLastPushResult(ctx, "$stamp OK ($code)")
+                // Die Antwort traegt den Schichtplan (Integration ab 2.68.0); eine aeltere sagt nur "ok"
+                runCatching {
+                    planAusAntwort(ctx, conn.inputStream.bufferedReader().use(BufferedReader::readText))
+                }
                 true
             } else {
                 val msg = runCatching {

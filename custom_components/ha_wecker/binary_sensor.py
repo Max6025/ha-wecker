@@ -283,6 +283,7 @@ class AlarmBinarySensor(WeckerEntity, BinarySensorEntity):
             "tage": alarm.get("days_label"),
             "tage_liste": alarm.get("days"),
             "tage_maske": alarm.get("days_mask"),
+            "schichten": alarm.get("schichten") or [],
             "wiederkehrend": alarm.get("repeating"),
             "naechster_termin": alarm.get("next_trigger"),
             "naechster_termin_in": alarm.get("next_trigger_in"),

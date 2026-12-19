@@ -257,9 +257,12 @@ def naechste_weckzeit(hass: HomeAssistant) -> tuple[bool, bool, datetime | None]
     """
     from . import WeckerData  # Kreisimport vermeiden
 
+    from .kalender import tagesarten  # ebenso
+
     klingelt = schlummert = False
     naechster: datetime | None = None
     jetzt = dt_util.utcnow()
+    arten = tagesarten(hass)
     for obj in hass.data.get(DOMAIN, {}).values():
         if not isinstance(obj, WeckerData) or not obj.payload:
             continue
@@ -271,7 +274,7 @@ def naechste_weckzeit(hass: HomeAssistant) -> tuple[bool, bool, datetime | None]
         for a in (p.get("alarms") or []):
             if not isinstance(a, dict) or not a.get("enabled") or a.get("snoozed"):
                 continue
-            kandidat = _termin_rechnen(a, jetzt) or _termin_lesen(a.get("next_trigger"))
+            kandidat = _termin_rechnen(a, jetzt, arten) or _termin_lesen(a.get("next_trigger"))
             if kandidat and kandidat > jetzt and (naechster is None or kandidat < naechster):
                 naechster = kandidat
         if not p.get("alarms") and p.get("state"):
@@ -288,12 +291,24 @@ def _termin_lesen(wert: Any) -> datetime | None:
     return dt_util.as_utc(dt) if dt else None
 
 
-def _termin_rechnen(alarm: dict[str, Any], jetzt: datetime) -> datetime | None:
+# So weit voraus wird fuer einen Schicht-Wecker im Plan gesucht (der Plan reicht rund 70 Tage)
+SCHICHT_TAGE_VORAUS = 75
+
+
+def _termin_rechnen(
+    alarm: dict[str, Any], jetzt: datetime, arten: dict[str, str] | None = None
+) -> datetime | None:
     """Naechster Termin aus Stunde, Minute und Wochentagsmaske der App.
 
     days_mask ist ein Bitfeld, Bit 0 ist Montag. Null heisst: einmalig, dann
     gilt der naechste Tag, an dem die Uhrzeit noch kommt. "skip_next"
     ueberspringt genau einen Termin.
+
+    Ein Schicht-Wecker (App 2.17, Feld "schichten") klingelt an den Tagen, deren
+    Art im Schichtplan dazu passt - am Kalendertag der Schicht, also vor einer
+    Nachtschicht und nicht am Morgen danach. [arten] ist der Plan aus dem
+    Kalender (Tag -> Art); ohne ihn gibt es hier nichts zu rechnen, dann gilt
+    der Termin, den die App selbst meldet.
     """
     try:
         stunde = int(alarm["hour"])
@@ -304,15 +319,22 @@ def _termin_rechnen(alarm: dict[str, Any], jetzt: datetime) -> datetime | None:
         maske = int(alarm.get("days_mask") or 0)
     except (TypeError, ValueError):
         maske = 0
+    schichten = alarm.get("schichten")
+    schichten = [str(s) for s in schichten] if isinstance(schichten, list) else []
+    if schichten and not arten:
+        return None
     lokal = dt_util.as_local(jetzt)
     uebersprungen = bool(alarm.get("skip_next"))
-    for tage_weiter in range(0, 9):
+    for tage_weiter in range(0, SCHICHT_TAGE_VORAUS if schichten else 9):
         kandidat = (lokal + timedelta(days=tage_weiter)).replace(
             hour=stunde, minute=minute, second=0, microsecond=0
         )
         if kandidat <= lokal:
             continue
-        if maske and not (maske >> kandidat.weekday()) & 1:
+        if schichten:
+            if arten.get(kandidat.date().isoformat()) not in schichten:
+                continue
+        elif maske and not (maske >> kandidat.weekday()) & 1:
             continue
         if uebersprungen:
             uebersprungen = False

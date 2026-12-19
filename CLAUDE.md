@@ -1246,3 +1246,31 @@ sind hier nachgebaut - ihr Kopftext dort beschreibt weiter, was Max wollte.
   einmal den Stand der alten Helfer.
 - "Alles an"/"alles aus" am Arbeitsplatz bleiben die zwei Skripte; die Steuerung startet und bricht sie nur ab.
 - **Hauptschalter und Not-Aus nie vortaeuschen** (der Aus-Ablauf faehrt den PC herunter, auf dem Claude laeuft).
+
+## Schicht-Wecker (App 2.17, Integration 2.68.0, 19.12.2026)
+
+- **Max: "Wecker fuer Schichten" - Nachtschicht 14 Uhr, Fruehschicht 5 Uhr, frei 9 Uhr.** Ein Wecker hat
+  statt Wochentagen `schichten` (Arten von Tagen); er klingelt **am Kalendertag der Schicht** zur gestellten
+  Zeit, der Nacht-Wecker also am Nachmittag davor. So verstanden, nicht von Max bestaetigt - ebenso offen:
+  am freien Tag direkt nach der letzten Nachtschicht klingelt der Frei-Wecker auch.
+- **Art eines Tages** (`kalender.tagesart`): die eingetragene Schicht, sonst `arbeit` (Arbeitstag ohne
+  Eintrag) oder `frei`. Die Namen stehen an drei Stellen und gehoeren zusammen: `TAGESARTEN` in kalender.py,
+  `Schichtplan.NAMEN` in der App, `SCHICHT` in app.js.
+- **Der Plan kommt mit der Antwort auf den Webhook** (`schichtplan_fuer_app`, ab gestern), nicht ueber einen
+  eigenen Weg. Die App legt ihn ab (`Schichtplan.kt`, Einstellungsdatei `hawecker_schichtplan`) und rechnet
+  selbst (`Alarm.occurrences`); `AlarmStore.all` laedt ihn, bevor ein Wecker gefragt wird. Ein alter Plan gilt
+  weiter. Tage, die der Plan nicht kennt, gibt es nicht - lieber kein Termin als ein geratener.
+- **Aendert sich der Plan** (`Schichtplan.uebernehmen` vergleicht nur ab heute - dass vorn jeden Tag einer
+  wegfaellt, ist keine Aenderung): neu planen, Seite neu zeichnen, noch einmal melden (`HaPush.planAusAntwort`).
+- **Auffrischen:** solange ein Schicht-Wecker an ist, alle zwei Stunden ein ungenauer Alarm
+  (`AlarmScheduler.planHolenPlanen`, `ACTION_PLAN`) - eine Meldung, die Antwort traegt den Plan. Kein Dienst.
+- **Home Assistant rechnet selbst** (`_termin_rechnen(alarm, jetzt, arten)`), wie bei den Wochentagen; ohne
+  Plan gilt `next_trigger` der App. `_setup_kalender` schickt `SIGNAL_WECKER_ALLE`, wenn sich die Tagesarten
+  aendern - sonst merkten Weckablauf und Stromplan eine verschobene Schicht erst bei der naechsten Meldung.
+- **Sichern ohne gewaehlte Schicht wird abgelehnt** (der Wecker haette nie einen Termin); ein Schicht-Wecker
+  ohne Termin zeigt an der Kachel "kein Schichtplan" bzw. "kein Termin im Plan".
+- **Im Emulator gegen einen Test-Webhook geprueft** (API 34): anlegen ueber die Seite, Plan kommt mit der
+  Antwort, geaenderter Plan zieht die Weckzeit nach (zweite Meldung mit dem neuen Termin), Klingeln zur
+  gestellten Minute, danach der naechste passende Tag, Neustart der App ohne Netz plant aus dem abgelegten
+  Plan. **Nicht geprueft:** das Samsung-Handy, der Zwei-Stunden-Takt im echten Leerlauf, Max' echter Plan in
+  der App (bis die APK installiert ist).

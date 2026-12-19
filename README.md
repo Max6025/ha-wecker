@@ -86,6 +86,13 @@ ha-wecker/
   Vibrationsmuster Herzschlag / Kurz / Stakkato / Welle
 - Wiederholung pro Wochentag, Kategorie, Schlummern 5 / 7 / 9 Minuten oder
   eigene Zeit, Lautstaerketaste = Schlummern
+- **Schicht-Wecker** (seit 2.17, braucht den Kalender in Home Assistant, Abschnitt 9): beim
+  Wecker unter „Wiederholen" von „Wochentage" auf „Schicht" stellen und waehlen, fuer welche
+  Tage er gilt - Früh, Spät, Nacht, Frei, Tag 12 h, Nacht 12 h, Arbeit (Arbeitstag ohne
+  eingetragene Schicht). Er klingelt an jedem Tag, der im Schichtplan so eingetragen ist, zur
+  gestellten Uhrzeit: „Nacht 12 h, 14:00" also am Nachmittag vor der Nachtschicht. Mehrere
+  Arten in einem Wecker gehen. Die Kachel zeigt den naechsten Tag. Den Plan bekommt die App
+  von Home Assistant (siehe 5f); ohne Netz gilt der zuletzt bekannte
 - Vorwarnung als Live-Benachrichtigung mit Balken oben (Android 16), 5 Minuten
   vorher oder sofort, wenn der Weckruf naeher ist; nur in diesem Fenster laeuft
   ein kurzer Dienst, davor nichts. Schlafenszeit, „heute ueberspringen"
@@ -220,6 +227,9 @@ Jeder Eintrag in `alarms` hat: `id`, `name`, `label`, `time`, `hour`, `minute`,
 `enabled`, `repeating`, `days_mask`, `days_label`, `days`, `vibrate`,
 `snooze_minutes`, `skip_next`, `snoozed`, `snoozed_until`, `ringing`,
 `next_trigger`, `next_trigger_ts`, `next_trigger_in`, `next_trigger_in_minutes`.
+Seit App 2.17 (`api_version` 5) dazu `schichten`: bei einem Schicht-Wecker die Arten von Tagen
+(`frueh`, `spaet`, `nacht`, `tag12`, `nacht12`, `arbeit`, `frei`), sonst eine leere Liste.
+`days_mask` ist bei einem Schicht-Wecker 0, `repeating` wahr.
 
 ---
 
@@ -389,6 +399,29 @@ die Anzeige nur noch alle zehn Sekunden weiter.
 
 **Ein abgelaufener Timer loest nichts aus** - kein Weckablauf, kein Licht, nichts an der Signalsaeule.
 Wer das spaeter will, haengt eine eigene Automation an `binary_sensor.<wecker>_timer_abgelaufen`.
+
+## 5f. Schicht-Wecker (App 2.17, Integration 2.68.0)
+
+Ein Schicht-Wecker haengt am Schichtplan statt an Wochentagen. Den Plan kennt Home Assistant aus
+dem Kalender (Abschnitt 9); die App bekommt ihn mit der **Antwort auf jede ihrer Meldungen**:
+
+```json
+{"ok": true, "schichtplan": {"tage": {"2026-12-20": "nacht12", "2026-12-21": "nacht", "2026-12-23": "frei"}}}
+```
+
+Die Art eines Tages ist die eingetragene Schicht; Tage ohne Eintrag sind `arbeit` (Arbeitstag nach
+Plan) oder `frei` (auch Feiertage ohne Dienst). Ohne Kalender antwortet Home Assistant wie bisher
+mit `ok`.
+
+- Die App legt den Plan ab und plant daraus selbst - sie klingelt auch ohne Netz und nach einem
+  Neustart. Aendert sich der Plan, plant sie neu und meldet die neue Weckzeit.
+- Home Assistant kann die App nicht anstossen. Solange ein Schicht-Wecker an ist, meldet sie sich
+  darum alle zwei Stunden (und wie immer bei jeder Aenderung und beim Oeffnen) und bekommt dabei
+  den Plan. Ohne Schicht-Wecker laeuft weiterhin nichts.
+- Home Assistant rechnet die naechste Weckzeit eines Schicht-Weckers aus demselben Plan
+  (Weckablauf, Strom der Saeule); aendert sich der Plan im Kalender, wird sofort neu gerechnet.
+- Steht kein passender Tag im Plan, zeigt die Kachel „kein Termin im Plan"; kam noch nie ein Plan,
+  „kein Schichtplan". Dann klingelt dieser Wecker nicht.
 
 ## 5e. Schaltbox über das Display (Integration 2.40.0)
 

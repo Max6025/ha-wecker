@@ -16,6 +16,8 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_SKIP_TODAY = "de.starnberg.hawecker.SKIP_TODAY"
         const val ACTION_DISABLE = "de.starnberg.hawecker.DISABLE"
         const val ACTION_PUSH_RETRY = "de.starnberg.hawecker.PUSH_RETRY"
+        /** Schichtplan auffrischen: melden, die Antwort traegt den Plan (AlarmScheduler.planHolenPlanen). */
+        const val ACTION_PLAN = "de.starnberg.hawecker.SCHICHTPLAN"
         const val ACTION_SLEEP_START = "de.starnberg.hawecker.SLEEP_START"
         const val ACTION_SLEEP_END = "de.starnberg.hawecker.SLEEP_END"
         /** Timer (Kurzzeit.kt): Ende erreicht, und die Bedienung aus Benachrichtigung und Weckruf-Seite. */
@@ -81,6 +83,12 @@ class AlarmReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             ACTION_PUSH_RETRY -> {
+                HaPush.pushAsync(ctx, pending)
+                return
+            }
+
+            ACTION_PLAN -> {
+                AlarmScheduler.planHolenPlanen(ctx)
                 HaPush.pushAsync(ctx, pending)
                 return
             }

@@ -8,6 +8,8 @@ import java.util.Locale
 /**
  * Ein einzelner Wecker.
  * days ist eine Bitmaske: Bit 0 = Montag ... Bit 6 = Sonntag. 0 = einmalig.
+ * Ein Schicht-Wecker (seit 2.17) hat stattdessen [schichten]: er klingelt an den
+ * Tagen, deren Art im [Schichtplan] dazu passt.
  * Die Oberflaeche rechnet mit JS-Wochentagen (0 = Sonntag), siehe daysJs().
  */
 data class Alarm(
@@ -16,6 +18,8 @@ data class Alarm(
     var hour: Int = 7,
     var minute: Int = 0,
     var days: Int = 0,
+    /** Arten von Tagen aus dem Schichtplan ("frueh", "nacht12", "frei" ...); leer = Wecker nach Wochentagen. */
+    var schichten: List<String> = emptyList(),
     var enabled: Boolean = true,
     /** Kategorie (CategoryStore), bestimmt Bild und Farbe. */
     var catId: String = "k1",
@@ -32,7 +36,9 @@ data class Alarm(
 
     fun timeString(): String = String.format(Locale.GERMANY, "%02d:%02d", hour, minute)
 
-    fun isRepeating(): Boolean = days != 0
+    fun isSchicht(): Boolean = schichten.isNotEmpty()
+
+    fun isRepeating(): Boolean = days != 0 || isSchicht()
 
     /** Liefert die naechsten [count] Ausloesezeitpunkte (ohne Snooze-Beruecksichtigung). */
     fun occurrences(now: Long, count: Int): List<Long> {
@@ -45,6 +51,15 @@ data class Alarm(
         cal.set(Calendar.MINUTE, minute)
         if (cal.timeInMillis <= now) cal.add(Calendar.DAY_OF_YEAR, 1)
         var guard = 0
+        if (isSchicht()) {
+            // Tage, die der Plan nicht kennt, gibt es nicht: lieber kein Termin als ein geratener.
+            while (result.size < count && guard < 120) {
+                if (Schichtplan.art(Schichtplan.tag(cal)) in schichten) result.add(cal.timeInMillis)
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                guard++
+            }
+            return result
+        }
         while (result.size < count && guard < 400) {
             if (days == 0 || ((days shr isoIndex(cal)) and 1) == 1) {
                 result.add(cal.timeInMillis)
@@ -64,7 +79,12 @@ data class Alarm(
         return if (occ.size >= n) occ[n - 1] else 0L
     }
 
-    fun daysLabel(): String = when (days) {
+    fun daysLabel(): String = when {
+        isSchicht() -> "Schicht: " + schichten.joinToString(", ") { Schichtplan.NAMEN[it] ?: it }
+        else -> tageLabel()
+    }
+
+    private fun tageLabel(): String = when (days) {
         0 -> "Einmalig"
         ALL_DAYS -> "Taeglich"
         WORKDAYS -> "Mo-Fr"
@@ -87,6 +107,7 @@ data class Alarm(
         o.put("hour", hour)
         o.put("minute", minute)
         o.put("days", days)
+        o.put("schichten", JSONArray(schichten))
         o.put("enabled", enabled)
         o.put("cat", catId)
         o.put("tone", tone)
@@ -117,12 +138,24 @@ data class Alarm(
             return mask
         }
 
+        /** Nur Arten, die der Schichtplan kennt; Doppelte fallen weg. */
+        fun schichtenAus(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
+            val l = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s in Schichtplan.NAMEN && s !in l) l.add(s)
+            }
+            return l
+        }
+
         fun fromJson(o: JSONObject): Alarm = Alarm(
             id = o.optInt("id"),
             label = o.optString("label", ""),
             hour = o.optInt("hour", 7),
             minute = o.optInt("minute", 0),
             days = o.optInt("days", 0),
+            schichten = schichtenAus(o.optJSONArray("schichten")),
             enabled = o.optBoolean("enabled", true),
             catId = o.optString("cat", "k1").ifEmpty { "k1" },
             // Ton ist eine URI; Namen aus 2.0 (Radar, Isar ...) und leer = Standard-Alarmton

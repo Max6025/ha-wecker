@@ -45,6 +45,9 @@ object ApiPayload {
         val dl = JSONArray()
         for (i in 0..6) if (((a.days shr i) and 1) == 1) dl.put(Alarm.DAY_SHORT[i])
         o.put("days", dl)
+        // Schicht-Wecker (seit 2.17, api_version 5): Arten von Tagen statt Wochentagen.
+        // Home Assistant rechnet die Weckzeit dann aus seinem Schichtplan.
+        o.put("schichten", JSONArray(a.schichten))
         o.put("vibrate", a.vibrate)
         o.put("vibration", a.vibe)
         o.put("ton", Toene.name(ctx, a.tone))
@@ -159,7 +162,7 @@ object ApiPayload {
         // Zeitpunkte von Stoppuhr und Timer mit seiner eigenen Uhr ab
         root.put("device_ts", now)
         root.put("timezone", TimeZone.getDefault().id)
-        root.put("api_version", 4)
+        root.put("api_version", 5)
         return root
     }
 }

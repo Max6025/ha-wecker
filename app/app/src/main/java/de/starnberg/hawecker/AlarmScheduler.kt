@@ -14,6 +14,10 @@ object AlarmScheduler {
     private const val REQ_PUSH_RETRY = 400001
     private const val REQ_SLEEP_START = 400011
     private const val REQ_SLEEP_END = 400012
+    private const val REQ_PLAN = 400031
+
+    /** So oft fragt die App nach dem Schichtplan, solange es einen Schicht-Wecker gibt. */
+    private const val PLAN_ALLE_MIN = 120
 
     private fun am(ctx: Context) =
         ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -46,6 +50,7 @@ object AlarmScheduler {
 
     fun scheduleAll(ctx: Context) {
         scheduleSleep(ctx)
+        planHolenPlanen(ctx)
         val now = System.currentTimeMillis()
         for (a in AlarmStore.all(ctx)) {
             val at = a.nextTriggerAt(now)
@@ -177,6 +182,36 @@ object AlarmScheduler {
         } catch (_: Exception) {
             runCatching { am(ctx).set(AlarmManager.RTC_WAKEUP, at, pi) }
         }
+    }
+
+    // --- Schichtplan auffrischen -----------------------------------------
+
+    private fun pendingPlan(ctx: Context, create: Boolean): PendingIntent? {
+        val i = Intent(ctx, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_PLAN
+            data = android.net.Uri.parse("hawecker://schichtplan")
+        }
+        var flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        if (!create) flags = flags or PendingIntent.FLAG_NO_CREATE
+        return PendingIntent.getBroadcast(ctx, REQ_PLAN, i, flags)
+    }
+
+    /**
+     * Home Assistant kann die App nicht anstossen, wenn sich der Schichtplan
+     * aendert. Solange ein Schicht-Wecker an ist, meldet sich die App darum alle
+     * zwei Stunden (ungenau, kostet im Leerlauf nichts) und bekommt den Plan mit
+     * der Antwort. Ohne Schicht-Wecker laeuft weiterhin nichts.
+     */
+    fun planHolenPlanen(ctx: Context) {
+        val noetig = HaPush.configured(ctx) &&
+            AlarmStore.all(ctx).any { it.enabled && it.isSchicht() }
+        if (!noetig) {
+            pendingPlan(ctx, false)?.let { am(ctx).cancel(it); it.cancel() }
+            return
+        }
+        val pi = pendingPlan(ctx, true) ?: return
+        val at = System.currentTimeMillis() + PLAN_ALLE_MIN * 60_000L
+        runCatching { am(ctx).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
     }
 
     // --- Wiederholung eines fehlgeschlagenen Push ------------------------

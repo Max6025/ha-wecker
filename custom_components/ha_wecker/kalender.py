@@ -91,6 +91,10 @@ SCHICHT_PLAN = "plan"
 SCHICHT_FREI = "frei"
 # So nennt die App jeden Tag, fuer den sie keinen eigenen Namen hat - auch freie
 TITEL_OHNE_NAMEN = "Arbeit"
+# Art eines Tages fuer die Schicht-Wecker der App (seit 2.68.0): die eingetragene
+# Schicht, sonst "arbeit" (Arbeitstag nach Plan, ohne eingetragene Schicht) oder "frei".
+TAGESART_ARBEIT = "arbeit"
+TAGESARTEN = (*SCHICHTEN, TAGESART_ARBEIT)
 
 DIENST_SCHICHT = "kalender_schicht_setzen"
 DIENST_ARBEIT = "kalender_arbeit_melden"
@@ -184,6 +188,39 @@ def ganztags_tage(termin: dict[str, Any]) -> tuple[date, date] | None:
     start = beginn.astimezone(zone).date()
     schluss = lokal.date() if lokal.time() == uhrzeit(0) else lokal.date() + timedelta(days=1)
     return start, max(schluss, start + timedelta(days=1))
+
+
+def tagesart(tag: dict[str, Any]) -> str:
+    """Wonach ein Schicht-Wecker fragt: welche Art Tag ist das?
+
+    Die eingetragene Schicht gilt. Tage ohne Eintrag (der gewoehnliche Plan)
+    sind "arbeit" oder "frei" - ein Feiertag ohne Dienst also "frei".
+    """
+    schicht = tag.get("schicht")
+    if schicht in SCHICHTEN:
+        return schicht
+    return TAGESART_ARBEIT if tag.get("arbeitstag") else SCHICHT_FREI
+
+
+def tagesarten(hass: HomeAssistant) -> dict[str, str] | None:
+    """{"2026-12-20": "nacht12", ...} aus dem Kalender; None, wenn es keinen Schichtplan gibt."""
+    for obj in hass.data.get(DOMAIN, {}).values():
+        if isinstance(obj, KalenderCoordinator) and (arten := obj.tagesarten):
+            return arten
+    return None
+
+
+def schichtplan_fuer_app(hass: HomeAssistant) -> dict[str, Any] | None:
+    """Der Schichtplan, wie ihn die Wecker-App mit jeder Antwort bekommt (ab gestern).
+
+    Die App plant ihre Schicht-Wecker selbst und muss auch ohne Netz klingeln -
+    darum bekommt sie den ganzen Plan und nicht nur den naechsten Termin.
+    """
+    arten = tagesarten(hass)
+    if not arten:
+        return None
+    ab = (dt_util.now().date() - timedelta(days=1)).isoformat()
+    return {"tage": {tag: art for tag, art in sorted(arten.items()) if tag >= ab}}
 
 
 def frei_bloecke(schichten: list[dict[str, Any]]) -> list[tuple[date, date]]:
@@ -425,6 +462,15 @@ class KalenderCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @property
     def schichten(self) -> list[dict[str, Any]]:
         return (self.data or {}).get("schichten") or []
+
+    @property
+    def tagesarten(self) -> dict[str, str]:
+        """Tag -> Art (siehe tagesart) fuer alle Tage des Schichtplans."""
+        return {
+            str(t["tag"]): tagesart(t)
+            for t in self.schichten
+            if isinstance(t, dict) and t.get("tag")
+        }
 
     @property
     def frei(self) -> list[tuple[date, date]]:

@@ -18,6 +18,8 @@ object AlarmStore {
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun all(ctx: Context): List<Alarm> = synchronized(lock) {
+        // Schicht-Wecker rechnen mit dem Schichtplan: er muss da sein, bevor einer gefragt wird
+        Schichtplan.laden(ctx)
         cache?.let { return ArrayList(it) }
         val list = ArrayList<Alarm>()
         val raw = prefs(ctx).getString(KEY_ALARMS, "[]") ?: "[]"

@@ -57,7 +57,7 @@ from .box import BoxCoordinator
 from .zimmer import CONF_ZIMMER, Zimmer, zimmer_dienste
 from .quittung import Quittierung, dienste_einrichten
 from .garage import GarageCoordinator
-from .kalender import KalenderCoordinator, kalender_dienste
+from .kalender import KalenderCoordinator, kalender_dienste, schichtplan_fuer_app
 from .saeule import SaeuleCoordinator
 from .strom import Stromplan
 from .weckbefehl import Weckbefehl, timer_klingelt_in, weckbefehl_dienste
@@ -214,6 +214,11 @@ async def _setup_wecker(hass: HomeAssistant, entry: ConfigEntry) -> None:
         # Auch der klingelnde Timer fragt nach (seit App 2.16) - seine Frage bleibt offen
         if not payload.get("ringing") and not timer_klingelt_in(payload):
             data.befehl.verwerfen()
+        # Die Antwort traegt den Schichtplan (seit 2.68.0): daraus plant die App
+        # ihre Schicht-Wecker. Ohne Kalender bleibt es beim schlichten "ok".
+        plan = schichtplan_fuer_app(hass)
+        if plan is not None:
+            return json_response({"ok": True, "schichtplan": plan})
         return Response(status=200, text="ok")
 
     webhook.async_register(
@@ -312,6 +317,20 @@ async def _setup_kalender(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await coordinator.async_config_entry_first_refresh()
     hass.data[DOMAIN][entry.entry_id] = coordinator
     entry.async_on_unload(coordinator.nachfassen_abbrechen)
+
+    # Schicht-Wecker haengen am Schichtplan: aendert er sich, muessen Weckablauf
+    # und Stromplan neu rechnen - wie nach einer Meldung der App.
+    gemerkt = {"arten": None}
+
+    @callback
+    def _plan_pruefen() -> None:
+        arten = coordinator.tagesarten
+        if arten != gemerkt["arten"]:
+            gemerkt["arten"] = arten
+            async_dispatcher_send(hass, SIGNAL_WECKER_ALLE)
+
+    entry.async_on_unload(coordinator.async_add_listener(_plan_pruefen))
+    _plan_pruefen()
     # Bis 2.36 hiessen die Kalender "Termine" und "Vollstaendig"; seit 2.37.0 gibt es "Arbeit" und
     # "Persoenlich". Die alten Eintraege blieben sonst als tote Entitaeten stehen.
     registry = er.async_get(hass)

@@ -41,6 +41,7 @@ object UiState {
             o.put("label", a.label)
             o.put("cat", a.catId)
             o.put("days", a.daysJs())
+            o.put("schichten", JSONArray(a.schichten))
             o.put("on", a.enabled)
             o.put("tone", a.tone)
             o.put("toneName", Toene.name(ctx, a.tone))
@@ -50,6 +51,15 @@ object UiState {
             o.put("snoozedUntil", a.snoozedUntil)
             val next = a.nextTriggerAt(now)
             o.put("next", if (next > 0) next else JSONObject.NULL)
+            // Ein Schicht-Wecker ohne Termin darf nicht aussehen wie ein gestellter Wecker
+            o.put(
+                "hinweis",
+                when {
+                    !a.enabled || !a.isSchicht() || next > 0 -> ""
+                    !Schichtplan.da() -> "kein Schichtplan"
+                    else -> "kein Termin im Plan"
+                }
+            )
             alarms.put(o)
         }
         root.put("alarms", alarms)
@@ -125,12 +135,14 @@ object UiState {
                 val j = arr.getJSONObject(i)
                 var id = j.optInt("id", 0)
                 if (id <= 0) id = AlarmStore.nextId(ctx)
+                val schichten = Alarm.schichtenAus(j.optJSONArray("schichten"))
                 val a = Alarm(
                     id = id,
                     label = j.optString("label", "").trim(),
                     hour = j.optInt("h", 6).coerceIn(0, 23),
                     minute = j.optInt("m", 30).coerceIn(0, 59),
-                    days = Alarm.daysFromJs(j.optJSONArray("days")),
+                    days = if (schichten.isEmpty()) Alarm.daysFromJs(j.optJSONArray("days")) else 0,
+                    schichten = schichten,
                     enabled = j.optBoolean("on", true),
                     catId = j.optString("cat", cats[0].id),
                     tone = j.optString("tone", "").let { if (it.contains("://")) it else "" },

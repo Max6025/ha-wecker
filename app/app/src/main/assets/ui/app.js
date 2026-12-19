@@ -77,6 +77,10 @@ var buehne=null;
 
 /* ===================== Daten ===================== */
 var DAYS=[1,2,3,4,5,6,0], DL=["Mo","Di","Mi","Do","Fr","Sa","So"];
+/* Schicht-Wecker: Art des Tages im Schichtplan (wie Home Assistant sie nennt), Name, Kurzname der Kachel */
+var SCHICHT=[["frueh","Früh","Früh"],["spaet","Spät","Spät"],["nacht","Nacht","Nacht"],["frei","Frei","Frei"],
+ ["tag12","Tag 12 h","T12"],["nacht12","Nacht 12 h","N12"],["arbeit","Arbeit","Arb."]];
+function schichtGewaehlt(a){ var l=(a&&a.schichten)||[]; return SCHICHT.filter(function(s){return l.indexOf(s[0])>-1}) }
 var DLONG={0:"Sonntag",1:"Montag",2:"Dienstag",3:"Mittwoch",4:"Donnerstag",5:"Freitag",6:"Samstag"};
 /* Wecktoene kommen aus dem Handy (Alarm- und Klingeltoene), Wert ist die URI, leer = Standard */
 var TONES=[{n:"Standard (Alarmton des Handys)",v:""}];
@@ -102,7 +106,7 @@ function demo(){
   {id:"k5",n:"Abfahrt",bild:"transporter",c:"#FF8FA3"},{id:"k6",n:"Pause",bild:"tasse",c:"#A98BFF"},
   {id:"k7",n:"Erinnerung",bild:"klemmbrett",c:"#7FE0A0"}];
  s.alarms=[
-  {id:1,h:5,m:30,label:"Frühschicht",cat:"k2",days:[1,2,3,4,5],on:true,tone:"",vibe:"Herzschlag",snooze:9,next:t+15*3600e3},
+  {id:1,h:5,m:30,label:"Frühschicht",cat:"k2",days:[],schichten:["frueh"],on:true,tone:"",vibe:"Herzschlag",snooze:9,next:t+15*3600e3},
   {id:2,h:6,m:10,label:"Aufstehen",cat:"k1",days:[1,2,3,4,5],on:true,tone:"",vibe:"Welle",snooze:9,next:t+16*3600e3},
   {id:3,h:6,m:45,label:"Laufrunde Isar",cat:"k4",days:[2,4],on:true,tone:"",vibe:"Kurz",snooze:5,next:t+40*3600e3},
   {id:4,h:7,m:15,label:"Abfahrt Baustelle",cat:"k5",days:[1,2,3,4,5],on:true,tone:"",vibe:"Stakkato",snooze:5,next:t+17*3600e3},
@@ -170,6 +174,8 @@ function relDay(d){
  return DLONG[d.getDay()];
 }
 function repeatText(a){
+ var sch=schichtGewaehlt(a);
+ if(sch.length)return sch.map(function(s){return s[1]}).join(", ");
  if(a.days.length===0)return "einmalig";
  if(a.days.length===7)return "täglich";
  if(a.days.length===5&&[1,2,3,4,5].every(function(d){return a.days.indexOf(d)>-1}))return "Mo–Fr";
@@ -223,11 +229,18 @@ function renderAlarms(){
   var t=document.createElement("button");
   t.className="tile"+(a.on?"":" off"); t.style.setProperty("--c",k.c);
   t.setAttribute("aria-label",(a.label||"Wecker")+" "+fmt(a.h,a.m));
-  var days=a.days.length===0
+  var sch=schichtGewaehlt(a);
+  /* Schicht-Wecker: an welchem Tag er als naechstes klingelt, steht sonst nirgends */
+  var nd=sch.length?nextOf(a):null;
+  var days=sch.length
+   ? sch.map(function(s){return '<span class="d on s">'+(sch.length>2?s[2]:s[1])+'</span>'}).join('')+
+     (nd?'<span class="wann">'+DL[DAYS.indexOf(nd.getDay())]+' '+nd.getDate()+'.'+(nd.getMonth()+1)+'.</span>':'')
+   : a.days.length===0
    ? '<span class="once">Einmalig</span>'
    : DAYS.map(function(d,i){return '<span class="d'+(a.days.indexOf(d)>-1?" on":"")+'">'+DL[i]+'</span>'}).join('');
   var label=esc(a.label||"Wecker");
-  if(a.on&&a.skipNext) label+=' <span class="skip">· nächster übersprungen</span>';
+  if(a.on&&a.hinweis) label+=' <span class="skip">· '+esc(a.hinweis)+'</span>';
+  else if(a.on&&a.skipNext) label+=' <span class="skip">· nächster übersprungen</span>';
   else if(a.on&&a.snoozedUntil&&a.snoozedUntil>Date.now()) label+=' <span class="skip">· schlummert</span>';
   t.innerHTML=
    bild(k.bild,104,"art")+
@@ -336,17 +349,19 @@ $("#p-vib").addEventListener("click",function(){S.vib=!S.vib;this.setAttribute("
 $("#addBtn").addEventListener("click",function(){openEdit(null)});
 
 /* ===================== Wecker bearbeiten ===================== */
-var draft=null, editingId=null;
+var draft=null, editingId=null, editArt="tage";
 function openEdit(id){
  var a=id?S.alarms.filter(function(x){return x.id===id})[0]:null;
  editingId=id||null;
  draft=a?JSON.parse(JSON.stringify(a))
-  :{id:0,h:6,m:30,label:"",cat:S.cats[0].id,days:[],on:true,tone:S.defTone||"",vibe:"Herzschlag",snooze:S.defSnooze};
+  :{id:0,h:6,m:30,label:"",cat:S.cats[0].id,days:[],schichten:[],on:true,tone:S.defTone||"",vibe:"Herzschlag",snooze:S.defSnooze};
+ if(!draft.schichten)draft.schichten=[];
+ editArt=draft.schichten.length?"schicht":"tage";
  if(!kat(draft.cat)||kat(draft.cat).id!==draft.cat) draft.cat=S.cats[0].id;
  $("#e-title").textContent=a?"Wecker bearbeiten":"Neuer Wecker";
  $("#e-delete").hidden=!a;
  $("#e-label").value=draft.label;
- buildPicker(draft.h,draft.m); buildDays(); syncEditRows(); openSheet("#s-edit");
+ buildPicker(draft.h,draft.m); buildDays(); buildArt(); syncEditRows(); openSheet("#s-edit");
 }
 function akzent(){
  var c=kat(draft.cat).c;
@@ -369,6 +384,25 @@ function buildDays(){
   b.addEventListener("click",function(){
    var k=draft.days.indexOf(d); if(k>-1)draft.days.splice(k,1); else draft.days.push(d);
    b.setAttribute("aria-pressed",String(draft.days.indexOf(d)>-1));
+  });
+  w.appendChild(b);
+ });
+}
+/* Wochentage oder Schicht: beide Auswahlen bleiben stehen, bis gesichert wird - erst dann gilt die sichtbare */
+function buildArt(){
+ $$("#artPick button").forEach(function(b){
+  b.setAttribute("aria-pressed",String(b.dataset.art===editArt));
+  b.onclick=function(){ editArt=b.dataset.art; haptik(8); buildArt(); };
+ });
+ $("#daysPick").hidden=editArt!=="tage";
+ var w=$("#schichtPick"); w.hidden=editArt!=="schicht"; w.innerHTML=""; w.classList.remove("fehlt");
+ SCHICHT.forEach(function(s){
+  var b=document.createElement("button"); b.textContent=s[1];
+  b.setAttribute("aria-pressed",String(draft.schichten.indexOf(s[0])>-1));
+  b.addEventListener("click",function(){
+   var k=draft.schichten.indexOf(s[0]); if(k>-1)draft.schichten.splice(k,1); else draft.schichten.push(s[0]);
+   w.classList.remove("fehlt");
+   b.setAttribute("aria-pressed",String(draft.schichten.indexOf(s[0])>-1));
   });
   w.appendChild(b);
  });
@@ -453,6 +487,14 @@ function readPicker(){ draft.h=radH.wert; draft.m=radM.wert; }
 
 $("#e-cancel").addEventListener("click",function(){closeSheet("#s-edit")});
 $("#e-save").addEventListener("click",function(){
+ if(editArt==="schicht"){
+  /* ohne gewaehlte Schicht gaebe es nie einen Termin */
+  if(!draft.schichten.length){
+   var w=$("#schichtPick"); w.classList.remove("fehlt"); void w.offsetWidth; w.classList.add("fehlt"); haptik(30);
+   return;
+  }
+  draft.days=[];
+ }else draft.schichten=[];
  readPicker();
  draft.label=$("#e-label").value.trim();
  if(editingId){for(var i=0;i<S.alarms.length;i++)if(S.alarms[i].id===editingId)S.alarms[i]=draft;}
