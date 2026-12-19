@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.18.0";
+static const char* VERSION  = "1.19.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -593,7 +593,14 @@ static uint16_t stilleNeustarts = 0;
 // damit sie bei abgeschaltetem Home Assistant nicht alle paar Minuten neu startet.
 static const unsigned long STILLE_NEUSTART_AB_MS = 600000;
 static uint8_t stilleInFolge = 0;
-static const uint8_t WLAN_FEHL_BIS_NEUSTART = 3;
+static const uint8_t WLAN_FEHL_BIS_NEUSTART = 6;
+// 1.19.0 (19.12.2026): kein WiFi.end() mehr. An der Saeule gemessen: danach ist das Board wieder im WLAN, seine
+// Server nehmen aber nichts mehr an - und der Stille-Neustart sperrte dann die Tasten (Anlauf, "BOX MELDET SICH AN").
+// Max: bei WLAN-Ausfall soll die Box "ohne dass man was sieht" ueber das Display weiterlaufen, keine Tasten sperren.
+// Darum: solange das Display die Box ueber die Adern liest, wird wegen des WLANs NIE neu gestartet und nichts
+// zurueckgesetzt - es wird nur weiter versucht, sich zu verbinden. Ohne Display bleibt der volle Neustart.
+static const unsigned long STILLE_LANG_MS = 1800000;
+static const bool FUNK_WECHSELN = false;     // der Wechsel zum staerksten Repeater brauchte WiFi.end(): abgeschaltet
 static uint16_t wlanVersuche = 0;
 static uint16_t wlanVerbindungen = 0;
 static uint8_t  wlanFehl = 0;
@@ -694,13 +701,12 @@ static void funkPflegen() {
   geaendert = true;
   Serial.print("Funk: eigener "); Serial.print(funkEigen); Serial.print(" "); Serial.print(eigenRssi);
   Serial.print(" dBm, bester "); Serial.print(funkBester); Serial.print(" "); Serial.print(besterRssi); Serial.println(" dBm");
-  if (funkGleich(bester, eigen) || besterRssi < eigenRssi + FUNK_GEWINN_DB) { funkAbstand = FUNK_ABSTAND_MS; return; }
+  if (!FUNK_WECHSELN || funkGleich(bester, eigen) || besterRssi < eigenRssi + FUNK_GEWINN_DB) { funkAbstand = FUNK_ABSTAND_MS; return; }
   // neu verbinden, bis es der beste ist
   bool geschafft = false;
   for (uint8_t v = 0; v < FUNK_VERSUCHE; v++) {
     funkVersuche++;
-    // derselbe Weg wie in stillePruefen(): ganz trennen, Server danach neu aufsetzen
-    WiFi.end();
+    WiFi.disconnect();                                // (abgeschaltet, siehe FUNK_WECHSELN)
     wlanVergessen();
     serverLaeuft = false;
     delay(1500);
@@ -748,11 +754,12 @@ static void wlanVerbinden() {
     Serial.println(" nicht erreichbar");
     if (++wlanFehl >= WLAN_FEHL_BIS_NEUSTART) {
       wlanFehl = 0;
-      Serial.println("WLAN-Koprozessor wird neu gestartet");
-      WiFi.end();
-      serverLaeuft = false;
-      delay(1500);
-      wdFrisch();
+      if (!koppelLebt() && millis() > STILLE_NEUSTART_AB_MS) {
+        Serial.println("Kein WLAN und kein Display - die Box startet neu");
+        Serial.flush();
+        delay(100);
+        NVIC_SystemReset();
+      }
     }
   }
 }
@@ -820,6 +827,8 @@ static const uint32_t ANLAUF_KABEL_FRISCH_MS = 5000;
 static volatile bool koppelNeustart = false;
 // Antwortet das Display gerade ueber die Adern? Dann ist die Box bedienbar, auch ohne WLAN.
 static bool koppelLebt() { return koppelAn && koppelAnfragen && (uint32_t)(millis() - koppelZuletzt) < 3000; }
+// Spricht Home Assistant gerade ueber das WLAN mit der Box? (Bit 16 der Lage: daran zeigt das Display sein Symbol)
+static bool wlanTraegt() { return wlanGemerkt && letzteAnfrage && (uint32_t)(millis() - letzteAnfrage) < 60000; }
 static volatile uint8_t koppelLedNummer = 0;         // Nummer des letzten angenommenen LED-Befehls
 static volatile uint32_t koppelLedBefehle = 0;
 static volatile uint8_t koppelProbe[4] = {0, 0, 0, 0};
@@ -845,7 +854,7 @@ static void koppelAnfrage() {                        // der ESP will lesen (Unte
   if (EINGAENGE[1].an) lage |= 2;
   if (EINGAENGE[2].an) lage |= 4;
   if (anlaufPhase == A_FREI) lage |= 8;
-  if (wlanGemerkt) lage |= 16;
+  if (wlanTraegt()) lage |= 16;
   // Bit 7 (seit 1.12.0): der Stand von Home Assistant fuer den Anlauf kommt ueber die Adern an - daran erkennt
   // das Display, dass diese Box sich ueber das Kabel freigeben kann
   if (koppelAnlaufDa && (uint32_t)(millis() - koppelAnlaufWann) < ANLAUF_KABEL_FRISCH_MS) lage |= 128;
@@ -1816,49 +1825,45 @@ static void updateFahren() {
 // Verbunden ist nicht erreichbar: fragt drei Minuten niemand etwas, wird die
 // Verbindung neu gemacht (Home Assistant fragt regelmaessig und haelt den
 // Ereignisstrom offen).
+// Kommt die Box selbst noch hinaus? Zum Router oder zu Home Assistant - eines genuegt.
+static bool netzGeht() {
+  WiFiClient c;
+  c.setConnectionTimeout(3000);
+  bool ok = c.connect(WiFi.gatewayIP(), 80);
+  c.stop();
+  wdFrisch();
+  if (!ok) { ok = c.connect(HA_HOST, HA_PORT); c.stop(); wdFrisch(); }
+  return ok;
+}
+
 static void stillePruefen() {
   if (!wlanDa()) return;
   if (!letzteAnfrage) { letzteAnfrage = millis(); return; }
   if (millis() - letzteAnfrage < STILLE_MS) return;
-  // Schon einmal neu verbunden und es fragt immer noch niemand: dann sind die Server weg
-  // (so am 8.12.2026: Ping ging, Port 80 und 8081 lehnten ab). Das heilt nur ein voller Neustart.
-  // Das gilt auch, wenn das Display die Box ueber die Adern liest. 1.12.0 liess den Neustart dann aus - und am
-  // 15.12.2026 stand die Box nach 24 min genau so da (Ping ging, Abfragen abgelehnt, die Schleife kroch) und
-  // waere ohne Neustart nie wieder ins Netz gekommen. Der Anlauf danach geht notfalls ueber das Kabel.
-  if (stilleInFolge >= 1 && millis() > STILLE_NEUSTART_AB_MS) {
-    Serial.println("Neu verbunden und weiter niemand da - die Box startet neu");
-    Serial.flush();
-    delay(100);
-    NVIC_SystemReset();
-  }
+  if (koppelLebt()) return;                           // das Display liest die Box: still weiterlaufen (1.19.0)
+  if (millis() < STILLE_NEUSTART_AB_MS) return;
   if (stilleZuletzt && millis() - stilleZuletzt < STILLE_PAUSE_MS) return;
   stilleZuletzt = millis();
-  stilleNeustarts++;
-  stilleInFolge++;
-  Serial.println("Niemand fragt mehr - Verbindung wird neu gemacht");
-  WiFi.end();
-  wlanVergessen();
-  serverLaeuft = false;
-  delay(1500);
-  wdFrisch();
-  letzteAnfrage = millis();
-  wlanVerbinden();
+  // Geht das Netz, ist nur Home Assistant gerade weg: abwarten, hoechstens eine halbe Stunde.
+  if (netzGeht() && millis() - letzteAnfrage < STILLE_LANG_MS) return;
+  Serial.println("Niemand fragt mehr und kein Display - die Box startet neu");
+  Serial.flush();
+  delay(100);
+  NVIC_SystemReset();
 }
 
-// Verbunden, aber nach einer halben Minute keine Adresse: neu verbinden.
+// Verbunden, aber nach einer halben Minute keine Adresse.
 static void adressePruefen() {
   static unsigned long ohneAdresse = 0;
   if (!wlanDa() || adresseDa()) { ohneAdresse = 0; return; }
   if (!ohneAdresse) { ohneAdresse = millis(); return; }
   if (millis() - ohneAdresse < 30000) return;
   ohneAdresse = 0;
-  Serial.println("Verbunden, aber keine Adresse - Verbindung wird neu gemacht");
-  WiFi.end();
-  wlanVergessen();
-  serverLaeuft = false;
-  delay(1500);
-  wdFrisch();
-  wlanVerbinden();
+  if (koppelLebt() || millis() < STILLE_NEUSTART_AB_MS) return;
+  Serial.println("Verbunden, aber keine Adresse und kein Display - die Box startet neu");
+  Serial.flush();
+  delay(100);
+  NVIC_SystemReset();
 }
 
 // ------------------------------------------------------------------ Ablauf
@@ -1942,7 +1947,7 @@ void loop() {
     }
   } else {
     static unsigned long letzterVersuch = 0;
-    if (!letzterVersuch || millis() - letzterVersuch > 20000) {
+    if (!letzterVersuch || millis() - letzterVersuch > (koppelLebt() ? 60000UL : 20000UL)) {   // mit Display: seltener (der Versuch haelt die Schleife 10 s auf)
       wlanVerbinden();
       letzterVersuch = millis();
     }
