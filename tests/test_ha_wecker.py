@@ -958,6 +958,52 @@ async def _vorspulen(hass: HomeAssistant, freezer, wann: str) -> None:
     await hass.async_block_till_done()
 
 
+async def test_stromwache_schaltet_die_haengende_saeule_aus_und_an(hass: HomeAssistant, aioclient_mock, freezer, monkeypatch) -> None:
+    """19.12.2026: die Saeule haengt (nicht erreichbar, Steckdose an) - nach zehn Minuten Strom aus und wieder an,
+    hoechstens dreimal; ist die Steckdose aus oder die Saeule da, passiert nichts."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from custom_components.ha_wecker import strom as strom_modul
+    from custom_components.ha_wecker.const import DOMAIN
+
+    monkeypatch.setattr(strom_modul, "WACHE_AUS_S", 0)
+    await _setup_saeule(hass, aioclient_mock)
+    await _setup(hass, options={"strom": "switch.dose"})
+    an = _schaltrufe(hass, "turn_on")
+    aus = _schaltrufe(hass, "turn_off")
+    plan = next(o.strom for o in hass.data[DOMAIN].values() if getattr(o, "strom", None) is not None)
+    assert plan._saeule_erreichbar() is True         # die Saeule aus dem Testaufbau antwortet
+    da = {"wert": True}                              # ab hier bestimmt der Test, ob sie erreichbar ist
+    monkeypatch.setattr(plan, "_saeule_erreichbar", lambda: da["wert"])
+    start = dt_util.utcnow()
+    hass.states.async_set("switch.dose", "on")
+    freezer.move_to(start + timedelta(minutes=30))
+
+    async def minuten(n: int) -> None:
+        for _ in range(n):
+            freezer.tick(60)
+            plan._wache(dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    await minuten(15)                                # erreichbar: nichts
+    assert not aus
+    da["wert"] = False
+    await minuten(9)
+    assert not aus                                   # noch keine zehn Minuten
+    await minuten(2)
+    assert aus == ["switch.dose"] and an == ["switch.dose"]
+    await minuten(120)                               # sie bleibt weg: hoechstens dreimal
+    assert len(aus) == 3
+    da["wert"] = True                # wieder da: der Zaehler beginnt neu
+    await minuten(1)
+    assert plan.wache_versuche == 0
+    hass.states.async_set("switch.dose", "off")      # ohne Strom ist sie nicht "haengend"
+    da["wert"] = False
+    await minuten(40)
+    assert len(aus) == 3
+
+
 async def test_strom_geht_vor_dem_weckruf_an(hass: HomeAssistant, freezer) -> None:
     """Fuenf Minuten vor dem Weckruf bekommt die Saeule Strom - Standardplan."""
     from pytest_homeassistant_custom_component.common import async_mock_service

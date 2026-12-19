@@ -31,13 +31,23 @@ from typing import Any, Callable
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.event import async_track_point_in_utc_time, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .ablauf import TAGE, naechste_weckzeit, zeit_lesen
 from .const import CONF_STROM, CONF_STROMPLAN, SIGNAL_WECKER_ALLE
 
 _LOGGER = logging.getLogger(__name__)
+
+# Stromwache (19.12.2026): die Saeule verschwand mehrmals taeglich aus dem Netz und kam erst nach Strom aus/an
+# wieder (Max: "das nervt, das darf nicht sein"). Ihre Firmware (ab 1.29.0) startet den WLAN-Baustein nach rund
+# sechs Minuten selbst neu. Bleibt sie trotzdem weg, obwohl die Steckdose an ist, macht Home Assistant, was Max
+# sonst von Hand tut: Steckdose aus, zehn Sekunden warten, wieder an - hoechstens dreimal in Folge.
+WACHE_TAKT_S = 60
+WACHE_WEG_S = 600           # so lange darf die Saeule unerreichbar sein
+WACHE_AUS_S = 10            # so lange bleibt die Steckdose aus
+WACHE_PAUSE_S = 900         # Abstand zwischen zwei Versuchen
+WACHE_VERSUCHE = 3
 
 # Ohne eigene Datei gilt das hier: fuenf Minuten vor dem Weckruf an, werktags
 # um 21 Uhr aus, am Wochenende um 22 Uhr.
@@ -144,6 +154,11 @@ class Stromplan:
         # Eine An-Phase wird nur einmal nachgeholt. Sonst wuerde jede Meldung
         # der App die Dose wieder einschalten, nachdem sie von Hand aus wurde.
         self._phase_gesehen = False
+        # Stromwache
+        self._wache_ab: CALLBACK_TYPE | None = None
+        self._weg_seit: datetime | None = None
+        self._wache_zuletzt: datetime | None = None
+        self.wache_versuche = 0
 
     # --- Einstellungen ------------------------------------------------
 
@@ -173,6 +188,7 @@ class Stromplan:
         self._unsub_signal = async_dispatcher_connect(
             self.hass, SIGNAL_WECKER_ALLE, self._wecker_geaendert
         )
+        self._wache_ab = async_track_time_interval(self.hass, self._wache, timedelta(seconds=WACHE_TAKT_S))
         self.async_planen()
 
     @callback
@@ -180,7 +196,58 @@ class Stromplan:
         if self._unsub_signal:
             self._unsub_signal()
             self._unsub_signal = None
+        if self._wache_ab:
+            self._wache_ab()
+            self._wache_ab = None
         self._timer_weg()
+
+    # --- Stromwache ---------------------------------------------------
+
+    def _saeule_erreichbar(self) -> bool | None:
+        """True/False - oder None, wenn es keine (eingeschaltete) Saeule gibt."""
+        from .const import DOMAIN
+        from .saeule import SaeuleCoordinator
+
+        saeulen = [o for o in self.hass.data.get(DOMAIN, {}).values() if isinstance(o, SaeuleCoordinator)]
+        if not saeulen:
+            return None
+        return any(o.last_update_success for o in saeulen)
+
+    @callback
+    def _wache(self, jetzt: datetime) -> None:
+        ziel = self.entitaet
+        zustand = self.hass.states.get(ziel) if ziel else None
+        da = self._saeule_erreichbar()
+        if da is None or zustand is None or zustand.state != "on":
+            self._weg_seit = None                    # keine Saeule, oder sie hat gar keinen Strom
+            return
+        if da:
+            self._weg_seit = None
+            self.wache_versuche = 0
+            return
+        # Die Steckdose muss selbst lange genug an sein: nach dem Einschalten braucht die Saeule ihre Zeit
+        seit_an = (jetzt - zustand.last_changed).total_seconds()
+        if self._weg_seit is None:
+            self._weg_seit = jetzt
+        if (jetzt - self._weg_seit).total_seconds() < WACHE_WEG_S or seit_an < WACHE_WEG_S:
+            return
+        if self.wache_versuche >= WACHE_VERSUCHE:
+            return                                   # dreimal hat es nicht geholfen: das ist kein Haenger
+        if self._wache_zuletzt and (jetzt - self._wache_zuletzt).total_seconds() < WACHE_PAUSE_S:
+            return
+        self._wache_zuletzt = jetzt
+        self._weg_seit = None
+        self.wache_versuche += 1
+        self.hass.async_create_task(self._strom_aus_an())
+
+    async def _strom_aus_an(self) -> None:
+        import asyncio
+
+        warum = f"Saeule seit {WACHE_WEG_S // 60} min nicht erreichbar, Versuch {self.wache_versuche}"
+        _LOGGER.warning("Stromwache: %s - Steckdose aus und wieder an", warum)
+        await self._schalten(False, warum)
+        await asyncio.sleep(WACHE_AUS_S)
+        await self._schalten(True, "Stromwache: wieder an")
 
     @callback
     def _wecker_geaendert(self) -> None:

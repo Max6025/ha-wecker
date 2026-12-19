@@ -117,7 +117,7 @@
 #ifdef TEST_SPAETE_VERBINDUNG
 static const char* VERSION  = "1.28.0-test";
 #else
-static const char* VERSION  = "1.28.0";
+static const char* VERSION  = "1.29.0";
 #endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -328,7 +328,16 @@ static bool ohneNetzBild = false;           // Grundbild steht schon
 // stimmt etwas nicht, und zwar unabhaengig davon, was WiFi.status() sagt.
 // Dann wird die Verbindung von Grund auf neu gemacht.
 static const unsigned long STILLE_MS = 180000;      // drei Minuten ohne Anfrage
-static const unsigned long STILLE_PAUSE_MS = 300000; // und hoechstens alle fuenf
+static const unsigned long STILLE_PAUSE_MS = 120000; // und hoechstens alle zwei
+// 19.12.2026: die Saeule verschwand mehrmals taeglich bei gutem Empfang (-70 dBm) schlagartig aus dem Netz und
+// kam erst nach Strom aus/an wieder (Max: "das nervt, das darf nicht sein"). Zwei Luecken:
+// 1. Ein offener Ereignisstrom galt als Lebenszeichen. Ein toter Socket meldet aber weiter "verbunden" - der
+//    Wachhund schlug dann nie an. Jetzt zaehlen nur echte Anfragen (Home Assistant fragt alle 15 s).
+// 2. WiFi.end() setzt nur das WLAN im Baustein zurueck. Half das nicht, half nichts mehr. Jetzt folgt beim
+//    zweiten Mal in Folge der volle Neustart des WLAN-Bausteins (AT+RESET), wie Strom aus/an fuer ihn allein.
+static uint8_t stilleFolge = 0;             // Wachhund in Folge, ohne dass dazwischen jemand fragte
+static uint16_t wlanHart = 0;               // so oft wurde der WLAN-Baustein ganz neu gestartet
+static char wlanFw[12] = "";                // Firmware des WLAN-Bausteins (fuer /api/state)
 static unsigned long letzteAnfrage = 0;     // wann zuletzt jemand etwas wollte
 static unsigned long stilleZuletzt = 0;     // wann der Wachhund zuletzt anschlug
 static uint16_t stilleNeustarts = 0;
@@ -1415,6 +1424,17 @@ static void serverSicherstellen() {
   verbundenSeit = millis();
 }
 
+// Den WLAN-Baustein (ESP32-S3) ganz neu starten - mehr als WiFi.end(), das nur sein WLAN zuruecksetzt.
+static void wlanHartNeustart() {
+  wlanHart++;
+  Serial.println("WLAN-Baustein wird ganz neu gestartet (AT+RESET)");
+  std::string antwort;
+  modem.begin();
+  modem.write(std::string(PROMPT(_RESET)), antwort, "%s", CMD(_RESET));
+  serverLaeuft = false;
+  for (uint8_t i = 0; i < 10; i++) { delay(500); wdFrisch(); }    // er braucht ein paar Sekunden
+}
+
 static void wlanVerbinden() {
   if (WiFi.status() == WL_CONNECTED) {
     serverSicherstellen();        // nachziehen, falls er noch nicht laeuft
@@ -1451,6 +1471,7 @@ static void wlanVerbinden() {
     Serial.print(", IP ");
     Serial.println(WiFi.localIP());
     wlanFehl = 0;
+    if (!wlanFw[0]) { strncpy(wlanFw, WiFi.firmwareVersion(), sizeof(wlanFw) - 1); wlanFw[sizeof(wlanFw) - 1] = 0; }
     // Einen Schalter fuer den Stromsparbetrieb hat WiFiS3 nicht (anders als
     // WiFiNINA): nichts abzuschalten, der Koprozessor entscheidet selbst.
     serverSicherstellen();
@@ -1461,11 +1482,15 @@ static void wlanVerbinden() {
     if (++wlanFehl >= WLAN_FEHL_BIS_NEUSTART) {
       wlanFehl = 0;
       wlanNeustarts++;
-      Serial.println("WLAN-Koprozessor wird neu gestartet");
-      WiFi.end();
-      serverLaeuft = false;      // die Server muessen danach wieder anlaufen
-      delay(1500);
-      wdFrisch();
+      if (wlanNeustarts % 2 == 0) {
+        wlanHartNeustart();      // jedes zweite Mal: der ganze Baustein, nicht nur sein WLAN
+      } else {
+        Serial.println("WLAN-Koprozessor wird neu gestartet");
+        WiFi.end();
+        serverLaeuft = false;    // die Server muessen danach wieder anlaufen
+        delay(1500);
+        wdFrisch();
+      }
     }
   }
 }
@@ -1690,6 +1715,8 @@ static String stateJson() {
   s += ",\"wlan_versuche\":" + String(wlanVersuche);
   s += ",\"wlan_neustarts\":" + String(wlanNeustarts);
   s += ",\"stille_neustarts\":" + String(stilleNeustarts);
+  s += ",\"wlan_hart\":" + String(wlanHart);
+  s += ",\"wlan_fw\":\"" + String(wlanFw) + "\"";
   s += ",\"ram_neustarts\":" + String(ramNeustarts);
   s += ",\"dhcp_fehl\":" + String(dhcpFehl);
   s += ",\"adresse_fest\":" + String(adresseFest ? "true" : "false");
@@ -1853,10 +1880,8 @@ static void ssePflegen() {
     letzteAnnahme = millis();
     sseAnnehmen();
   }
-  // Ein offener Ereignisstrom ist auch ein Lebenszeichen - Home Assistant
-  // haelt ihn, solange es die Saeule sieht.
-  for (uint8_t i = 0; i < SSE_MAX; i++)
-    if (sseKlienten[i] && sseKlienten[i].connected()) { letzteAnfrage = millis(); break; }
+  // Ein offener Ereignisstrom ist KEIN Lebenszeichen mehr (1.29.0): ein toter Socket meldet weiter
+  // "verbunden". Es zaehlen nur Anfragen, die wirklich ankommen (httpBedienen).
   uint32_t jetzt = signatur();
   if (jetzt != letzteSignatur) {
     letzteSignatur = jetzt;
@@ -1938,6 +1963,7 @@ static void httpBedienen() {
   WiFiClient c = server.available();
   if (!c) return;
   letzteAnfrage = millis();      // jemand spricht mit uns: alles in Ordnung
+  stilleFolge = 0;
 
   // Kurze Frist: ohne sie wartet readStringUntil bis zu einer vollen Sekunde
   // auf einen Klienten, der nichts mehr schickt - und so lange stuende das
@@ -2349,10 +2375,14 @@ static void stillePruefen() {
   Serial.print("Seit ");
   Serial.print((millis() - letzteAnfrage) / 1000);
   Serial.println(" s fragt niemand etwas - Verbindung wird neu gemacht");
-  WiFi.end();
-  serverLaeuft = false;
-  delay(1500);
-  wdFrisch();
+  if (++stilleFolge >= 2) {
+    wlanHartNeustart();          // WiFi.end() hat beim letzten Mal nicht geholfen
+  } else {
+    WiFi.end();
+    serverLaeuft = false;
+    delay(1500);
+    wdFrisch();
+  }
   letzteAnfrage = millis();      // der neuen Verbindung ihre Frist geben
   wlanVerbinden();
 }
