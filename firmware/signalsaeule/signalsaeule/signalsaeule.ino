@@ -117,7 +117,7 @@
 #ifdef TEST_SPAETE_VERBINDUNG
 static const char* VERSION  = "1.28.0-test";
 #else
-static const char* VERSION  = "1.29.0";
+static const char* VERSION  = "1.29.1";
 #endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -333,8 +333,15 @@ static const unsigned long STILLE_PAUSE_MS = 120000; // und hoechstens alle zwei
 // kam erst nach Strom aus/an wieder (Max: "das nervt, das darf nicht sein"). Zwei Luecken:
 // 1. Ein offener Ereignisstrom galt als Lebenszeichen. Ein toter Socket meldet aber weiter "verbunden" - der
 //    Wachhund schlug dann nie an. Jetzt zaehlen nur echte Anfragen (Home Assistant fragt alle 15 s).
-// 2. WiFi.end() setzt nur das WLAN im Baustein zurueck. Half das nicht, half nichts mehr. Jetzt folgt beim
-//    zweiten Mal in Folge der volle Neustart des WLAN-Bausteins (AT+RESET), wie Strom aus/an fuer ihn allein.
+// 2. WiFi.end() war selbst der Schaden. Am Tisch gemessen (19.12.2026, 10:18): nach dem Wachhund mit WiFi.end()
+//    war die Saeule wieder im WLAN (Ping ging), ihre Server nahmen aber keine Verbindung mehr an ("refused") -
+//    und jeder weitere WiFi.end() aenderte daran nichts. Erst AT+RESET brachte sie zurueck: der Baustein
+//    startet ganz neu und nimmt das Board mit (Kaltstart, nach rund 45 s wieder erreichbar).
+//    Seit 1.29.1 darum: Stille allein loest nichts mehr aus, solange das Netz geht (Home Assistant darf auch
+//    einmal weg sein). Geht das Netz nicht, oder bleibt es eine halbe Stunde still: voller Neustart.
+static const unsigned long STILLE_LANG_MS = 1800000;
+static unsigned long stilleSeit = 0;        // seit wann fragt niemand (trotz laufendem Netz)
+static uint16_t stilleGeprueft = 0;         // so oft war es still, das Netz ging aber
 static uint8_t stilleFolge = 0;             // Wachhund in Folge, ohne dass dazwischen jemand fragte
 static uint16_t wlanHart = 0;               // so oft wurde der WLAN-Baustein ganz neu gestartet
 static char wlanFw[12] = "";                // Firmware des WLAN-Bausteins (fuer /api/state)
@@ -342,7 +349,7 @@ static unsigned long letzteAnfrage = 0;     // wann zuletzt jemand etwas wollte
 static unsigned long stilleZuletzt = 0;     // wann der Wachhund zuletzt anschlug
 static uint16_t stilleNeustarts = 0;
 
-static const uint8_t WLAN_FEHL_BIS_NEUSTART = 3;
+static const uint8_t WLAN_FEHL_BIS_NEUSTART = 6;   // gut drei Minuten ohne Verbindung
 static uint16_t wlanVersuche = 0;
 static uint16_t wlanNeustarts = 0;
 static uint8_t  wlanFehl = 0;
@@ -1435,6 +1442,21 @@ static void wlanHartNeustart() {
   for (uint8_t i = 0; i < 10; i++) { delay(500); wdFrisch(); }    // er braucht ein paar Sekunden
 }
 
+// Kommt die Saeule selbst noch hinaus? Zum Router oder zu Home Assistant - eines genuegt.
+static bool netzGeht() {
+  WiFiClient c;
+  c.setConnectionTimeout(3000);
+  bool ok = c.connect(WiFi.gatewayIP(), 80);
+  c.stop();
+  wdFrisch();
+  if (!ok) {
+    ok = c.connect(HA_HOST, HA_PORT);
+    c.stop();
+    wdFrisch();
+  }
+  return ok;
+}
+
 static void wlanVerbinden() {
   if (WiFi.status() == WL_CONNECTED) {
     serverSicherstellen();        // nachziehen, falls er noch nicht laeuft
@@ -1482,15 +1504,7 @@ static void wlanVerbinden() {
     if (++wlanFehl >= WLAN_FEHL_BIS_NEUSTART) {
       wlanFehl = 0;
       wlanNeustarts++;
-      if (wlanNeustarts % 2 == 0) {
-        wlanHartNeustart();      // jedes zweite Mal: der ganze Baustein, nicht nur sein WLAN
-      } else {
-        Serial.println("WLAN-Koprozessor wird neu gestartet");
-        WiFi.end();
-        serverLaeuft = false;    // die Server muessen danach wieder anlaufen
-        delay(1500);
-        wdFrisch();
-      }
+      wlanHartNeustart();        // nie mehr WiFi.end(): danach nehmen die Server nichts mehr an
     }
   }
 }
@@ -1716,6 +1730,7 @@ static String stateJson() {
   s += ",\"wlan_neustarts\":" + String(wlanNeustarts);
   s += ",\"stille_neustarts\":" + String(stilleNeustarts);
   s += ",\"wlan_hart\":" + String(wlanHart);
+  s += ",\"stille_geprueft\":" + String(stilleGeprueft);
   s += ",\"wlan_fw\":\"" + String(wlanFw) + "\"";
   s += ",\"ram_neustarts\":" + String(ramNeustarts);
   s += ",\"dhcp_fehl\":" + String(dhcpFehl);
@@ -1964,6 +1979,7 @@ static void httpBedienen() {
   if (!c) return;
   letzteAnfrage = millis();      // jemand spricht mit uns: alles in Ordnung
   stilleFolge = 0;
+  stilleSeit = 0;
 
   // Kurze Frist: ohne sie wartet readStringUntil bis zu einer vollen Sekunde
   // auf einen Klienten, der nichts mehr schickt - und so lange stuende das
@@ -2358,10 +2374,7 @@ static void adressePruefen() {
   } else {
     Serial.println("Verbunden, aber keine Adresse - Verbindung wird neu gemacht");
   }
-  WiFi.end();
-  serverLaeuft = false;
-  delay(1500);
-  wdFrisch();
+  wlanHartNeustart();            // kein WiFi.end() mehr (1.29.1)
   wlanVerbinden();
 }
 
@@ -2371,18 +2384,20 @@ static void stillePruefen() {
   if (millis() - letzteAnfrage < STILLE_MS) return;
   if (stilleZuletzt && millis() - stilleZuletzt < STILLE_PAUSE_MS) return;
   stilleZuletzt = millis();
-  stilleNeustarts++;
+  if (!stilleSeit) stilleSeit = letzteAnfrage;
+  stilleFolge++;
   Serial.print("Seit ");
-  Serial.print((millis() - letzteAnfrage) / 1000);
-  Serial.println(" s fragt niemand etwas - Verbindung wird neu gemacht");
-  if (++stilleFolge >= 2) {
-    wlanHartNeustart();          // WiFi.end() hat beim letzten Mal nicht geholfen
-  } else {
-    WiFi.end();
-    serverLaeuft = false;
-    delay(1500);
-    wdFrisch();
+  Serial.print((millis() - stilleSeit) / 1000);
+  Serial.print(" s fragt niemand etwas - ");
+  if (netzGeht() && millis() - stilleSeit < STILLE_LANG_MS) {
+    Serial.println("das Netz geht aber: abwarten");
+    stilleGeprueft++;
+    return;
   }
+  Serial.println("voller Neustart");
+  stilleNeustarts++;
+  stilleSeit = 0;
+  wlanHartNeustart();
   letzteAnfrage = millis();      // der neuen Verbindung ihre Frist geben
   wlanVerbinden();
 }
