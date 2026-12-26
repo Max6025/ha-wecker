@@ -2022,6 +2022,7 @@ DRUCKER_TK = {
     "door_open": ("binary_sensor", "off", {}),
     "extruder_filament_state": ("binary_sensor", "on", {}),
     "humidity_index": ("sensor", "2", {}),
+    "print_type": ("sensor", "cloud", {}),
 }
 
 
@@ -2127,69 +2128,78 @@ async def test_drucker_ruht_zeigt_hinweis(
 async def test_drucker_heizt_als_welle_nach_oben(
     hass: HomeAssistant, aioclient_mock, schneller_selbsttest
 ) -> None:
-    """Er wird warm: die Welle steigt wie ein Thermometer (Max, 20.11.2026)."""
+    """Vorlauf ohne eigenes Zeichen (seit 2.73.0): nur Gruen blinkt langsam."""
     await _mit_drucker(hass, aioclient_mock, print_status="running",
                        stage="heatbed_preheating")
     await _betriebsart(hass, "Drucker")
-    bild = _takte(aioclient_mock)[-1]
-    assert _welle(bild) == ["gruen", "orange", "rot"], "die Welle muss steigen"
+    assert _takte(aioclient_mock)[-1] == {"gruen": "2000"}
     assert hass.states.get("sensor.signalsaeule_drucker").state == "heizt"
 
 
 async def test_drucker_kuehlt_als_welle_nach_unten(
     hass: HomeAssistant, aioclient_mock, schneller_selbsttest
 ) -> None:
-    """Und am Ende faellt dieselbe Welle: er macht nur noch zu."""
+    """Der Nachlauf am Ende: alle vier blinken weiter (Max, 26.12.2026)."""
     await _mit_drucker(hass, aioclient_mock, print_status="running",
                        stage="cooling", print_progress="100")
     await _betriebsart(hass, "Drucker")
-    bild = _takte(aioclient_mock)[-1]
-    assert _welle(bild) == ["rot", "orange", "gruen"], "die Welle muss fallen"
-    assert hass.states.get("sensor.signalsaeule_drucker").state == "kuehlt"
+    assert _takte(aioclient_mock)[-1] == {"gruen": "600", "orange": "600", "rot": "600", "hinweis": "600"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "endspurt"
 
 
 async def test_drucker_vermisst_im_wechsel(
     hass: HomeAssistant, aioclient_mock, schneller_selbsttest
 ) -> None:
-    """Bett antasten: gruen und orange im Gegentakt - es fahert hin und her."""
+    """Die Schritte des Vorlaufs, die Max einzeln sehen will: Gruen blinkt langsam, die Orangen sagen den Schritt."""
     await _mit_drucker(hass, aioclient_mock, print_status="running",
                        stage="auto_bed_leveling")
     await _betriebsart(hass, "Drucker")
-    bild = _takte(aioclient_mock)[-1]
-    assert set(bild) == {"gruen", "orange"}
-    assert bild["gruen"] == "700" and bild["orange"] == "700:350", bild
-    assert hass.states.get("sensor.signalsaeule_drucker").state == "vermisst"
+    assert _takte(aioclient_mock)[-1] == {"gruen": "2000", "orange": "2000", "hinweis": "2000"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "bett"
+
+    for stufe, lage, bild in (
+        ("changing_filament", "filament", {"gruen": "2000", "orange": "1"}),
+        ("calibrating_extrusion_flow", "fluss", {"gruen": "2000", "orange": "2000"}),
+        ("cleaning_nozzle_tip", "duese", {"gruen": "2000", "hinweis": "400"}),
+        ("sweeping_xy_mech_mode", "vibration", {"gruen": "2000", "orange": "400", "hinweis": "400:200"}),
+        ("print_calibration_lines", "linie", {"gruen": "1", "orange": "1500:0:150"}),
+        ("homing_toolhead", "vermisst", {"gruen": "2000"}),
+    ):
+        ab = len(_postpfade(aioclient_mock))
+        await _drucker_melden(hass, print_status="running", stage=stufe)
+        assert hass.states.get("sensor.signalsaeule_drucker").state == lage, stufe
+        assert _takte(aioclient_mock, ab)[-1] == bild, stufe
 
 
 async def test_drucker_material_blinkt_schnell(
     hass: HomeAssistant, aioclient_mock, schneller_selbsttest
 ) -> None:
-    """Filament laden: orange, schnell - Material laeuft durch."""
+    """Filament laden: Gruen blinkt langsam, Orange steht."""
     await _mit_drucker(hass, aioclient_mock, print_status="running",
                        stage="filament_loading")
     await _betriebsart(hass, "Drucker")
-    assert _takte(aioclient_mock)[-1] == {"orange": "400"}
-    assert hass.states.get("sensor.signalsaeule_drucker").state == "material"
+    assert _takte(aioclient_mock)[-1] == {"gruen": "2000", "orange": "1"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "filament"
 
 
 async def test_drucker_unbekannter_schritt_bleibt_orange(
     hass: HomeAssistant, aioclient_mock, schneller_selbsttest
 ) -> None:
-    """Sagt `stage` nichts Naeheres, steht orange still - und nichts blinkt."""
+    """Sagt `stage` nichts Naeheres, bleibt es beim Grundbild des Vorlaufs."""
     await _mit_drucker(hass, aioclient_mock, print_status="prepare",
                        stage="preparing_the_print")
     await _betriebsart(hass, "Drucker")
-    assert _takte(aioclient_mock)[-1] == {"orange": "1"}
+    assert _takte(aioclient_mock)[-1] == {"gruen": "2000"}
     assert hass.states.get("sensor.signalsaeule_drucker").state == "ruestet"
 
 
 async def test_drucker_restzeit_in_stunden(
     hass: HomeAssistant, aioclient_mock, schneller_selbsttest
 ) -> None:
-    """Die Restzeit kommt in Stunden - 0,5 h sind 30 Minuten, nicht fast fertig.
+    """Die Restzeit kommt in Stunden - und der Endspurt braucht Prozent UND Minuten.
 
-    Genau hier wuerde eine ungelesene Zahl jeden Druck fuer fertig halten:
-    0,5 ist kleiner als die fuenf Minuten der Endspurt-Schwelle.
+    Max, 26.12.2026: nicht nach Minuten allein (ein Fuenf-Minuten-Druck wuerde sofort blinken) und nicht nach
+    Prozent allein (ein langer Druck blinkte eine halbe Stunde).
     """
     await _mit_drucker(hass, aioclient_mock, print_status="running",
                        stage="printing", remaining_time="0.5")
@@ -2197,25 +2207,42 @@ async def test_drucker_restzeit_in_stunden(
     assert _takte(aioclient_mock)[-1] == {"gruen": "1"}
     assert hass.states.get("sensor.signalsaeule_drucker").attributes["rest_min"] == 30
 
-    # Drei Minuten sind der Endspurt - dasselbe Gruen, nur hektisch
+    # Drei Minuten uebrig, aber erst am Anfang (kurzer Druck): kein Endspurt
+    await _drucker_melden(hass, print_status="running", stage="printing",
+                          print_progress="20", remaining_time="0.05")
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "druckt"
+
+    # 98 %, aber noch eine halbe Stunde (langer Druck): der volle Balken, kein Blinken
     ab = len(_postpfade(aioclient_mock))
     await _drucker_melden(hass, print_status="running", stage="printing",
-                          remaining_time="0.05")
-    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "400"}
+                          print_progress="98", remaining_time="0.5")
+    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "1", "orange": "1", "rot": "1", "hinweis": "1"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "druckt"
+
+    # 98 % und drei Minuten: alle vier blinken
+    ab = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="running", stage="printing",
+                          print_progress="98", remaining_time="0.05")
+    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "600", "orange": "600", "rot": "600", "hinweis": "600"}
     assert hass.states.get("sensor.signalsaeule_drucker").state == "endspurt"
 
 
 async def test_drucker_fertig_wartet_auf_abholung(
     hass: HomeAssistant, aioclient_mock, schneller_selbsttest
 ) -> None:
-    """Fertig: gruen und Hinweis, beide stehend - und die Tuer quittiert es."""
+    """Fertig: das Licht laeuft von unten nach oben - bis die Tuer aufgeht, ohne Zeitgrenze."""
     await _mit_drucker(hass, aioclient_mock, print_status="running", stage="printing",
                        remaining_time="1")
     await _betriebsart(hass, "Drucker")
 
     ab = len(_postpfade(aioclient_mock))
     await _drucker_melden(hass, print_status="finish", stage="idle")
-    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "1", "hinweis": "1"}
+    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "1200:0:300", "orange": "1200:900:300", "rot": "1200:600:300", "hinweis": "1200:300:300"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "fertig"
+
+    # Auch nach Stunden laeuft es noch (bis 2.72.0 war nach einer Viertelstunde Schluss)
+    await _weiter(hass, 3 * 3600)
+    await _drucker_melden(hass, print_status="finish", stage="idle", print_progress="100")
     assert hass.states.get("sensor.signalsaeule_drucker").state == "fertig"
 
     # Tuer auf heisst: gesehen und geholt
@@ -2224,6 +2251,66 @@ async def test_drucker_fertig_wartet_auf_abholung(
     assert _bilder(aioclient_mock, ab)[-1] == {"hinweis"}
     st = hass.states.get("sensor.signalsaeule_drucker")
     assert st.state == "ruht" and st.attributes["abgeholt"] is True
+
+
+async def test_drucker_balken_waechst_mit_dem_fortschritt(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Im Druck sind die vier Lampen ein Balken: Orange ab 30 %, Rot ab 60 %, die obere Orange ab 90 %."""
+    await _mit_drucker(hass, aioclient_mock, print_status="running", stage="printing",
+                       print_progress="5", remaining_time="2")
+    await _betriebsart(hass, "Drucker")
+    assert _bilder(aioclient_mock)[-1] == {"gruen"}
+    for prozent, bild in ((29, None), (30, {"gruen", "orange"}), (59, None),
+                          (60, {"gruen", "orange", "rot"}), (89, None),
+                          (90, {"gruen", "orange", "rot", "hinweis"})):
+        ab = len(_postpfade(aioclient_mock))
+        await _drucker_melden(hass, print_status="running", stage="printing",
+                              print_progress=str(prozent), remaining_time="2")
+        if bild is None:
+            assert not _bilder(aioclient_mock, ab), f"bei {prozent} % darf sich nichts aendern"
+        else:
+            assert _bilder(aioclient_mock, ab)[-1] == bild, prozent
+        assert hass.states.get("sensor.signalsaeule_drucker").state == "druckt"
+
+
+async def test_drucker_abbruch_blinkt_rot_und_steht_dann(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Abbruch: nur Rot blinkt 60 s, dann steht es - bis die Tuer aufgeht."""
+    await _mit_drucker(hass, aioclient_mock, print_status="running", stage="printing",
+                       print_progress="40", remaining_time="1")
+    await _betriebsart(hass, "Drucker")
+
+    ab = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="failed", stage="idle")
+    assert _takte(aioclient_mock, ab)[-1] == {"rot": "500"}
+
+    ab = len(_postpfade(aioclient_mock))
+    await _weiter(hass, 65)
+    assert _takte(aioclient_mock, ab)[-1] == {"rot": "1"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "fehler"
+
+    ab = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="failed", stage="idle", door_open="on")
+    assert _bilder(aioclient_mock, ab)[-1] == {"hinweis"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "ruht"
+
+
+async def test_drucker_kalibrierung_ohne_druck(
+    hass: HomeAssistant, aioclient_mock, schneller_selbsttest
+) -> None:
+    """Eine Kalibrierung vom Drucker aus (Drucktyp "system"): eigenes Bild, und danach nichts zum Abholen."""
+    await _mit_drucker(hass, aioclient_mock, print_status="running", print_type="system",
+                       stage="auto_bed_leveling")
+    await _betriebsart(hass, "Drucker")
+    assert _takte(aioclient_mock)[-1] == {"gruen": "600:0:120", "orange": "1200", "hinweis": "1200:600"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "kalibrierung"
+
+    ab = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="finish", print_type="system", stage="idle")
+    assert _bilder(aioclient_mock, ab)[-1] == {"hinweis"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "ruht"
 
 
 async def test_drucker_gibt_keinen_ton(
@@ -2427,17 +2514,20 @@ async def test_drucker_nachlauf_ist_kuehlen(
 ) -> None:
     """Am Ende eines Drucks reinigt der Drucker die Kammerluft und kuehlt.
 
-    Am 20.11.2026 am laufenden Druck gesehen: bei 465/465 Schichten und
-    Restzeit null steht `stage` auf `purifying_chamber_air`. Das ist weder
-    Ruesten (dann fiele die Saeule auf den letzten Metern auf orange zurueck)
-    noch Endspurt, sondern der Nachlauf - und der hat sein eigenes Licht,
-    eine Welle nach unten (Max, 20.11.2026).
+    Am 20.11.2026 am laufenden Druck gesehen: bei 465/465 Schichten und Restzeit null steht `stage` auf
+    `purifying_chamber_air`. Seit 2.73.0 blinken dabei alle vier weiter wie im Endspurt (Max, 26.12.2026) -
+    am Anfang eines Drucks dagegen ist Kuehlen nur Vorlauf.
     """
     await _mit_drucker(hass, aioclient_mock, print_status="running",
                        stage="purifying_chamber_air", print_progress="100",
                        remaining_time="0.0", current_layer="465", total_layers="465")
     await _betriebsart(hass, "Drucker")
-    assert _welle(_takte(aioclient_mock)[-1]) == ["rot", "orange", "gruen"]
+    assert _takte(aioclient_mock)[-1] == {"gruen": "600", "orange": "600", "rot": "600", "hinweis": "600"}
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "endspurt"
+
+    ab = len(_postpfade(aioclient_mock))
+    await _drucker_melden(hass, print_status="running", stage="cooling_chamber", print_progress="0")
+    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "2000"}
     assert hass.states.get("sensor.signalsaeule_drucker").state == "kuehlt"
 
 
@@ -2453,20 +2543,20 @@ async def test_drucker_echter_druck_von_anfang_bis_abholen(
                        print_progress="82", remaining_time="0.416666666666667")
     await _betriebsart(hass, "Drucker")
     assert hass.states.get("sensor.signalsaeule_drucker").state == "druckt"
-    assert _bilder(aioclient_mock)[-1] == {"gruen"}
+    assert _bilder(aioclient_mock)[-1] == {"gruen", "orange", "rot"}
 
     ab = len(_postpfade(aioclient_mock))
     await _drucker_melden(hass, print_status="running", stage="purifying_chamber_air",
                           print_progress="100", remaining_time="0.0")
-    assert hass.states.get("sensor.signalsaeule_drucker").state == "kuehlt"
-    assert _welle(_takte(aioclient_mock, ab)[-1]) == ["rot", "orange", "gruen"]
+    assert hass.states.get("sensor.signalsaeule_drucker").state == "endspurt"
+    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "600", "orange": "600", "rot": "600", "hinweis": "600"}
 
     ab = len(_postpfade(aioclient_mock))
     await _drucker_melden(hass, print_status="finish", stage="idle",
                           print_progress="100", remaining_time="0.0")
     st = hass.states.get("sensor.signalsaeule_drucker")
     assert st.state == "fertig" and st.attributes["abgeholt"] is False
-    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "1", "hinweis": "1"}
+    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "1200:0:300", "orange": "1200:900:300", "rot": "1200:600:300", "hinweis": "1200:300:300"}
 
     # Und so ging es weiter: zwischen zwei Abfragen stand die Gehaeusetuer
     # offen - Max hatte das Teil geholt. Mehr braucht die Saeule nicht.
@@ -2484,7 +2574,7 @@ async def test_drucker_tuer_offen_beim_drucken(
     await _mit_drucker(hass, aioclient_mock, print_status="running", stage="printing",
                        print_progress="40", remaining_time="1.5")
     await _betriebsart(hass, "Drucker")
-    assert _bilder(aioclient_mock)[-1] == {"gruen"}
+    assert _bilder(aioclient_mock)[-1] == {"gruen", "orange"}
 
     ab = len(_postpfade(aioclient_mock))
     await _drucker_melden(hass, print_status="running", stage="printing",
@@ -2497,7 +2587,7 @@ async def test_drucker_tuer_offen_beim_drucken(
     ab = len(_postpfade(aioclient_mock))
     await _drucker_melden(hass, print_status="running", stage="printing",
                           print_progress="40", remaining_time="1.5", door_open="off")
-    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "1"}
+    assert _takte(aioclient_mock, ab)[-1] == {"gruen": "1", "orange": "1"}
     assert hass.states.get("sensor.signalsaeule_drucker").state == "druckt"
 
     # Und noch einmal auf: dasselbe Bild wieder
@@ -2524,19 +2614,21 @@ async def test_drucker_tuer_offen_ohne_druck_ist_still(
 
 
 async def test_drucker_jedes_bild_ist_eindeutig() -> None:
-    """Keine zwei Lagen duerfen gleich aussehen - sonst raet man.
+    """Jede Lage hat ein Bild, und keine zwei sehen gleich aus - ausser dem Grundbild des Vorlaufs.
 
-    Die Bildsprache soll man nicht lernen muessen, aber sie muss eindeutig
-    sein: Farben UND Takte zusammen genommen gibt es jedes Bild nur einmal.
+    Seit 2.73.0 teilen sich die Schritte ohne eigenes Zeichen (ruesten, heizen, antasten, Material, kuehlen)
+    ein Bild: Gruen blinkt langsam. Alles andere gibt es nur einmal.
     """
-    from custom_components.ha_wecker.drucker import DRUCKER_BILD, LAGE_ALLE
+    from custom_components.ha_wecker.drucker import DRUCKER_BILD, GRUND, LAGE_ALLE
 
     assert set(DRUCKER_BILD) == set(LAGE_ALLE), "jede Lage braucht ihr Bild"
     gesehen: dict[frozenset, str] = {}
     for lage, bild in DRUCKER_BILD.items():
+        assert bild, f"{lage} waere dunkel"
+        if bild == GRUND:
+            continue
         schluessel = frozenset(bild.items())
         assert schluessel not in gesehen, f"{lage} sieht aus wie {gesehen.get(schluessel)}"
-        assert bild, f"{lage} waere dunkel"
         gesehen[schluessel] = lage
 
 

@@ -240,7 +240,20 @@ def main() -> int:
         geholt.set()        # wer sie abholt, sehen wir hier nicht
     print(f"Biete an: {url}")
 
+    # Das runde Display zeigt das Update der Saeule an (Max, 26.12.2026) - wie es das bei der Box von selbst tut.
+    # Die Saeule kann es Home Assistant nicht sagen: eine halbe Sekunde nach dem Auftrag antwortet sie nicht mehr.
+    def anzeige(an: bool, ok: bool = True) -> None:
+        if "--schaltbox" in sys.argv:
+            return
+        ziel = os.environ.get("ANZEIGE_HOST", "192.168.1.114")
+        try:
+            urllib.request.urlopen(f"http://{ziel}/saeule/update?an={int(an)}&ok={int(ok)}", timeout=3).read()
+        except OSError:
+            pass                    # ohne Display geht das Update genauso
+
+    gelungen = False
     try:
+        anzeige(True)
         anfrage = urllib.request.Request(f"http://{host}/api/update?url={url}", method="POST", data=b"")
         with urllib.request.urlopen(anfrage, timeout=10) as a:
             print("Säule:", a.read().decode()[:100])
@@ -263,12 +276,14 @@ def main() -> int:
                 ist = z.get("version")
                 if ist == soll:
                     print(f"FERTIG nach {time.time() - start:.0f} s: {NAME} meldet {ist}, Startgrund {z.get('start_grund')!r}")
+                    gelungen = True
                     return 0
                 print(f"Neu gestartet, aber Fassung {ist} statt {soll}")
                 return 1
         print("Zeit abgelaufen - die Säule hat sich nicht mit der neuen Fassung gemeldet")
         return 1
     finally:
+        anzeige(False, gelungen)
         if server:
             server.shutdown()
         else:

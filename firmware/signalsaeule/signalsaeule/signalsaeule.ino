@@ -117,7 +117,7 @@
 #ifdef TEST_SPAETE_VERBINDUNG
 static const char* VERSION  = "1.28.0-test";
 #else
-static const char* VERSION  = "1.29.1";
+static const char* VERSION  = "1.30.0";
 #endif
 static const char* HOSTNAME = "signalsaeule";
 static const uint16_t SSE_PORT = 8081;
@@ -484,12 +484,13 @@ static bool manuell[ANZAHL];            // Wunsch in der Betriebsart "manuell"
 static const uint16_t TAKT_MAX_MS = 60000;
 static uint16_t manuellTakt[STUFEN];
 static uint16_t manuellVersatz[STUFEN];
+static uint16_t manuellAn[STUFEN];        // 1.30.0: so lange brennt die Lampe je Periode (0 = die halbe) - fuer Lauflicht und kurze Blitze
 static unsigned long manuellAb = 0;     // ab wann der manuelle Takt zaehlt
 
 // Jedes von Hand gestellte Bild loescht den Takt: wer eine Lampe einzeln
 // schaltet, will sie leuchten sehen und nicht blinken.
 static void manuellTaktAus() {
-  for (uint8_t s = 0; s < STUFEN; s++) manuellTakt[s] = manuellVersatz[s] = 0;
+  for (uint8_t s = 0; s < STUFEN; s++) manuellTakt[s] = manuellVersatz[s] = manuellAn[s] = 0;
 }
 static int8_t leuchteIndex(int nr) {
   for (uint8_t i = 0; i < ANZAHL; i++) if (LEUCHTEN[i].nr == nr) return (int8_t)i;
@@ -657,9 +658,9 @@ static bool takt(unsigned long periode) {
 
 // Derselbe Gedanke fuer die Betriebsart "manuell", mit eigenem Nullpunkt und
 // einem Versatz je Lampe. Periode 0 heisst dauerhaft an.
-static bool taktManuell(uint16_t periode, uint16_t versatz) {
+static bool taktManuell(uint16_t periode, uint16_t versatz, uint16_t an) {
   if (!periode) return true;
-  return ((millis() - manuellAb + versatz) % periode) < (periode / 2u);
+  return ((millis() - manuellAb + versatz) % periode) < (an ? an : periode / 2u);
 }
 
 // ------------------------------------------------------------- Testmodus
@@ -883,7 +884,7 @@ static void lampenStellen() {
 
   if (!autoModus) {
     for (uint8_t s = 0; s < STUFEN; s++)
-      setzen(s, manuell[s] && taktManuell(manuellTakt[s], manuellVersatz[s]));
+      setzen(s, manuell[s] && taktManuell(manuellTakt[s], manuellVersatz[s], manuellAn[s]));
     return;
   }
 
@@ -2064,10 +2065,11 @@ static void httpBedienen() {
     bool     wunsch[STUFEN];
     uint16_t takte[STUFEN];
     uint16_t versatz[STUFEN];
+    uint16_t anDauer[STUFEN];
     bool     bewegt = false;
     for (uint8_t i = 0; i < STUFEN; i++) {
       String w = argWert(ziel, LEUCHTEN[i].farbe);
-      takte[i] = versatz[i] = 0;
+      takte[i] = versatz[i] = anDauer[i] = 0;
       wunsch[i] = w.length() > 0 && w != "0";
       // "1" heisst dauerhaft an. Eine groessere Zahl ist eine Blinkperiode in
       // ms, und was nach einem Doppelpunkt steht, ist der Versatz in der
@@ -2076,10 +2078,15 @@ static void httpBedienen() {
         int dp = w.indexOf(':');
         long p = (dp < 0 ? w : w.substring(0, dp)).toInt();
         long v = (dp < 0) ? 0 : w.substring(dp + 1).toInt();
+        // Ein dritter Wert (1.30.0) ist die Brenndauer je Periode: "1200:900:300" brennt 300 ms von 1200 -
+        // vier Lampen so versetzt ergeben ein Lauflicht, "1500:0:150" einen kurzen Blitz.
+        int dp2 = (dp < 0) ? -1 : w.indexOf(':', dp + 1);
+        long a = (dp2 < 0) ? 0 : w.substring(dp2 + 1).toInt();
         if (p > 1) {
           if (p > TAKT_MAX_MS) p = TAKT_MAX_MS;
           takte[i] = (uint16_t)p;
           versatz[i] = (uint16_t)(v > 0 ? (v % p) : 0);
+          anDauer[i] = (uint16_t)(a > 0 && a < p ? a : 0);
           bewegt = true;
         }
       }
@@ -2088,7 +2095,7 @@ static void httpBedienen() {
     // stolpert die erste Periode mitten hinein.
     bool neuesMuster = false;
     for (uint8_t i = 0; i < STUFEN; i++)
-      if (takte[i] != manuellTakt[i] || versatz[i] != manuellVersatz[i]) neuesMuster = true;
+      if (takte[i] != manuellTakt[i] || versatz[i] != manuellVersatz[i] || anDauer[i] != manuellAn[i]) neuesMuster = true;
     // Ab hier keine Strings mehr: nur noch Zuweisungen unter der Sperre.
     noInterrupts();
     autoModus = false;
@@ -2097,6 +2104,7 @@ static void httpBedienen() {
       manuell[i] = wunsch[i];
       manuellTakt[i] = takte[i];
       manuellVersatz[i] = versatz[i];
+      manuellAn[i] = anDauer[i];
     }
     if (bewegt && neuesMuster) manuellAb = millis();
     interrupts();
@@ -2139,7 +2147,7 @@ static void httpBedienen() {
           autoModus = false;
               }
         manuell[i] = an;
-        if (i < STUFEN) { manuellTakt[i] = 0; manuellVersatz[i] = 0; }
+        if (i < STUFEN) { manuellTakt[i] = 0; manuellVersatz[i] = 0; manuellAn[i] = 0; }
         testAn = false;
       }
       sendeJson(c, 200, stateJson());

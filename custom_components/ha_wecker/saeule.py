@@ -297,10 +297,13 @@ class SaeuleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._bild_gewollt = dict(bild)
         if self.hinweis_halten:
             bild[FARBE_HINWEIS] = (0, 0)
-        werte = {
-            farbe: (f"{p}:{v}" if p and v else str(p) if p else "1")
-            for farbe, (p, v) in sorted(bild.items())
-        }
+        def wert(t: tuple[int, ...]) -> str:
+            p, v, an = (*t, 0, 0, 0)[:3]             # der dritte Wert ist die Brenndauer je Periode (Firmware 1.30.0)
+            if not p:
+                return "1"
+            return f"{p}:{v}:{an}" if an else (f"{p}:{v}" if v else str(p))
+
+        werte = {farbe: wert(tuple(t)) for farbe, t in sorted(bild.items())}
         await self._post("/api/stufen", werte)
 
     def _bild_am_geraet(self) -> dict[str, tuple[int, int]]:

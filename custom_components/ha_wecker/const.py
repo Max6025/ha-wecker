@@ -75,7 +75,7 @@ AMPEL_STEHT_MS = 1000            # so lange steht ein Vollbild beim Vorfahren
 # Betriebsart "Drucker" (siehe drucker.py)
 DRUCKER_VORLAUF_MS = 250         # je Lampe beim Selbsttest zur Eroeffnung
 DRUCKER_ENDSPURT_MIN = 5.0       # ab hier ist der Druck im Endspurt
-DRUCKER_ENDSPURT_PROZENT = 98    # ... oder ab diesem Fortschritt
+DRUCKER_ENDSPURT_PROZENT = 97    # ... und ab diesem Fortschritt (seit 2.73.0 beides zugleich)
 DRUCKER_FERTIG_MAX_S = 900       # so lange ruft die Saeule zum Abholen
 DRUCKER_WEG_MAX_S = 1800         # so lange gilt ein verschwundener Druck als Stoerung
 DRUCKER_FEUCHT_AB = 4           # Feuchtigkeitsindex des AMS, ab dem es im Attribut steht

@@ -114,6 +114,27 @@ gehen einmal kurz zusammen an und wieder aus, und danach steht das Bild. Ist
 das Teil abgeholt (die Lage faellt auf `ruht`), geht sie ebenso von selbst
 zurueck auf Auto - nur wenn sie von selbst gekommen ist; wer die Betriebsart
 von Hand gewaehlt hat, behaelt sie.
+
+**Seit 2.73.0 (26.12.2026) gilt Max' neues Lichtkonzept** - es ersetzt die Bilder oben, die Bewertung bleibt.
+Lampen von unten: Gruen, Orange, Rot, Hinweis (die obere Orange). Geschaltet wird ueber elektronische Relais:
+blinken darf alles, dimmen geht nicht.
+
+    Vorlauf (Grundbild)      Gruen blinkt langsam
+      Filamentwechsel        dazu Orange dauernd
+      Flussdynamik           dazu Orange blinkt langsam
+      Duese reinigen         dazu die obere Orange blinkt schnell
+      Vibrationskalibrierung dazu beide Orangen im schnellen Wechsel
+      Bettnivellierung       dazu beide Orangen gemeinsam langsam
+    Kalibrierlinie           Gruen dauernd, Orange blitzt kurz
+    Druck                    Balken von unten: Gruen, ab 30 % Orange, ab 60 % Rot, ab 90 % die obere Orange
+    Endspurt                 alle vier blinken (hoechstens 3 % und hoechstens 5 min uebrig) - laeuft durch den
+                             Nachlauf (Kammer reinigen, kuehlen) weiter
+    Fertig                   Lauflicht von unten nach oben, bis die Tuer aufgeht (keine Viertelstunden-Grenze mehr)
+    Abbruch/Fehler           nur Rot blinkt 60 s, danach Rot dauernd, bis die Tuer aufgeht oder ein Druck startet
+    Kalibrierung ohne Druck  Licht pendelt zwischen den beiden Orangen, Gruen blitzt mit (Drucktyp "system")
+
+Pause, Eingriff, offene Tuer, verschwunden und "ruht" sind geblieben, wie sie waren. Das Lauflicht und die kurzen
+Blitze brauchen die Brenndauer je Periode (dritter Wert in `/api/stufen`, Firmware der Saeule 1.30.0).
 """
 from __future__ import annotations
 
@@ -172,6 +193,7 @@ TK_HMS = "hms_errors"
 TK_TUER = "door_open"
 TK_FILAMENT = "extruder_filament_state"
 TK_FEUCHTE = "humidity_index"
+TK_DRUCKTYP = "print_type"
 
 # Ohne diese beiden ist keine Bewertung moeglich
 TK_PFLICHT = (TK_STATUS,)
@@ -191,6 +213,7 @@ TK_ALLE = (
     TK_TUER,
     TK_FILAMENT,
     TK_FEUCHTE,
+    TK_DRUCKTYP,
 )
 
 # --- Die Lagen -------------------------------------------------------------
@@ -209,6 +232,22 @@ LAGE_EINGRIFF = "eingriff"
 LAGE_FEHLER = "fehler"
 LAGE_WEG = "weg"
 LAGE_TUER = "tuer"
+# seit 2.73.0: die einzelnen Schritte des Vorlaufs, die Kalibrierlinie und die Kalibrierung ohne Druck
+LAGE_FILAMENT = "filament"
+LAGE_FLUSS = "fluss"
+LAGE_DUESE = "duese"
+LAGE_VIBRATION = "vibration"
+LAGE_BETT = "bett"
+LAGE_LINIE = "linie"
+LAGE_KALIBRIERUNG = "kalibrierung"
+
+FEHLER_BLINKT_S = 60            # so lange blinkt Rot nach einem Abbruch, danach steht es
+DRUCK_STUFEN = (30, 60, 90)     # ab diesen Prozenten kommen Orange, Rot und die obere Orange zum Balken dazu
+NACHLAUF_AB_PROZENT = 90        # kuehlen/reinigen ab hier ist der Nachlauf am Ende (vorher: Vorlauf)
+GRUND_MS = 2000                 # Gruen blinkt langsam: das Grundbild des Vorlaufs
+SCHNELL_MS = 400
+ENDSPURT_MS = 600
+LAUF_MS = 1200                  # ein Durchlauf des Lauflichts
 
 LAGE_ALLE = (
     LAGE_RUHT,
@@ -225,12 +264,19 @@ LAGE_ALLE = (
     LAGE_FEHLER,
     LAGE_WEG,
     LAGE_TUER,
+    LAGE_FILAMENT,
+    LAGE_FLUSS,
+    LAGE_DUESE,
+    LAGE_VIBRATION,
+    LAGE_BETT,
+    LAGE_LINIE,
+    LAGE_KALIBRIERUNG,
 )
 
 # Ein Bild ist je Lampe eine Periode und ein Versatz darin, beides in ms.
 # Periode 0 heisst dauerhaft an. Getaktet wird in der Saeule (Firmware
 # 1.15.0), hier steht nur, was sie tun soll.
-Bild = dict[str, tuple[int, int]]
+Bild = dict[str, tuple[int, ...]]     # (Periode, Versatz) oder (Periode, Versatz, Brenndauer) in ms
 
 
 def dauer(*farben: str) -> Bild:
@@ -253,6 +299,17 @@ def wechsel(periode: int, erst: str, dann: str) -> Bild:
     return {erst: (periode, 0), dann: (periode, periode // 2)}
 
 
+def blitz(periode: int, an: int, *farben: str) -> Bild:
+    """Diese Lampen blitzen kurz: `an` ms je Periode."""
+    return {farbe: (periode, 0, an) for farbe in farben}
+
+
+def lauflicht(periode: int, *farben: str) -> Bild:
+    """Ein Licht laeuft durch die Lampen, in der Reihenfolge der Farben: immer genau eine brennt."""
+    n = len(farben)
+    return {farbe: (periode, (-i * periode // n) % periode, periode // n) for i, farbe in enumerate(farben)}
+
+
 def welle(periode: int, *farben: str) -> Bild:
     """Eine Bewegung durch die Saeule, in der Reihenfolge der Farben.
 
@@ -272,38 +329,44 @@ def welle(periode: int, *farben: str) -> Bild:
 
 # Die Bilder. Jedes ist eindeutig, und keines muss man lernen - die vier
 # Regeln im Kopf dieser Datei geben sie her.
+GRUND: Bild = blinkt(GRUND_MS, FARBE_GRUEN)
+ALLE_VIER = (FARBE_GRUEN, FARBE_ORANGE, FARBE_ROT, FARBE_HINWEIS)
+
 DRUCKER_BILD: dict[str, Bild] = {
     # Nichts zu tun. Die Hinweisleuchte allein ist das Grundbild der Saeule.
     LAGE_RUHT: dauer(FARBE_HINWEIS),
-    # Er arbeitet vor, und `stage` sagt nicht, woran: orange, stehend.
-    LAGE_RUESTET: dauer(FARBE_ORANGE),
-    # Er wird warm: die Welle steigt wie ein Thermometer.
-    LAGE_HEIZT: welle(DRUCKER_WELLE_MS, FARBE_GRUEN, FARBE_ORANGE, FARBE_ROT),
-    # Er tastet das Bett ab und fahert hin und her - das Bild tut es auch.
-    LAGE_VERMISST: wechsel(DRUCKER_WECHSEL_MS, FARBE_GRUEN, FARBE_ORANGE),
-    # Material laeuft durch: orange, schnell.
-    LAGE_MATERIAL: blinkt(DRUCKER_EILIG_MS, FARBE_ORANGE),
-    # Es druckt.
+    # Vorlauf ohne eigenes Zeichen: Gruen blinkt langsam
+    LAGE_RUESTET: GRUND,
+    LAGE_HEIZT: GRUND,
+    LAGE_VERMISST: GRUND,
+    LAGE_MATERIAL: GRUND,
+    LAGE_KUEHLT: GRUND,
+    # Die Schritte des Vorlaufs, die Max einzeln sehen will
+    LAGE_FILAMENT: {**GRUND, **dauer(FARBE_ORANGE)},
+    LAGE_FLUSS: {**GRUND, **blinkt(GRUND_MS, FARBE_ORANGE)},
+    LAGE_DUESE: {**GRUND, **blinkt(SCHNELL_MS, FARBE_HINWEIS)},
+    LAGE_VIBRATION: {**GRUND, **wechsel(SCHNELL_MS, FARBE_ORANGE, FARBE_HINWEIS)},
+    LAGE_BETT: {**GRUND, **blinkt(GRUND_MS, FARBE_ORANGE, FARBE_HINWEIS)},
+    # Die Kalibrierlinie: es kommt schon Kunststoff, Gruen steht, Orange blitzt
+    LAGE_LINIE: {**dauer(FARBE_GRUEN), **blitz(1500, 150, FARBE_ORANGE)},
+    # Es druckt: hier steht nur der Anfang des Balkens, der Rest kommt in `_bild_fuer` nach Fortschritt dazu
     LAGE_DRUCKT: dauer(FARBE_GRUEN),
-    # Gleich fertig: dasselbe Gruen, nur hektisch.
-    LAGE_ENDSPURT: blinkt(DRUCKER_EILIG_MS, FARBE_GRUEN),
-    # Nachlauf: dieselbe Welle wie beim Heizen, nur abwaerts.
-    LAGE_KUEHLT: welle(DRUCKER_WELLE_MS, FARBE_ROT, FARBE_ORANGE, FARBE_GRUEN),
-    # Fertig, hol es: gruen (gut gegangen) und weiss (du bist dran).
-    LAGE_FERTIG: dauer(FARBE_GRUEN, FARBE_HINWEIS),
+    # Gleich fertig (und der Nachlauf danach): alle vier blinken
+    LAGE_ENDSPURT: blinkt(ENDSPURT_MS, *ALLE_VIER),
+    # Fertig: das Licht laeuft von unten nach oben, bis die Tuer aufgeht
+    LAGE_FERTIG: lauflicht(LAUF_MS, *ALLE_VIER),
     # Von Hand angehalten: es steht, und es steht an dir.
     LAGE_PAUSE: dauer(FARBE_ORANGE, FARBE_HINWEIS),
-    # Material fehlt: dieselben Farben wie die Pause, aber oben blinkt es -
-    # "komm jetzt" statt "es wartet".
+    # Material fehlt: oben blinkt es - "komm jetzt" statt "es wartet".
     LAGE_EINGRIFF: {**dauer(FARBE_ORANGE), **blinkt(DRUCKER_RUF_MS, FARBE_HINWEIS)},
-    # Gestoert: rot, blinkend. Nichts sonst brennt dabei.
+    # Gestoert: nur Rot blinkt (nach FEHLER_BLINKT_S steht es, siehe `_bild_fuer`)
     LAGE_FEHLER: blinkt(DRUCKER_FEHLER_MS, FARBE_ROT),
-    # Tuer offen beim Drucken: gruen bleibt stehen, weil der Druck laeuft, und
-    # rot blinkt hektisch dazu (Max, 20.11.2026).
+    # Tuer offen beim Drucken: gruen bleibt stehen, rot blinkt hektisch dazu (Max, 20.11.2026).
     LAGE_TUER: {**dauer(FARBE_GRUEN), **blinkt(DRUCKER_TUER_MS, FARBE_ROT)},
-    # Keine Auskunft: rot und weiss im langsamen Wechsel - unruhig, aber ohne
-    # Eile, so wie die Lage selbst.
+    # Keine Auskunft: rot und oben im langsamen Wechsel
     LAGE_WEG: wechsel(DRUCKER_STILL_MS, FARBE_ROT, FARBE_HINWEIS),
+    # Kalibrierung ohne Druck: das Licht pendelt zwischen den beiden Orangen, Gruen blitzt bei jedem Schlag mit
+    LAGE_KALIBRIERUNG: {**wechsel(LAUF_MS, FARBE_ORANGE, FARBE_HINWEIS), **blitz(LAUF_MS // 2, 120, FARBE_GRUEN)},
 }
 
 LAGE_TEXT: dict[str, str] = {
@@ -321,6 +384,13 @@ LAGE_TEXT: dict[str, str] = {
     LAGE_FEHLER: "Druck gestört",
     LAGE_WEG: "mitten im Druck verschwunden",
     LAGE_TUER: "Tür offen beim Drucken",
+    LAGE_FILAMENT: "Filamentwechsel",
+    LAGE_FLUSS: "Flussdynamik",
+    LAGE_DUESE: "Düse wird gereinigt",
+    LAGE_VIBRATION: "Vibrationskalibrierung",
+    LAGE_BETT: "Bettnivellierung",
+    LAGE_LINIE: "Kalibrierlinie",
+    LAGE_KALIBRIERUNG: "Kalibrierung",
 }
 
 # Bei diesen Lagen ist ein Druck unterwegs - verschwindet der Drucker dabei,
@@ -336,6 +406,13 @@ LAGE_IM_LAUF = (
     LAGE_PAUSE,
     LAGE_EINGRIFF,
     LAGE_TUER,
+    LAGE_FILAMENT,
+    LAGE_FLUSS,
+    LAGE_DUESE,
+    LAGE_VIBRATION,
+    LAGE_BETT,
+    LAGE_LINIE,
+    LAGE_KALIBRIERUNG,
 )
 
 # --- Wie aus den Begriffen des Druckers eine Lage wird ---------------------
@@ -435,6 +512,15 @@ STUFE_VERMESSEN_ANFANG = (
     "active_arc",
 )
 
+# Seit 2.73.0 einzeln (vor den Gruppen oben geprueft): was Max im Vorlauf je fuer sich sehen will
+STUFE_LINIE_ANFANG = ("print_calibration",)
+STUFE_BETT_ANFANG = ("bed_level", "auto_bed_level", "scanning_bed")
+STUFE_VIBRATION_ANFANG = ("sweeping", "vibration", "motor_noise", "calibrating_motor_noise")
+STUFE_FLUSS_ANFANG = ("calibrating_extrusion",)
+STUFE_DUESE_ANFANG = ("cleaning",)
+STUFE_FILAMENT_ANFANG = ("filament", "changing_filament", "feeding", "cutting", "retract", "purg", "pre_extrusion", "extrud")
+DRUCKTYP_KALIBRIERUNG = "system"
+
 # Warm werden
 STUFE_HEIZEN_ANFANG = (
     "heat",
@@ -506,6 +592,11 @@ class Druckermodus:
         # auch von selbst wieder, sobald das Teil abgeholt ist.
         self.von_selbst = False
         self._lage_vorher: str | None = None
+        self._fehler_seit: Any = None    # wann der Druck abgebrochen ist (Rot blinkt nur FEHLER_BLINKT_S lang)
+        self._fehler_quittiert = False   # die Tuer ging danach auf
+        self._fehler_tuer_war_zu = True
+        self._fehler_timer: Any = None
+        self._fehler_fest = False        # die Blinkzeit ist um
 
     # --- Die Entitaeten des Druckers ----------------------------------
 
@@ -591,6 +682,8 @@ class Druckermodus:
             return LAGE_WEG if self._im_lauf_verschwunden() else LAGE_RUHT
 
         # Ein Maschinenproblem: der Druck ist hin oder haengt an der Technik
+        if status == STATUS_FEHLER and self._fehler_quittiert:
+            return LAGE_RUHT                         # die Tuer war auf: gesehen
         if status == STATUS_FEHLER or stufe in STUFE_FEHLER:
             return LAGE_FEHLER
         if self._ja(TK_DRUCKFEHLER):
@@ -612,7 +705,8 @@ class Druckermodus:
 
         # Fertig - aber nur, solange das Teil noch keiner geholt hat
         if status == STATUS_FERTIG:
-            return LAGE_RUHT if self._abgeholt else LAGE_FERTIG
+            # nach einer Kalibrierung liegt nichts zum Abholen auf dem Bett
+            return LAGE_RUHT if self._abgeholt or self._kalibrierung() else LAGE_FERTIG
 
         if status == STATUS_LAEUFT:
             # Die offene Tuer geht vor allem anderen, was der Lauf zu melden
@@ -620,6 +714,8 @@ class Druckermodus:
             # und bei einem geschlossenen Drucker auch Temperatur.
             if self._ja(TK_TUER):
                 return LAGE_TUER
+            if self._kalibrierung():
+                return LAGE_KALIBRIERUNG
             schritt = self._arbeitsschritt(stufe)
             # Der Nachlauf geht vor dem Endspurt, und der Endspurt vor allen
             # anderen Arbeitsschritten. Sonst wird aus dem Zumachen am Ende
@@ -627,7 +723,9 @@ class Druckermodus:
             # auf orange zurueck - am 20.11.2026 am laufenden Druck gesehen:
             # stage `purifying_chamber_air` bei 465/465 Schichten.
             if schritt == LAGE_KUEHLT:
-                return LAGE_KUEHLT
+                # Am Ende des Drucks blinken alle vier durch den Nachlauf weiter (Max, 26.12.2026); davor ist es Vorlauf
+                fortschritt = zahl(self._wert(TK_FORTSCHRITT))
+                return LAGE_ENDSPURT if fortschritt is not None and fortschritt >= NACHLAUF_AB_PROZENT else LAGE_KUEHLT
             if self._endspurt():
                 return LAGE_ENDSPURT
             if schritt is not None:
@@ -635,6 +733,8 @@ class Druckermodus:
             return LAGE_DRUCKT
 
         if status in STATUS_RUESTET:
+            if self._kalibrierung():
+                return LAGE_KALIBRIERUNG
             return self._arbeitsschritt(stufe) or LAGE_RUESTET
         schritt = self._arbeitsschritt(stufe)
         if schritt is not None:
@@ -654,6 +754,18 @@ class Druckermodus:
             return None
         if stufe.startswith(STUFE_KUEHLEN_ANFANG):
             return LAGE_KUEHLT
+        if stufe.startswith(STUFE_LINIE_ANFANG):
+            return LAGE_LINIE
+        if stufe.startswith(STUFE_BETT_ANFANG):
+            return LAGE_BETT
+        if stufe.startswith(STUFE_VIBRATION_ANFANG):
+            return LAGE_VIBRATION
+        if stufe.startswith(STUFE_FLUSS_ANFANG):
+            return LAGE_FLUSS
+        if stufe.startswith(STUFE_DUESE_ANFANG):
+            return LAGE_DUESE
+        if stufe.startswith(STUFE_FILAMENT_ANFANG):
+            return LAGE_FILAMENT
         if stufe.startswith(STUFE_MATERIAL_ANFANG):
             return LAGE_MATERIAL
         if stufe.startswith(STUFE_VERMESSEN_ANFANG):
@@ -664,6 +776,10 @@ class Druckermodus:
             return LAGE_RUESTET
         return None
 
+    def _kalibrierung(self) -> bool:
+        """Eine Kalibrierung ohne Druckauftrag (am Drucker gestartet): der Drucktyp heisst dann "system"."""
+        return (self._wert(TK_DRUCKTYP) or "").lower() == DRUCKTYP_KALIBRIERUNG
+
     def _endspurt(self) -> bool:
         """Ist der Druck so weit, dass es sich lohnt, hochzugehen?
 
@@ -673,11 +789,13 @@ class Druckermodus:
         Glaubwuerdig ist sie nur ueber null; was danach kommt (die Kammerluft
         wird gereinigt), faengt der Fortschritt.
         """
+        # Seit 2.73.0 beides zugleich (Max: bei einem Fuenf-Minuten-Druck soll nicht gleich alles blinken, bei einem
+        # langen nicht eine halbe Stunde): hoechstens 3 % uebrig UND hoechstens fuenf Minuten.
         fortschritt = zahl(self._wert(TK_FORTSCHRITT))
-        if fortschritt is not None and fortschritt >= DRUCKER_ENDSPURT_PROZENT:
-            return True
+        if fortschritt is None or fortschritt < DRUCKER_ENDSPURT_PROZENT:
+            return False
         rest = self.rest_min
-        return rest is not None and 0 < rest <= DRUCKER_ENDSPURT_MIN
+        return rest is None or rest <= DRUCKER_ENDSPURT_MIN
 
     def _im_lauf_verschwunden(self) -> bool:
         """War der Drucker gerade noch mitten in einem Druck?"""
@@ -701,6 +819,29 @@ class Druckermodus:
         if status in (STATUS_LAEUFT, STATUS_PAUSE) or status in STATUS_RUESTET:
             self._lauf_seit = jetzt
 
+        # Abbruch: Zeitpunkt merken (danach steht Rot statt zu blinken), eine Tueroeffnung quittiert ihn
+        if status == STATUS_FEHLER:
+            auf = self._ja(TK_TUER)
+            if self._fehler_seit is None:
+                self._fehler_seit = jetzt
+                self._fehler_quittiert = False
+                self._fehler_fest = False
+                self._fehler_tuer_war_zu = auf is not True
+                if self._fehler_timer:
+                    self._fehler_timer()
+                self._fehler_timer = async_call_later(self.hass, FEHLER_BLINKT_S + 1, self._fehler_steht)
+            if auf and self._fehler_tuer_war_zu:
+                self._fehler_quittiert = True
+            if auf is False:
+                self._fehler_tuer_war_zu = True
+        else:
+            self._fehler_seit = None
+            self._fehler_quittiert = False
+            self._fehler_fest = False
+            if self._fehler_timer:
+                self._fehler_timer()
+                self._fehler_timer = None
+
         # Die Tuer: eine Oeffnung quittiert das fertige Teil. Nur die
         # Oeffnung, nicht der offene Zustand - sonst gilt eine Tuer, die
         # ohnehin offen stand, schon als Abholung.
@@ -715,11 +856,7 @@ class Druckermodus:
                 _LOGGER.debug("Betriebsart Drucker: Tuer auf - Teil gilt als geholt")
             if tuer_auf is False:
                 self._tuer_war_zu = True
-            if (
-                not self._abgeholt
-                and (jetzt - self._fertig_seit).total_seconds() > DRUCKER_FERTIG_MAX_S
-            ):
-                self._abgeholt = True
+            # (bis 2.72.0 endete das Rufen nach einer Viertelstunde - jetzt laeuft das Lauflicht, bis die Tuer aufgeht)
         else:
             self._fertig_seit = None
             self._abgeholt = False
@@ -860,6 +997,10 @@ class Druckermodus:
         if self._weg_timer is not None:
             self._weg_timer()
             self._weg_timer = None
+        if self._fehler_timer is not None:
+            self._fehler_timer()
+            self._fehler_timer = None
+            self._fehler_seit = None                 # beim naechsten Einschalten zaehlt die Blinkzeit neu
 
     @callback
     def _saeule_gemeldet(self) -> None:
@@ -958,8 +1099,21 @@ class Druckermodus:
 
     # --- Das Bild stellen ---------------------------------------------
 
+    @callback
+    def _fehler_steht(self, _jetzt: Any = None) -> None:
+        self._fehler_timer = None
+        self._fehler_fest = True                     # die Blinkzeit ist um: Rot steht
+        self.hass.async_create_task(self.async_nachziehen())
+
     def _bild_fuer(self, lage: str) -> tuple[Bild, str]:
         bild = DRUCKER_BILD.get(lage, {})
+        if lage == LAGE_DRUCKT:
+            # der Balken waechst mit dem Fortschritt von unten nach oben
+            fortschritt = zahl(self._wert(TK_FORTSCHRITT)) or 0
+            dazu = [f for f, ab in zip(ALLE_VIER[1:], DRUCK_STUFEN) if fortschritt >= ab]
+            bild = dauer(FARBE_GRUEN, *dazu)
+        elif lage == LAGE_FEHLER and self._fehler_fest:
+            bild = dauer(FARBE_ROT)
         for farbe in bild:
             if self.saeule.nummer_farbe(farbe) is None:
                 raise UpdateFailed(
