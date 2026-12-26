@@ -109,6 +109,10 @@ VORGABE: dict[str, Any] = {
     # der Lichtautomatik. Der Knopf setzt beides fuer "chill_pause_s" aus (Arbeitslicht an, Hauptlicht statt
     # Abendszene); ein zweiter Druck oder das Ende der Zeit bringt es zurueck.
     "chill_pause_s": 300,
+    # Wandtaster am Abend (26.12.2026): Max kam ins dunkle Zimmer, drueckte den Wandtaster - das Hauptlicht ging an
+    # und sofort wieder aus (Abendmodus), "ich sehe ja nichts". Er waehlte: der Wandtaster setzt den Abendmodus
+    # fuer diese Zeit aus, es gibt so lange normales Licht, erst danach uebernimmt die Bettlampe.
+    "wand_pause_s": 180,
     # Hauptschalter aus am Abend (Max am 17.12.2026): Schreibtisch, Saeule ("abend_aus") und Hauptlicht aus, die
     # Bettlampe bleibt als ruhiges, warmes Licht auf "nachtlicht_hell" an - keine Szene. Der PC faehrt erst nach
     # "nacht_pc_frist_s" herunter, ohne vorher in den Standby zu gehen. Am Starttaster danach: kurz = Bettlampe
@@ -151,7 +155,7 @@ EINSTELLBAR: dict[str, Any] = {
     "abfahrt_vor_s": (int, 600, 43200), "abfahrt_unten": (int, 1, 99),
     "wecker_vor_s": (int, 0, 3600), "nacht_ablauf": bool, "nachtlicht_hell": (int, 1, 100), "nacht_pc_frist_s": (int, 0, 1800),
     "farbe_nachtlicht": FARBE, "nachtlicht_led": (int, 2, 100),
-    "chill_pause_s": (int, 30, 3600), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
+    "chill_pause_s": (int, 30, 3600), "wand_pause_s": (int, 0, 1800), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
     "farbe_automatik2": FARBE, "farbe_arbeit": FARBE, "farbe_erinnerung": FARBE, "farbe_wecker": FARBE_WECKER,
     "bild_arbeit": BILDER, "bild_automatik": BILDER + ("verlauf",), "bild_erinnerung": BILDER, "bild_hinweis": BILDER,
@@ -1133,6 +1137,7 @@ class Zimmer:
         an = [e for e in dosen if (st := self.hass.states.get(e)) is not None and st.state == "on"]
         self.wand_weg = [] if self.demo else an
         self._wand_um = 0.0
+        self._spaeter_weg("wand_pause")              # eine laufende Wandtaster-Pause ist damit erledigt
         self._merken()
         self._notiz("Wandtaster: alles aus" + (" (Demo: Dosen bleiben)" if self.demo else ""))
         if self.wand_weg:
@@ -1141,13 +1146,28 @@ class Zimmer:
 
     def _wand_zurueck(self) -> None:
         dosen, self.wand_weg = self.wand_weg or [], None
-        if self._abend_gilt():
+        abend = self._abend_gilt()
+        if abend:
             dosen = [e for e in dosen if e not in (self.cfg.get("abend_aus") or [])]   # die bleiben am Abend aus
         self._merken()
         self._notiz("Wandtaster: wieder zurueck")
         if dosen and not self.demo:
             self._ruf("switch", "turn_on", {"entity_id": dosen})
-        self._abend_beginnen("nach dem Wandtaster")
+        if abend and self.cfg["wand_pause_s"] > 0:
+            self._wand_pause()
+        else:
+            self._abend_beginnen("nach dem Wandtaster")
+
+    def _wand_pause(self) -> None:
+        """Am Abend per Wandtaster eingeschaltet: erst einmal normales Licht, der Abendmodus wartet."""
+        dauer = self.cfg["wand_pause_s"]
+        self._notiz(f"Wandtaster am Abend: {dauer} s normales Licht, dann Abendmodus")
+        self._spaeter("wand_pause", dauer, self._wand_pause_ende)
+
+    def _wand_pause_ende(self) -> None:
+        if self.licht_an and not self.abend:
+            self._abend_beginnen("nach dem Wandtaster")
+            self._neu()
 
     # --- der Abend
 
@@ -1158,7 +1178,7 @@ class Zimmer:
         man am PC ist oder nicht") - am Abend ersetzt er das Hauptlicht, wann immer es mit Automatik anginge."""
         return (self._tut_was() and self.abend_zeit and self.haupt and not self.sperre and self.automatik
                 and not self.chill_pause and not self._ist("arbeitslicht") and "abend_vor" not in self._zeitgeber
-                and not self._ist("klingelt") and self.wand_weg is None)
+                and not self._ist("klingelt") and self.wand_weg is None and "wand_pause" not in self._zeitgeber)
 
     def _abend_beginnen(self, anlass: str) -> None:
         if not self._abend_gilt():
@@ -1266,6 +1286,9 @@ class Zimmer:
     def _abend_einschalten(self) -> None:
         """Das Licht ging am Abend mit Automatik an, ohne dass der Abendmodus lief: er ersetzt es."""
         if self.licht_an and not self.abend and self.wand_weg is None:
+            if _jetzt() - self._wand_um < WAND_FRIST_S and self.cfg["wand_pause_s"] > 0 and self._abend_gilt():
+                self._wand_pause()                   # am Wandtaster eingeschaltet: erst normales Licht
+                return
             self._abend_beginnen("Licht eingeschaltet")
 
     @callback

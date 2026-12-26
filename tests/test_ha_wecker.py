@@ -5024,6 +5024,39 @@ async def test_zimmer_wandtaster_alles_aus_und_zurueck(hass: HomeAssistant, aioc
     assert _nur(rufe, "switch.turn_on") == [{"entity_id": ["switch.tisch"]}]
 
 
+async def test_zimmer_wandtaster_am_abend_gibt_erst_normales_licht(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """26.12.2026: am Abend war per Wandtaster alles aus. Der naechste Druck schaltet das Hauptlicht ein - es bleibt
+    drei Minuten an (kein sofortiges Aus durch den Abendmodus), erst danach uebernimmt die Bettlampe."""
+    from pytest_homeassistant_custom_component.common import async_mock_service
+    from custom_components.ha_wecker import zimmer as zimmer_modul
+
+    monkeypatch.setattr(zimmer_modul, "_stunde", lambda: 22.0)
+    monkeypatch.setitem(ZIMMER_CFG, "wandtaster", ["event.wand"])
+    monkeypatch.setitem(ZIMMER_CFG, "wand_geraete", ["switch.tisch"])
+    hass.states.async_set("switch.tisch", "on")
+    hass.states.async_set("event.wand", "unknown")
+    for d in ("turn_on", "turn_off"):
+        async_mock_service(hass, "switch", d)
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=50)
+    hass.states.async_set("switch.automatik", "on")
+    await hass.async_block_till_done()
+    zimmer.abend = False
+    zimmer.wand_weg = ["switch.tisch"]               # vorher: am Wandtaster alles aus
+    hass.states.async_set("light.haupt", "off")
+    await hass.async_block_till_done()
+    rufe.clear()
+    hass.states.async_set("event.wand", "2026-12-26T21:00:00.000+00:00", {"event_type": "single_push"})
+    hass.states.async_set("light.haupt", "on", {"brightness": 128})
+    await hass.async_block_till_done()
+    await _weiter(hass, 60)
+    zimmer._abend_minute()  # noqa: SLF001
+    await hass.async_block_till_done()
+    assert zimmer.wand_weg is None and not zimmer.abend
+    assert _nur(rufe, "light.turn_off") == [], "das Hauptlicht bleibt erst einmal an"
+    await _weiter(hass, 200)
+    assert zimmer.abend and _nur(rufe, "light.turn_off") == [{"entity_id": "light.haupt"}]
+
+
 async def test_zimmer_abend(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     """Ab 21 Uhr in der gemuetlichen Stufe: Hauptlicht aus, Bettlampe Abendszene, Saeulen-Dose aus."""
     from pytest_homeassistant_custom_component.common import async_mock_service
@@ -5096,15 +5129,17 @@ async def test_zimmer_abend(hass: HomeAssistant, aioclient_mock, monkeypatch) ->
     hass.states.async_set("switch.tisch", "off")
     await hass.async_block_till_done()
     assert zimmer._bett_modus() == "aus"  # noqa: SLF001
-    # noch einmal: zurueck - und gleich wieder Abend, die Saeule bleibt aus
+    # noch einmal: zurueck - erst normales Licht (seit 2.72.0), nach der Pause wieder Abend; die Saeule bleibt aus
     rufe.clear()
     uhr.vor(10) if hasattr(uhr, "vor") else None
     hass.states.async_set("event.wand", "2026-12-16T21:20:00.000+00:00", {"event_type": "single_push"})
     hass.states.async_set("light.haupt", "on", {"brightness": 128})
     await hass.async_block_till_done()
-    assert zimmer.wand_weg is None and zimmer.abend
+    assert zimmer.wand_weg is None and not zimmer.abend
     assert _nur(rufe, "switch.turn_on") == [{"entity_id": ["switch.tisch"]}]
-    assert {"entity_id": "light.haupt"} in _nur(rufe, "light.turn_off")
+    assert {"entity_id": "light.haupt"} not in _nur(rufe, "light.turn_off")
+    await _weiter(hass, 200)
+    assert zimmer.abend and {"entity_id": "light.haupt"} in _nur(rufe, "light.turn_off")
 
 
 async def test_zimmer_hauptschalter_und_not_aus(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
