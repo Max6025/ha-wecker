@@ -131,7 +131,7 @@ blinken darf alles, dimmen geht nicht.
                              Nachlauf (Kammer reinigen, kuehlen) weiter
     Fertig                   Lauflicht von unten nach oben, bis die Tuer aufgeht (keine Viertelstunden-Grenze mehr)
     Abbruch/Fehler           nur Rot blinkt 60 s, danach Rot dauernd, bis die Tuer aufgeht oder ein Druck startet
-    Kalibrierung ohne Druck  Licht pendelt zwischen den beiden Orangen, Gruen blitzt mit (Drucktyp "system")
+    Kalibrierung ohne Druck  Licht pendelt zwischen den beiden Orangen, Rot blitzt mit (Drucktyp "system")
 
 Pause, Eingriff, offene Tuer, verschwunden und "ruht" sind geblieben, wie sie waren. Das Lauflicht und die kurzen
 Blitze brauchen die Brenndauer je Periode (dritter Wert in `/api/stufen`, Firmware der Saeule 1.30.0).
@@ -365,8 +365,9 @@ DRUCKER_BILD: dict[str, Bild] = {
     LAGE_TUER: {**dauer(FARBE_GRUEN), **blinkt(DRUCKER_TUER_MS, FARBE_ROT)},
     # Keine Auskunft: rot und oben im langsamen Wechsel
     LAGE_WEG: wechsel(DRUCKER_STILL_MS, FARBE_ROT, FARBE_HINWEIS),
-    # Kalibrierung ohne Druck: das Licht pendelt zwischen den beiden Orangen, Gruen blitzt bei jedem Schlag mit
-    LAGE_KALIBRIERUNG: {**wechsel(LAUF_MS, FARBE_ORANGE, FARBE_HINWEIS), **blitz(LAUF_MS // 2, 120, FARBE_GRUEN)},
+    # Kalibrierung ohne Druck: das Licht pendelt zwischen den beiden Orangen, Rot blitzt bei jedem Schlag mit
+    # (seit 2.73.1 Rot statt Gruen, Max am 26.12.2026)
+    LAGE_KALIBRIERUNG: {**wechsel(LAUF_MS, FARBE_ORANGE, FARBE_HINWEIS), **blitz(LAUF_MS // 2, 120, FARBE_ROT)},
 }
 
 LAGE_TEXT: dict[str, str] = {

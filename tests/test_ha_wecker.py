@@ -2304,7 +2304,7 @@ async def test_drucker_kalibrierung_ohne_druck(
     await _mit_drucker(hass, aioclient_mock, print_status="running", print_type="system",
                        stage="auto_bed_leveling")
     await _betriebsart(hass, "Drucker")
-    assert _takte(aioclient_mock)[-1] == {"gruen": "600:0:120", "orange": "1200", "hinweis": "1200:600"}
+    assert _takte(aioclient_mock)[-1] == {"rot": "600:0:120", "orange": "1200", "hinweis": "1200:600"}
     assert hass.states.get("sensor.signalsaeule_drucker").state == "kalibrierung"
 
     ab = len(_postpfade(aioclient_mock))
