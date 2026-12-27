@@ -4673,6 +4673,7 @@ async def _zimmer(hass, aioclient_mock, monkeypatch, aktiv=True, licht=None, **k
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     zimmer = hass.data[DOMAIN][entry.entry_id].zimmer
+    zimmer.cfg["bett_dimm_s"] = 0                     # die Rampe der Bettlampe prueft ihr eigener Test
     if aktiv:
         await zimmer.async_aktiv(True)
         await hass.async_block_till_done()
@@ -5063,6 +5064,38 @@ async def test_zimmer_dimmen_nimmt_die_bettlampe_mit(hass: HomeAssistant, aiocli
     assert _nur(rufe, "shelly.command")[-1]["params"]["brightness"] == 40
     assert _nur(rufe, "light.turn_on")[-1] == {"entity_id": "light.bett", "brightness_pct": 40}
     assert zimmer.bett_stand == "lava:40"
+
+
+async def test_zimmer_bettlampe_dimmt_hin_statt_zu_springen(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Brennt die Bettlampe schon, faehrt eine neue Helligkeit in Schritten hin (Max am 27.12.2026)."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=60)
+    zimmer.cfg["bett_dimm_s"], zimmer.cfg["bett_takt_s"] = 0.2, 0.05
+    hass.states.async_set("light.bett", "on", {"brightness": 153})          # 60 %
+    rufe.clear()
+    zimmer._bett_stellen("light.bett", 20, effect="Sky")
+    await asyncio.sleep(0.4)
+    await hass.async_block_till_done()
+    weg = [d for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.bett"]
+    werte = [d["brightness_pct"] for d in weg]
+    assert werte == [50, 40, 30, 20]                                         # vier Schritte hinunter, keiner ueber 60
+    assert weg[0].get("effect") == "Sky" and all("effect" not in d for d in weg[1:])
+    # Kommt unterwegs etwas Neues, hoert die alte Rampe auf und die neue faehrt vom Stand der Lampe
+    rufe.clear()
+    hass.states.async_set("light.bett", "on", {"brightness": 51})           # 20 %
+    zimmer._bett_stellen("light.bett", 80)
+    await asyncio.sleep(0.07)
+    hass.states.async_set("light.bett", "on", {"brightness": 89})           # 35 %
+    zimmer._bett_stellen("light.bett", 5)
+    await asyncio.sleep(0.4)
+    await hass.async_block_till_done()
+    werte = [d["brightness_pct"] for d in _nur(rufe, "light.turn_on") if d["entity_id"] == "light.bett"]
+    assert werte[-1] == 5 and 80 not in werte
+    # War sie aus, geht sie gleich mit dem Zielwert an
+    rufe.clear()
+    hass.states.async_set("light.bett", "off")
+    zimmer._bett_stellen("light.bett", 40)
+    await hass.async_block_till_done()
+    assert _nur(rufe, "light.turn_on") == [{"entity_id": "light.bett", "brightness_pct": 40}]
 
 
 async def test_zimmer_demo_laesst_pc_und_schreibtisch(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:

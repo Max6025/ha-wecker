@@ -62,6 +62,7 @@ VORGABE: dict[str, Any] = {
     "dimm_rate": 9.9,           # Prozent je Sekunde
     "dimm_halt_s": 0.5,         # kuerzeste Uebergangszeit, die der Dimmer annimmt
     "bett_takt_s": 0.15,        # so oft bekommt die Bettlampe beim Dimmen einen neuen Wert
+    "bett_dimm_s": 2.0,         # so lange dimmt sie zu einer neuen Helligkeit hin (0 = springen), siehe _bett_stellen
     # Bettlampe
     "szene_lava": "ZDP Trio", "szene_abfahrt": "Uranus", "szene_wolken": "Sky", "szene_nacht": "Starry Sky",
     "warmweiss_k": 2700, "wecker_hell": 80, "nach_wecker_hell": 50, "start_hell": 10, "wolken_hell": 1,
@@ -143,6 +144,7 @@ VORGABE: dict[str, Any] = {
 # Name -> (Art, kleinster, groesster Wert) bzw. die erlaubten Worte
 EINSTELLBAR: dict[str, Any] = {
     "lang_s": (float, 0.3, 2.0), "doppel_s": (float, 0.2, 1.0), "dimm_rate": (float, 3.0, 40.0),
+    "bett_dimm_s": (float, 0.0, 10.0),
     "szene_lava": str, "szene_abfahrt": str, "szene_wolken": str, "szene_nacht": str,
     "abend": bool, "abend_ab": (int, 0, 23), "abend_bis": (int, 0, 23), "szene_abend": str, "abend_hell": (int, 1, 100),
     "warmweiss_k": (int, 2000, 6500), "wecker_hell": (int, 1, 100), "nach_wecker_hell": (int, 1, 100),
@@ -263,6 +265,7 @@ class Zimmer:
         self._sperre_aus_um: float | None = None
         self._bett_hell = 0
         self._bett_ruhe_bis = 0.0
+        self._bett_rampe_nr = 0                      # zaehlt jede Stellung der Bettlampe; eine aeltere Rampe hoert auf
         self._vorschau = False                  # eine Szene wird gerade zur Probe gezeigt
         self._zeitgeber: dict[str, CALLBACK_TYPE] = {}
         self._ab: list[CALLBACK_TYPE] = []
@@ -1033,6 +1036,7 @@ class Zimmer:
             return max(1, min(100, round(von + (rate if hoch else -rate) * (t - ab))))
 
         self._dimmt = True
+        self._bett_rampe_nr += 1                     # am Taster wird gedimmt: eine laufende Rampe hoert auf
         bett = self._bett_folgt()
         ab = _jetzt()
         self._notiz(f"dimmen {'heller' if hoch else 'dunkler'} von {von} %")
@@ -1652,32 +1656,64 @@ class Zimmer:
         # Den Stand zuerst merken: geht die Lampe gleich aus, war das von hier und nicht von Hand
         self.bett_stand = stand_neu
         self._merken()
+        self._bett_rampe_nr += 1                     # was jetzt kommt, gilt - eine laufende Rampe hoert auf
         c = self.cfg
         if modus == "aus":
             self._ruf("light", "turn_off", {"entity_id": lampe})
         elif modus == "nachtlicht":
-            self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["warmweiss_k"],
-                                           "brightness_pct": c["nachtlicht_hell"]})
+            self._bett_stellen(lampe, c["nachtlicht_hell"], color_temp_kelvin=c["warmweiss_k"])
         elif modus in ("wecker", "nach_wecker", "start"):
-            self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["warmweiss_k"],
-                                           "brightness_pct": c[f"{modus}_hell"]})
+            self._bett_stellen(lampe, c[f"{modus}_hell"], color_temp_kelvin=c["warmweiss_k"])
         elif modus == "wecker_notaus":
             self._los_damit(self._bett_blinkmuster(lampe))
         elif modus == "licht" and stand.startswith("licht:") and not neu:
-            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": licht_pct})
+            self._bett_stellen(lampe, licht_pct)
         elif modus == "licht":
-            self._ruf("light", "turn_on", {"entity_id": lampe, "color_temp_kelvin": c["licht_k"], "brightness_pct": licht_pct})
+            self._bett_stellen(lampe, licht_pct, color_temp_kelvin=c["licht_k"])
         elif modus == "abfahrt":
             # Licht wie sonst - und die Segmente zaehlen die Zeit bis zur Abfahrt herunter
             frisch = neu or not stand.startswith("abfahrt:")
             self._los_damit(self._bett_abfahrt(lampe, licht_pct, rot, segmente, frisch, stand.split(":")[1:2] != [str(licht_pct)]))
         elif modus == "lava" and stand.startswith(modus + ":") and not neu:
             # die Szene laeuft schon, nur das Hauptlicht ist heller oder dunkler geworden
-            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": self._szene_pct()})
+            self._bett_stellen(lampe, self._szene_pct())
         else:
             hell = {"lava": self._szene_pct(),
                     "wolken": c["wolken_hell"], "nacht": c["nacht_hell"], "abend": c["abend_hell"]}[modus]
-            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": hell, "effect": c[f"szene_{modus}"]})
+            self._bett_stellen(lampe, hell, effect=c[f"szene_{modus}"])
+
+    def _bett_stellen(self, lampe: str, hell: int, **mehr: Any) -> None:
+        """Die Bettlampe auf eine Helligkeit bringen: brennt sie schon, dimmt sie hin statt zu springen.
+
+        Max am 27.12.2026: "soll er hochdimmen und runterdimmen und nicht die Helligkeit setzen". Die Lampe
+        kennt keine Uebergangszeit, darum faehrt Home Assistant die Rampe in kleinen Schritten (Takt
+        bett_takt_s, Dauer bett_dimm_s). Farbe oder Szene gehen mit dem ersten Schritt. War sie aus, geht
+        sie wie bisher gleich mit dem Zielwert an."""
+        hell = max(1, int(hell))
+        st = self.hass.states.get(lampe)
+        von = _pct(st) if st is not None and st.state == "on" else 0
+        dauer = float(self.cfg["bett_dimm_s"])
+        self._bett_rampe_nr += 1
+        if dauer <= 0 or not von or abs(hell - von) < 2:
+            self._ruf("light", "turn_on", {"entity_id": lampe, "brightness_pct": hell, **mehr})
+            return
+        self._los_damit(self._bett_rampe(lampe, von, hell, mehr, dauer, self._bett_rampe_nr), lang=True)
+
+    async def _bett_rampe(self, lampe: str, von: int, hell: int, mehr: dict[str, Any], dauer: float, nr: int) -> None:
+        schritte = max(1, min(round(dauer / max(0.05, float(self.cfg["bett_takt_s"]))), abs(hell - von)))
+        for i in range(1, schritte + 1):
+            if nr != self._bett_rampe_nr:
+                return                               # inzwischen gilt etwas anderes
+            daten = {"entity_id": lampe, "brightness_pct": max(1, round(von + (hell - von) * i / schritte))}
+            if i == 1:
+                daten.update(mehr)
+            try:
+                await self.hass.services.async_call("light", "turn_on", daten, blocking=True)
+            except Exception as err:  # noqa: BLE001
+                self._notiz(f"Bettlampe dimmen gescheitert: {err}")
+                return
+            if i < schritte:
+                await asyncio.sleep(dauer / schritte)
 
     async def _bett_abfahrt(self, lampe: str, hell: int, rot: int, segmente: int, frisch: bool, hell_neu: bool) -> None:
         """Die Bettlampe vor der Abfahrt: weisses Licht, die ersten "rot" Segmente von unten hellrot."""
