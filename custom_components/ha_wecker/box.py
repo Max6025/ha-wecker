@@ -1133,6 +1133,29 @@ class ZimmerSchalter(_ZimmerEntity, SwitchEntity):
         await self.coordinator.zimmer.async_aktiv(False)
 
 
+class ZimmerMusik(_ZimmerEntity, SwitchEntity):
+    """Musikmodus: Hauptlicht aus, die Bettlampe bleibt unberuehrt, die LEDs der Box wechseln bunt."""
+
+    _attr_name = "Musikmodus"
+    _attr_icon = "mdi:music"
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "zimmer_musik")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.zimmer.musik)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        try:
+            self.coordinator.zimmer.musik_setzen(True)
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self.coordinator.zimmer.musik_setzen(False)
+
+
 class ZimmerSperre(_ZimmerEntity, BinarySensorEntity):
     """Nach einem Not-Aus: der Hauptschalter schaltet nichts ein, bis die Schalter wieder richtig stehen."""
 
@@ -1192,7 +1215,7 @@ def _zimmer_entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]
     if getattr(coordinator, "zimmer", None) is None:
         return []
     return {
-        "switch": [ZimmerSchalter(coordinator)],
+        "switch": [ZimmerSchalter(coordinator), ZimmerMusik(coordinator)],
         "binary_sensor": [ZimmerSperre(coordinator)],
         "sensor": [ZimmerStand(coordinator)],
         "number": [ZimmerZahl(coordinator, "anteil", "Bettlampe Anteil am Raumlicht"),

@@ -4834,6 +4834,40 @@ async def test_zimmer_chill_knopf_pause_und_zurueck(hass: HomeAssistant, aioclie
     assert zimmer.attribute()["chill_pause_bis"] == 0
 
 
+async def test_zimmer_musikmodus(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
+    """Max am 27.12.2026: Musikmodus = Hauptlicht aus, die Bettlampe wird nicht mehr angefasst, die LEDs der Box
+    wechseln bunt; beim Beenden kommt das Licht wie vorher zurueck."""
+    zimmer, rufe, uhr = await _zimmer(hass, aioclient_mock, monkeypatch, licht=40)
+    schalter = next(s.entity_id for s in hass.states.async_all("switch") if s.entity_id.endswith("_musikmodus"))
+    assert hass.states.get(schalter).state == "off"
+    rufe.clear()
+    await hass.services.async_call("switch", "turn_on", {"entity_id": schalter}, blocking=True)
+    await hass.async_block_till_done()
+    assert zimmer.musik and hass.states.get(schalter).state == "on" and zimmer.attribute()["musik"] is True
+    assert _nur(rufe, "light.turn_off") == [{"entity_id": "light.haupt"}]
+    assert zimmer._led_soll() == {"alle": (True, 500, True, "bunt", 100, "bunt")}
+    # die Bettlampe gehoert jetzt Max: weder das Hauptlicht noch eine Handbedienung loest etwas aus
+    hass.states.async_set("light.haupt", "off")
+    await hass.async_block_till_done()
+    rufe.clear()
+    stand = zimmer.bett_stand
+    hass.states.async_set("light.bett", "on", {"brightness": 200, "effect": "Musik: Rhythm"})
+    await hass.async_block_till_done()
+    hass.states.async_set("light.bett", "off")
+    await hass.async_block_till_done()
+    zimmer._neu(bett_neu=True)
+    await hass.async_block_till_done()
+    assert zimmer.bett_stand == stand
+    assert not [r for r in rufe if r[1].get("entity_id") == "light.bett"]
+    # beenden: das Licht war vorher an und kommt wieder
+    rufe.clear()
+    await hass.services.async_call("switch", "turn_off", {"entity_id": schalter}, blocking=True)
+    await hass.async_block_till_done()
+    assert not zimmer.musik and hass.states.get(schalter).state == "off"
+    assert _nur(rufe, "light.turn_on")[0]["entity_id"] == "light.haupt"
+    assert "alle" not in zimmer._led_soll()
+
+
 async def test_zimmer_chill_knopf_bleibt_die_abendzeit_ueber(hass: HomeAssistant, aioclient_mock, monkeypatch) -> None:
     """Max am 17.12.2026: ab der Abendzeit ist der Knopf immer da - auch wenn am PC das normale Licht gilt. Ein
     Druck startet auch dann die fuenf Minuten."""

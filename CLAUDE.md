@@ -1296,3 +1296,15 @@ sind hier nachgebaut - ihr Kopftext dort beschreibt weiter, was Max wollte.
   Versehen. Zurueck-Geste und "Fertig" beenden die Auswahl; lange druecken tut in der Auswahl nichts.
 - Der Einstieg ist ein Knopf und nicht langes Druecken: das oeffnet seit jeher das Bearbeiten.
 - Im Emulator geprueft: waehlen, zwei loeschen (Rueckfrage, Zurueckfallen), Alle + Aus, Zurueck-Geste.
+
+## Musikmodus (zimmer.py, 2.75.0, 27.12.2026)
+
+- **Max: Knopf am Dashboard "Musikmodus" / "Musikmodus beenden".** `switch.<box>_musikmodus` (`ZimmerMusik`,
+  `zimmer.musik_setzen`): Hauptlicht aus, die Bettlampe wird nicht mehr angefasst (`_bett`, `_bett_folgt`,
+  `_bettlampe_gemeldet` kehren um - Max stellt ihren Musikmodus in der Govee-App, ueber die Integration stuerzt
+  die Lampe ab), kein Abendmodus, beide LEDs der Box `bunt` im Wechsel (`musik_takt_ms`, fester Takt - **nicht**
+  der Rhythmus des Liedes). Beenden bringt das Licht zurueck, wenn es vorher an war; Hauptschalter aus und
+  Not-Aus beenden ihn. Der Wecker geht vor.
+- Der PC haengt am selben Schalter: die PC-Wache (`ha-dashboard-max/pc-wache`) startet beim Wechsel auf an
+  Spotify und danach die Karaoke-App im Vollbild (KWin-Skript), beim Ausschalten verlaesst sie das Vollbild.
+- **Offen:** LEDs im echten Musikrhythmus und etwas am Display (Rundanzeige) - nicht gebaut.

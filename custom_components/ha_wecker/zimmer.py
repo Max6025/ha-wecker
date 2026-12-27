@@ -110,6 +110,10 @@ VORGABE: dict[str, Any] = {
     # der Lichtautomatik. Der Knopf setzt beides fuer "chill_pause_s" aus (Arbeitslicht an, Hauptlicht statt
     # Abendszene); ein zweiter Druck oder das Ende der Zeit bringt es zurueck.
     "chill_pause_s": 300,
+    # Musikmodus (Max am 27.12.2026, Knopf am Dashboard): Hauptlicht aus, die Bettlampe gehoert Max allein (er
+    # stellt ihren Musikmodus in der Govee-App) - die Steuerung fasst sie nicht an. Beide LEDs der Box wechseln
+    # bunt im festen Takt "musik_takt_ms" (nicht der echte Rhythmus des Liedes).
+    "musik_takt_ms": 500,
     # Wandtaster am Abend (26.12.2026): Max kam ins dunkle Zimmer, drueckte den Wandtaster - das Hauptlicht ging an
     # und sofort wieder aus (Abendmodus), "ich sehe ja nichts". Er waehlte: der Wandtaster setzt den Abendmodus
     # fuer diese Zeit aus, es gibt so lange normales Licht, erst danach uebernimmt die Bettlampe.
@@ -157,7 +161,7 @@ EINSTELLBAR: dict[str, Any] = {
     "abfahrt_vor_s": (int, 600, 43200), "abfahrt_unten": (int, 1, 99),
     "wecker_vor_s": (int, 0, 3600), "nacht_ablauf": bool, "nachtlicht_hell": (int, 1, 100), "nacht_pc_frist_s": (int, 0, 1800),
     "farbe_nachtlicht": FARBE, "nachtlicht_led": (int, 2, 100),
-    "chill_pause_s": (int, 30, 3600), "wand_pause_s": (int, 0, 1800), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
+    "chill_pause_s": (int, 30, 3600), "musik_takt_ms": (int, 200, 2000), "wand_pause_s": (int, 0, 1800), "garage_taste": bool, "garage_warte_s": (int, 20, 600),
     "farbe_wichtig": FARBE, "farbe_hinweis": FARBE, "farbe_handy": FARBE, "farbe_automatik": FARBE,
     "farbe_automatik2": FARBE, "farbe_arbeit": FARBE, "farbe_erinnerung": FARBE, "farbe_wecker": FARBE_WECKER,
     "bild_arbeit": BILDER, "bild_automatik": BILDER + ("verlauf",), "bild_erinnerung": BILDER, "bild_hinweis": BILDER,
@@ -178,7 +182,7 @@ WECKER_LOESEN = "loesen"
 
 # Was ueber einen Neustart von Home Assistant hinweg gilt
 MERKER = ("aktiv", "uebernommen", "einstellungen", "sperre", "wecker", "hoch", "handy", "nach_wecker", "nacht_szene", "bett_taster",
-          "bett_stand", "ausgleich", "anteil", "auto_hell", "wand_weg", "abend")
+          "bett_stand", "ausgleich", "anteil", "auto_hell", "wand_weg", "abend", "musik", "musik_licht_war")
 WAND_FRIST_S = 4.0          # so kurz nach dem Druck am Wandtaster muss das Licht ausgehen, damit es als "alles aus" gilt
 
 
@@ -227,6 +231,8 @@ class Zimmer:
         self.anteil = 20                 # Anteil der Bettlampe am Raumlicht (Prozent ihrer Helligkeit)
         self.auto_hell = 50              # Mindesthelligkeit der Bettlampe bei Helligkeits-Automatik
         self.abend = False               # Abendmodus laeuft: Hauptlicht aus, Bettlampe in der Abendszene
+        self.musik = False               # Musikmodus: Hauptlicht aus, Bettlampe wird nicht angefasst, LEDs bunt
+        self.musik_licht_war = False     # das Licht (oder der Abendmodus) war an, als der Musikmodus begann
         self.wand_weg: list[str] | None = None   # am Wandtaster ausgeschaltet: diese Dosen waren an (None = nicht aktiv)
         # --- fluechtig ---
         self._lage: dict[str, tuple[bool, int]] = {}      # letzte bekannte Stellung der Box-Eingaenge
@@ -796,8 +802,41 @@ class Zimmer:
         self._merken()
         self._neu()
 
+    def musik_setzen(self, an: bool) -> None:
+        """Musikmodus (Knopf am Dashboard): Hauptlicht aus, Bettlampe frei, LEDs bunt - und zurueck."""
+        an = bool(an)
+        if an == self.musik:
+            return
+        if an and not self._tut_was():
+            raise ValueError("Die Zimmersteuerung ist aus")
+        licht = self.cfg.get("licht")
+        if an:
+            self.musik_licht_war = bool(self.licht_an or self.abend)
+            self.musik = True
+            self._notiz("Musikmodus an: Hauptlicht aus, die Bettlampe bleibt, wie Max sie stellt")
+            self._abend_ende("Musikmodus")
+            self._bett_rampe_nr += 1                 # eine laufende Rampe an der Bettlampe hoert auf
+            if self.licht_an and licht:
+                self._ruf("light", "turn_off", {"entity_id": licht})
+        else:
+            self.musik = False
+            self._notiz("Musikmodus aus" + (": Licht wie vorher" if self.musik_licht_war else ""))
+            if self.bett_stand.startswith("hand"):
+                self.bett_stand = ""
+            if self.musik_licht_war and self.haupt and not self.sperre and not self.licht_an:
+                if self._abend_gilt():
+                    self._abend_beginnen("Musikmodus vorbei")
+                elif licht:
+                    self._ruf("light", "turn_on", {"entity_id": licht, "transition": 1})
+            self.musik_licht_war = False
+        self._merken()
+        self._neu(bett_neu=True)
+
     def _ausschalten(self, wer: str) -> None:
         """Alles aus - vom Hauptschalter wie vom Not-Aus. Abends bleibt die Bettlampe als Nachtlicht."""
+        if self.musik:
+            self.musik = self.musik_licht_war = False
+            self._notiz(f"{wer}: Musikmodus beendet")
         if self.cfg["nacht_ablauf"] and self.spaet:
             self._notiz(f"{wer} am Abend: alles aus, Bettlampe als Nachtlicht, der PC faehrt spaeter herunter")
             self.nacht_szene = True
@@ -1011,7 +1050,8 @@ class Zimmer:
 
     def _bett_folgt(self) -> bool:
         """Die Bettlampe brennt in der Szene, die dem Hauptlicht folgt - und keine Automatik regelt."""
-        return self._ist("bettlampe") and not self.automatik and self.bett_stand.split(":")[0] == "lava"
+        return (self._ist("bettlampe") and not self.automatik and not self.musik
+                and self.bett_stand.split(":")[0] == "lava")
 
     def _dimm_live_weg(self) -> None:
         self._dimm_live = None
@@ -1180,7 +1220,7 @@ class Zimmer:
 
         Ob gerade am PC gearbeitet wird, zaehlt nicht (Max am 16.12.2026: "Abendmodus wird dann gestartet, egal ob
         man am PC ist oder nicht") - am Abend ersetzt er das Hauptlicht, wann immer es mit Automatik anginge."""
-        return (self._tut_was() and self.abend_zeit and self.haupt and not self.sperre and self.automatik
+        return (self._tut_was() and not self.musik and self.abend_zeit and self.haupt and not self.sperre and self.automatik
                 and not self.chill_pause and not self._ist("arbeitslicht") and "abend_vor" not in self._zeitgeber
                 and not self._ist("klingelt") and self.wand_weg is None and "wand_pause" not in self._zeitgeber)
 
@@ -1460,6 +1500,8 @@ class Zimmer:
             return {LED_ALLE: (True, 500, False, c["farbe_wecker"], 100, "rot")}     # es klingelt: beide blinken
         if self.handy:
             return {LED_ALLE: (True, 400, True, c["farbe_handy"], 100, "gruen")}     # Handy nicht am Ladegeraet: im Wechsel
+        if self.musik and not self.sperre and self.wecker != WECKER_LOESEN and not self._overlay:
+            return {LED_ALLE: (True, int(c["musik_takt_ms"]), True, "bunt", 100, "bunt")}   # Musikmodus: bunt im Wechsel
         # Im Abendmodus ist das Hauptlicht aus, aber "Licht" ist an (Max am 16.12.2026: "der gruene Taster muss
         # weiterhin an sein, weil Licht ist ja eigentlich an") - die LEDs zeigen dasselbe wie mit Licht.
         licht_an = self.licht_an or self.abend
@@ -1633,6 +1675,8 @@ class Zimmer:
         lampe = self.cfg.get("bettlampe")
         if not lampe or not self.aktiv or self._dimmt:
             return
+        if self.musik and not self._ist("klingelt"):
+            return                                   # Musikmodus: die Bettlampe gehoert Max allein
         if self._vorschau and not self._ist("klingelt"):
             return                                   # die Vorschau endet von selbst und stellt dann neu
         if self.haupt and not self.sperre and self.nacht_szene:
@@ -1765,8 +1809,8 @@ class Zimmer:
         war, ist = (alt.state if alt else None), (neu.state if neu else None)
         if ist == "on":
             self._bett_hell = _pct(neu) or self._bett_hell
-        if not self._tut_was():
-            return
+        if not self._tut_was() or self.musik:
+            return                                   # im Musikmodus ist jede Aenderung an ihr Max' Sache
         if war == "on" and ist == "off":
             if self.bett_stand not in ("aus", "") and not self.bett_stand.startswith("hand"):
                 # von Hand ausgemacht (nicht von hier): so lassen, bis sich die Lage aendert
