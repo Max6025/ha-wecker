@@ -1324,7 +1324,9 @@ Max: "Ich bin jetzt fuer die naechsten Tage nicht da" - Schalter `switch.…_sch
 - Wandtaster: `abwesend_taster` (input_select des Dimmer-Skripts) bekommt `weiterleiten` - der Taster schaltet
   nichts. Drei Druecke binnen `abwesend_drucke_s` (auch als double/triple_push gemeldet) beenden den Modus.
   Faellt Home Assistant 30 s aus, schaltet der Dimmer von selbst auf "normal" zurueck (sein Skript).
-- Hauptlicht: an von `abwesend_vor_min` vor Sonnenuntergang bis `abwesend_nach_min` nach Sonnenaufgang
-  (`abwesend_licht`), geschaltet nur am Uebergang.
+- Hauptlicht (2.76.1, Max' Korrektur): es geht nie von selbst an. Von `abwesend_vor_min` vor Sonnenuntergang bis
+  `abwesend_nach_min` nach Sonnenaufgang ist der Wandtaster ein normaler Taster (input_select auf `normal`),
+  am Tag abgekoppelt; am Ende der Zeit geht das Licht aus.
+- Bettlampe und die Dosen der Saeule (`wecker_an`, `abend_aus`) gehen aus und bleiben aus (`_abwesend_ruhe`).
 - Startet die Box neu, haengt sie im Anlauf ("Hauptschalter auf ... stellen") - es ist niemand da, darum gibt
   `_abwesend_freigeben` sie ueber `/api/anlauf?frei=1` frei. Die Schalter werden dabei nicht vorgetaeuscht.

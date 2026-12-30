@@ -119,8 +119,9 @@ VORGABE: dict[str, Any] = {
     # Abendmodus. Die Helligkeits-Automatik geht aus. Beide RGB-LEDs schwellen im Gleichschritt von aus bis voll an
     # und fallen hart zurueck, abwechselnd weiss und rot ("abwesend_periode_ms" je Durchgang). Der Wandtaster wird
     # abgekoppelt ("abwesend_taster" = input_select, bekommt "abwesend_taster_modus") und schaltet nichts; erst
-    # "abwesend_drucke" Druecke binnen "abwesend_drucke_s" beenden den Modus. Das Hauptlicht brennt von
-    # "abwesend_vor_min" vor Sonnenuntergang bis "abwesend_nach_min" nach Sonnenaufgang ("abwesend_licht").
+    # "abwesend_drucke" Druecke binnen "abwesend_drucke_s" beenden den Modus. Von "abwesend_vor_min" vor
+    # Sonnenuntergang bis "abwesend_nach_min" nach Sonnenaufgang ist der Wandtaster ein normaler Taster
+    # ("abwesend_licht"); am Ende der Zeit geht das Hauptlicht aus. Bettlampe und Saeulen-Dosen bleiben aus.
     "abwesend_farbe": "weiss", "abwesend_farbe2": "rot", "abwesend_periode_ms": 2000,
     "abwesend_taster": "", "abwesend_taster_modus": "weiterleiten",
     "abwesend_drucke": 3, "abwesend_drucke_s": 3.0,
@@ -308,6 +309,8 @@ class Zimmer:
         self.cfg.update({k: v for k, v in self.einstellungen.items() if k in EINSTELLBAR and k not in ("anteil", "auto_hell")})
         self._lage_lesen()
         self._box_war_da = self._box_gilt()
+        if self.abwesend:
+            self.abwesend_licht_soll = None          # nach einem Neustart den Wandtaster neu stellen
         self._ab.append(self.box.async_add_listener(self._box_gemeldet))
         folgen = {
             "licht": self._licht_gemeldet, "bettlampe": self._bettlampe_gemeldet,
@@ -856,9 +859,8 @@ class Zimmer:
             self.abwesend_licht_soll = None
             self._abwesend_drucke.clear()
             self._notiz("Abwesend an: nichts reagiert mehr, bis der Wandtaster dreimal gedrueckt wird" + (f" ({anlass})" if anlass else ""))
-            if taster:
-                self._ruf("input_select", "select_option", {"entity_id": taster, "option": self.cfg["abwesend_taster_modus"]})
             self._abwesend_licht()
+            self._abwesend_ruhe()
             self._abwesend_freigeben()
         else:
             self.abwesend = False
@@ -913,18 +915,32 @@ class Zimmer:
         return False
 
     def _abwesend_licht(self) -> None:
-        """Nur am Uebergang schalten - was Max dazwischen von fern stellt, bleibt bis zum naechsten Uebergang."""
-        licht = self.cfg.get("licht")
-        if not self.abwesend or not licht or not self.cfg["abwesend_licht"]:
+        """Max am 30.12.2026 (Korrektur): das Hauptlicht geht nicht von selbst an. Im Dunkeln (kurz vor
+        Sonnenuntergang bis kurz nach Sonnenaufgang) ist der Wandtaster ein normaler Taster, am Tag ist er
+        abgekoppelt; mit dem Ende der Zeit geht das Hauptlicht aus."""
+        if not self.abwesend:
             return
-        soll = self._abwesend_licht_zeit()
-        if soll is None or soll == self.abwesend_licht_soll:
+        soll = bool(self._abwesend_licht_zeit()) if self.cfg["abwesend_licht"] else False
+        if soll == self.abwesend_licht_soll:
             return
         self.abwesend_licht_soll = soll
         self._merken()
-        if soll != self.licht_an:
-            self._notiz("Abwesend: Hauptlicht " + ("an (es wird dunkel)" if soll else "aus (es ist hell)"))
-            self._ruf("light", "turn_on" if soll else "turn_off", {"entity_id": licht})
+        self._notiz("Abwesend: Wandtaster " + ("schaltet das Licht (es ist dunkel)" if soll else "abgekoppelt (es ist hell)"))
+        if taster := self.cfg.get("abwesend_taster"):
+            self._ruf("input_select", "select_option",
+                      {"entity_id": taster, "option": "normal" if soll else self.cfg["abwesend_taster_modus"]})
+        if not soll and self.licht_an and (licht := self.cfg.get("licht")):
+            self._ruf("light", "turn_off", {"entity_id": licht})
+
+    def _abwesend_ruhe(self) -> None:
+        """Bettlampe und die Dosen der Signalsaeule sind aus und bleiben aus (Max: "Selbstverstaendlichkeit")."""
+        if self._ist("bettlampe") and (lampe := self.cfg.get("bettlampe")):
+            self._ruf("light", "turn_off", {"entity_id": lampe})
+        for key in ("wecker_an", "abend_aus"):
+            for eid in (e for e in (self.cfg.get(key) or []) if isinstance(e, str)):
+                st = self.hass.states.get(eid)
+                if st is not None and st.state == "on":
+                    self._ruf("homeassistant", "turn_off", {"entity_id": eid})
 
     def _abwesend_druck(self, anzahl: int) -> None:
         """Der Wandtaster ist abgekoppelt; dreimal kurz hintereinander beendet "Abwesend"."""
@@ -1436,6 +1452,7 @@ class Zimmer:
     def _abend_minute(self, _zeit=None) -> None:
         if self.abwesend:
             self._abwesend_licht()
+            self._abwesend_ruhe()
             return
         self._vor_wecker()
         if self.bett_stand.startswith("abfahrt:"):   # das naechste Segment ist dran
@@ -1972,6 +1989,8 @@ class Zimmer:
         war, ist = (alt.state if alt else None), (neu.state if neu else None)
         if ist == "on":
             self._bett_hell = _pct(neu) or self._bett_hell
+        if self.abwesend and ist == "on" and war != "on":
+            self._abwesend_ruhe()                    # nicht da: die Bettlampe bleibt aus
         if not self._tut_was() or self.musik:
             return                                   # im Musikmodus ist jede Aenderung an ihr Max' Sache
         if war == "on" and ist == "off":

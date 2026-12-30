@@ -5496,6 +5496,10 @@ async def test_zimmer_abwesend(hass: HomeAssistant, aioclient_mock, monkeypatch)
     async_mock_service(hass, "switch", "turn_on")
     hass.states.async_set("input_select.taster", "normal")
     hass.states.async_set("switch.automatik", "on")
+    hass.states.async_set("light.bett", "on", {"brightness": 100})
+    async_mock_service(hass, "homeassistant", "turn_off")
+    hass.states.async_set("switch.saeule", "on")
+    zimmer.cfg["wecker_an"] = ["switch.saeule"]
     hass.states.async_set("event.wand", "2026-12-30T10:00:00+00:00", {"event_type": "single_push"})
     zimmer.cfg["abwesend_taster"] = "input_select.taster"
     jetzt = dt_util.utcnow()
@@ -5511,6 +5515,10 @@ async def test_zimmer_abwesend(hass: HomeAssistant, aioclient_mock, monkeypatch)
     assert ("switch.turn_off", {"entity_id": "switch.automatik"}) in rufe
     assert ("input_select.select_option", {"entity_id": "input_select.taster", "option": "weiterleiten"}) in rufe
     assert ("light.turn_off", {"entity_id": "light.haupt"}) in rufe          # mitten am Tag: Hauptlicht aus
+    assert ("light.turn_off", {"entity_id": "light.bett"}) in rufe           # Bettlampe und Saeule aus
+    assert ("homeassistant.turn_off", {"entity_id": "switch.saeule"}) in rufe
+    hass.states.async_set("light.bett", "off")
+    hass.states.async_set("switch.saeule", "off")
     assert zimmer._led_soll() == {"alle": (True, 0, False, "weiss:saege:2000:rot", 100, "weiss:saege:2000:rot")}
     assert re.sub(r"&nacht=\d+", "", _led_befehle(aioclient_mock)[-1]) == (
         "/api/led/alle?an=1&farbe=weiss&effekt=saege&periode=2000&farbe2=rot&hell=100"
@@ -5535,12 +5543,20 @@ async def test_zimmer_abwesend(hass: HomeAssistant, aioclient_mock, monkeypatch)
     await hass.async_block_till_done()
     rufe.clear()
 
-    # eine Stunde vor Sonnenuntergang geht das Hauptlicht an, eine Stunde nach Sonnenaufgang aus
+    hass.states.async_set("light.bett", "on", {"brightness": 100})           # jemand schaltet die Bettlampe ein
+    await hass.async_block_till_done()
+    assert ("light.turn_off", {"entity_id": "light.bett"}) in rufe
+    hass.states.async_set("light.bett", "off")
+    await hass.async_block_till_done()
+    rufe.clear()
+
+    # eine Stunde vor Sonnenuntergang wird der Wandtaster normal, eine Stunde nach Sonnenaufgang abgekoppelt
     hass.states.async_set("sun.sun", "above_horizon", {
         "next_setting": (jetzt + timedelta(minutes=50)).isoformat(), "next_rising": (jetzt + timedelta(hours=16)).isoformat()})
     await hass.async_block_till_done()
-    assert ("light.turn_on", {"entity_id": "light.haupt"}) in rufe
-    hass.states.async_set("light.haupt", "on")
+    assert ("input_select.select_option", {"entity_id": "input_select.taster", "option": "normal"}) in rufe
+    assert not [x for x in rufe if x[0].startswith("light.")]                # das Licht geht nicht von selbst an
+    hass.states.async_set("light.haupt", "on")                               # Druck am Wandtaster
     await hass.async_block_till_done()
     rufe.clear()
     hass.states.async_set("sun.sun", "below_horizon", {})
@@ -5552,6 +5568,7 @@ async def test_zimmer_abwesend(hass: HomeAssistant, aioclient_mock, monkeypatch)
         "next_setting": (jetzt + timedelta(hours=7)).isoformat(), "next_rising": (jetzt + timedelta(hours=22, minutes=50)).isoformat()})
     await hass.async_block_till_done()
     assert ("light.turn_off", {"entity_id": "light.haupt"}) in rufe
+    assert ("input_select.select_option", {"entity_id": "input_select.taster", "option": "weiterleiten"}) in rufe
     rufe.clear()
 
     # Wandtaster: ein und zwei Druecke tun nichts, drei binnen drei Sekunden beenden es
