@@ -121,7 +121,7 @@ KABEL_FARBEN = {
     "rot": "ff0000", "orange": "ff4600", "gelb": "ffaa00", "gruen": "00ff00", "tuerkis": "00ff6e", "cyan": "00ffff",
     "blau": "0000ff", "violett": "8200ff", "pink": "ff008c", "magenta": "ff00ff", "weiss": "ffffff", "warmweiss": "ff962d",
 }
-KABEL_EFFEKTE = {"fest": 0, "atmen": 1, "verlauf": 2, "regenbogen": 3, "bunt": 4}
+KABEL_EFFEKTE = {"fest": 0, "atmen": 1, "verlauf": 2, "regenbogen": 3, "bunt": 4, "saege": 5}
 
 
 def _farbe_fuers_kabel(params: dict[str, Any], vor: str = "") -> dict[str, Any]:
@@ -1156,6 +1156,29 @@ class ZimmerMusik(_ZimmerEntity, SwitchEntity):
         self.coordinator.zimmer.musik_setzen(False)
 
 
+class ZimmerAbwesend(_ZimmerEntity, SwitchEntity):
+    """Max ist nicht da: Box, Wecker und Wandtaster tun nichts, bis der Wandtaster dreimal gedrueckt wird."""
+
+    _attr_name = "Abwesend"
+    _attr_icon = "mdi:home-export-outline"
+
+    def __init__(self, coordinator: BoxCoordinator) -> None:
+        super().__init__(coordinator, "zimmer_abwesend")
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.zimmer.abwesend)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        try:
+            self.coordinator.zimmer.abwesend_setzen(True, "Schalter")
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self.coordinator.zimmer.abwesend_setzen(False, "Schalter")
+
+
 class ZimmerSperre(_ZimmerEntity, BinarySensorEntity):
     """Nach einem Not-Aus: der Hauptschalter schaltet nichts ein, bis die Schalter wieder richtig stehen."""
 
@@ -1215,7 +1238,7 @@ def _zimmer_entitaeten(coordinator: BoxCoordinator, plattform: str) -> list[Any]
     if getattr(coordinator, "zimmer", None) is None:
         return []
     return {
-        "switch": [ZimmerSchalter(coordinator), ZimmerMusik(coordinator)],
+        "switch": [ZimmerSchalter(coordinator), ZimmerMusik(coordinator), ZimmerAbwesend(coordinator)],
         "binary_sensor": [ZimmerSperre(coordinator)],
         "sensor": [ZimmerStand(coordinator)],
         "number": [ZimmerZahl(coordinator, "anteil", "Bettlampe Anteil am Raumlicht"),

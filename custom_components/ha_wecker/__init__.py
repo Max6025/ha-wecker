@@ -233,6 +233,8 @@ class WeckerData:
         taugt dafuer nicht, es ist ja gerade stumm. Weiss es niemand, gilt: zu Hause (lieber einmal zu viel)."""
         for obj in self.hass.data.get(DOMAIN, {}).values():
             zimmer = getattr(obj, "zimmer", None)
+            if zimmer is not None and getattr(zimmer, "abwesend", False):
+                return False                         # als abwesend gemeldet (Schalter an der Zimmersteuerung)
             eid = zimmer.cfg.get("auto_drin") if zimmer is not None else None
             st = self.hass.states.get(eid) if eid else None
             if st is not None and st.state == "off":

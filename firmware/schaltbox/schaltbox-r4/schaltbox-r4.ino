@@ -86,7 +86,7 @@
 #ifdef TEST_TISCH
 static const char* VERSION  = "1.11.0-tisch";
 #else
-static const char* VERSION  = "1.19.0";
+static const char* VERSION  = "1.20.0";
 #endif
 static const char* BOARD    = "Arduino UNO R4 WiFi";
 #ifdef TEST_TISCH
@@ -143,7 +143,8 @@ static const uint8_t LEUCHTEN_ANZAHL = sizeof(LEUCHTEN) / sizeof(LEUCHTEN[0]);
 //   &farbe=<Name>|<rrggbb>   rot orange gelb gruen tuerkis cyan blau violett pink magenta weiss warmweiss,
 //                            dazu bunt (kraeftige Farben der Reihe nach, eine je Blinktakt) und regenbogen
 //   &hell=<1..100>           Helligkeit
-//   &effekt=fest|atmen|verlauf   atmen: schwillt an und ab; verlauf: gleitet zwischen farbe und &farbe2=
+//   &effekt=fest|atmen|verlauf|saege   atmen: schwillt an und ab; verlauf: gleitet zwischen farbe und &farbe2=;
+//                            saege: schwillt an und faellt hart auf aus, abwechselnd in farbe und &farbe2=
 //   &periode=<ms>            Dauer eines Durchgangs von atmen, verlauf und regenbogen
 // Ein Befehl mit &farbe= ohne &effekt= steht fest. Blinken (&blinken=) geht mit allem zusammen.
 static const uint8_t IDX_RGB = 1;
@@ -151,8 +152,8 @@ static const uint8_t IDX_RGB = 1;
 // (seit 1.18.0, Max am 17.12.2026: Rot D6 ueber 220 Ohm, Gruen D5 und Blau D13 ueber je 100 Ohm; gruene Kappe -
 // Gruen, Tuerkis, Pink, Blau und Rot kommen gut, Gelb und Orange sehen aus wie Gruen), 1 = Not-Aus (D9/D10/D8).
 static const uint8_t RGB_PINS[2][3] = {{6, 5, 13}, {9, 10, 8}};
-enum : uint8_t { E_FEST, E_ATMEN, E_VERLAUF, E_REGENBOGEN, E_BUNT };
-static const char* const EFFEKTE[5] = {"fest", "atmen", "verlauf", "regenbogen", "bunt"};
+enum : uint8_t { E_FEST, E_ATMEN, E_VERLAUF, E_REGENBOGEN, E_BUNT, E_SAEGE };
+static const char* const EFFEKTE[6] = {"fest", "atmen", "verlauf", "regenbogen", "bunt", "saege"};
 struct RgbBild { uint8_t c1[3]; uint8_t c2[3]; uint8_t effekt; uint16_t periode; uint8_t hell; char name[12]; };
 static const RgbBild RGB_PINK = {{255, 0, 140}, {0, 0, 0}, E_FEST, 3000, 100, "pink"};
 static const RgbBild RGB_BLAU = {{0, 0, 255}, {0, 0, 0}, E_FEST, 3000, 100, "blau"};
@@ -209,6 +210,14 @@ static void rgbRechnen(uint8_t led, bool soll, uint32_t jetzt, uint32_t ab, uint
         for (uint8_t k = 0; k < 3; k++) c[k] = tab[a % 6][k];
         break;
       }
+      case E_SAEGE: {
+        // Seit 1.20.0 (Max am 30.12.2026, "ich bin nicht da"): von aus weich bis voll, dann hart zurueck auf aus;
+        // ein Durchgang in farbe, der naechste in farbe2.
+        const uint8_t* f = ((jetzt - ab) % (2 * per)) < per ? rgb.c1 : rgb.c2;
+        const uint32_t r = t * 255u / per;
+        for (uint8_t k = 0; k < 3; k++) c[k] = (uint8_t)((uint32_t)f[k] * r / 255u);
+        break;
+      }
       case E_BUNT: {
         const uint8_t m = BUNT[((jetzt - ab + versatz) / (takt ? takt : 600)) % 6];
         for (uint8_t k = 0; k < 3; k++) c[k] = (m >> k) & 1 ? 255 : 0;
@@ -260,6 +269,7 @@ static void rgbLesen(RgbBild& b, const String& farbe, const String& farbe2, cons
   if (farbe2.length()) farbeLesen(farbe2, b.c2);
   if (effekt == "atmen") b.effekt = E_ATMEN;
   else if (effekt == "verlauf") b.effekt = E_VERLAUF;
+  else if (effekt == "saege") b.effekt = E_SAEGE;
   else if (effekt == "fest" && b.effekt != E_BUNT && b.effekt != E_REGENBOGEN) b.effekt = E_FEST;
   if (hell >= 1 && hell <= 100) b.hell = (uint8_t)hell;
   if (periode >= 200 && periode <= 60000) b.periode = (uint16_t)periode;
@@ -923,7 +933,7 @@ static void koppelEmpfang(int n) {                   // der ESP hat geschrieben 
     const uint8_t led = d[0] == 0xB5 ? 1 : 0;
     uint8_t x = 0x5A;
     for (uint8_t k = 0; k < 11; k++) x ^= d[k];
-    if (x != d[11] || d[7] > E_BUNT) { koppelFehler = koppelFehler + 1; return; }
+    if (x != d[11] || d[7] > E_SAEGE) { koppelFehler = koppelFehler + 1; return; }
     const bool anlauf = anlaufPhase != A_FREI;
     RgbBild b = anlauf ? (rgbWunschDa[led] ? rgbWunsch[led] : rgbOhneWunsch(led)) : rgbs[led];
     memcpy(b.c1, d + 1, 3);

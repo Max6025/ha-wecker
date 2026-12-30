@@ -1308,3 +1308,23 @@ sind hier nachgebaut - ihr Kopftext dort beschreibt weiter, was Max wollte.
 - Der PC haengt am selben Schalter: die PC-Wache (`ha-dashboard-max/pc-wache`) startet beim Wechsel auf an
   Spotify und danach die Karaoke-App im Vollbild (KWin-Skript), beim Ausschalten verlaesst sie das Vollbild.
 - **Offen:** LEDs im echten Musikrhythmus und etwas am Display (Rundanzeige) - nicht gebaut.
+
+## Abwesend (zimmer.py, 2.76.0, 30.12.2026)
+
+Max: "Ich bin jetzt fuer die naechsten Tage nicht da" - Schalter `switch.…_schaltbox_abwesend`
+(`Zimmer.abwesend_setzen`). Solange er an ist:
+
+- `_tut_was()` ist falsch: kein Taster der Box, kein Wecker/Timer, keine Bettlampe, kein Abendmodus. Auch der
+  Weckablauf (`ablauf._ausfuehren`), das Ersatz-Wecken und das Einschalten der Saeulen-Dose (`strom._schalten`)
+  ruhen - sie fragen `zimmer.abwesend(hass)`.
+- Die Helligkeits-Automatik geht aus und bleibt aus (wer sie einschaltet, bekommt sie wieder ausgeschaltet).
+- Beide RGB-LEDs zeigen den Effekt `saege` (Box-Firmware ab 1.20.0, Kabelweg ueber das Display ab Rundanzeige
+  2.45.0): weich von aus bis voll, hart zurueck, abwechselnd `abwesend_farbe` (weiss) und `abwesend_farbe2` (rot).
+- Das Display zeigt nur die Uhr: seine Vorlage liest den Schalter (`weg`) und blendet alles andere aus.
+- Wandtaster: `abwesend_taster` (input_select des Dimmer-Skripts) bekommt `weiterleiten` - der Taster schaltet
+  nichts. Drei Druecke binnen `abwesend_drucke_s` (auch als double/triple_push gemeldet) beenden den Modus.
+  Faellt Home Assistant 30 s aus, schaltet der Dimmer von selbst auf "normal" zurueck (sein Skript).
+- Hauptlicht: an von `abwesend_vor_min` vor Sonnenuntergang bis `abwesend_nach_min` nach Sonnenaufgang
+  (`abwesend_licht`), geschaltet nur am Uebergang.
+- Startet die Box neu, haengt sie im Anlauf ("Hauptschalter auf ... stellen") - es ist niemand da, darum gibt
+  `_abwesend_freigeben` sie ueber `/api/anlauf?frei=1` frei. Die Schalter werden dabei nicht vorgetaeuscht.

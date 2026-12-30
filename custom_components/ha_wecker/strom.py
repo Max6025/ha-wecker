@@ -366,6 +366,12 @@ class Stromplan:
         ziel = self.entitaet
         if not ziel:
             return
+        from .zimmer import abwesend  # Kreisimport vermeiden
+
+        if an and abwesend(self.hass):
+            # Max am 30.12.2026: solange er nicht da ist, wird fuer keinen Wecker etwas eingeschaltet
+            self._notiz(f"Strom {ziel}", f"bleibt aus ({warum}) - Max ist nicht da", "uebersprungen")
+            return
         bereich = ziel.split(".", 1)[0]
         dienst = "turn_on" if an else "turn_off"
         try:

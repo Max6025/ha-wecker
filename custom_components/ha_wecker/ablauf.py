@@ -689,6 +689,12 @@ class Weckablauf:
     # --- Schritte ausfuehren ------------------------------------------
 
     async def _ausfuehren(self, schritt: dict[str, Any]) -> None:
+        from .zimmer import abwesend  # Kreisimport vermeiden
+
+        if abwesend(self.hass):
+            # Max am 30.12.2026: solange er nicht da ist, laeuft zu keinem Wecker etwas ab
+            self.notiz("Schritt", "uebersprungen - Max ist nicht da", "uebersprungen")
+            return
         if "licht" in schritt:
             await self._licht(schritt["licht"])
         if "saeule" in schritt:
